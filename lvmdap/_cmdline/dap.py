@@ -14,6 +14,30 @@ from lvmdap import memory_diagnostics as _mem
 from lvmdap.cube_io import write_dap_parameter_cubes
 from lvmdap.pek_tools import add_weighted_np_velocities
 
+def _without_heii6560(lines):
+    return lines[np.abs(np.asarray(lines['wl'], float) - 6560.10) > 0.05]
+
+
+def _flag_heii6560_measurements(*tables):
+    """Keep the withheld line's measurement columns explicitly missing."""
+    reference = '_Halpha_6562.85'
+    target = '_HeII_6560.10'
+    for table in tables:
+        if table is None:
+            continue
+        for name in list(table.colnames):
+            if reference not in name:
+                continue
+            new = name.replace(reference, target)
+            if new in table.colnames:
+                continue
+            dtype = table[name].dtype
+            if dtype.kind == 'f':
+                table[new] = np.full(len(table), np.nan, dtype=dtype)
+            elif dtype.kind in 'SU':
+                table[new] = np.full(len(table), '', dtype=dtype)
+
+
 def _main(cmd_args=sys.argv[1:]):
     print("########################################")
     print("### Do nothing")
@@ -124,6 +148,10 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     # This is the default tab_el_strong. We dynamically select later a better list
     ###############################################################################
     configured_strong_lines = read_tab_EL(args.emission_lines_file)
+    flag_heii6560 = str_to_bool(getattr(args, 'heii6560_mw_blend', False))
+    if flag_heii6560:
+        configured_strong_lines = _without_heii6560(configured_strong_lines)
+        print('# He II 6560 withheld from gas fits: possible MW Halpha blend')
     tab_el_strong = configured_strong_lines
     ######################################################################
     # We mask the non-science spectra and broken fibers ones
@@ -172,7 +200,10 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     #####################################################################################
     # Reading the emission lines file and identify the instrumental LSF and blended lines
     #####################################################################################
-    tab_el=read_tab_EL(args.emission_lines_file_long)
+    tab_el = read_tab_EL(args.emission_lines_file_long)
+    continuum_catalog = tab_el
+    if flag_heii6560:
+        tab_el = _without_heii6560(tab_el)
     lsf = []
     blended = []
     for wl_el in tab_el['wl']:
@@ -389,7 +420,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         bad_pixel_mask=bad_integrated,
         empirical_errors = empirical_errors,
         pm_strong_clusters=integrated_line_clusters,
-        continuum_lines=tab_el,
+        continuum_lines=continuum_catalog if flag_heii6560 else tab_el,
     )
     # Read the stellar-population solution, not the emission-line redshift.
     z_stars = float(tab_m_rsp['redshift'][0])
@@ -624,6 +655,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     add_weighted_np_velocities(
         tab_m_fe, integrated_lines, float(args.pek_max_cluster_span),
         float(args.pek_max_adjacent_distance))
+    if flag_heii6560:
+        _flag_heii6560_measurements(tab_m_fe, tab_m_PM, tab_m_PEK, tab_m_best)
     tab_m_fe_B, tab_m_fe_R, tab_m_fe_I = split_fe_table(tab_m_fe, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
     tab_m_PM_B, tab_m_PM_R, tab_m_PM_I = split_fe_table(tab_m_PM, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
     hdr_0['SPLITBR'] = (FIT_QUALITY_W_BR, 'B/R table wavelength boundary [A]')
@@ -748,6 +781,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
                 tab_el=tab_el,
                 el_clusters=el_clusters,
                 gas_velocity_search_lines=configured_strong_lines,
+                continuum_lines=continuum_catalog if flag_heii6560 else None,
                 hdr_flux=hdr_flux,
                 args_copy=args,
                 z_guess=args.redshift[0],
@@ -978,6 +1012,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             tab_el=tab_el,
             el_clusters=el_clusters,
             gas_velocity_search_lines=configured_strong_lines,
+            continuum_lines=continuum_catalog if flag_heii6560 else None,
             hdr_flux=hdr_flux,
             args_copy=args,
             z_guess=args.redshift[0],
@@ -1192,6 +1227,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             tab_PEK, wl__w, np.asarray(gas_spectra_for_pek), pek_model,
             rss_eflux, bad_pixel_mask=bad_pixels, suffix='_pek')
         add_gas_sigma_kms(tab_PEK, wl__w, LSF_rss, suffix='_pek')
+        if flag_heii6560:
+            _flag_heii6560_measurements(tab_PEK)
         tab_PEK_B, tab_PEK_R, tab_PEK_I = split_fe_table(
             tab_PEK, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
 
@@ -1230,6 +1267,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     add_best_global_quality(
         tab_best, wl__w, best_input_gas, gas_model_best, rss_eflux, bad_pixels)
     del best_input_gas
+    if flag_heii6560:
+        _flag_heii6560_measurements(tab_best)
     tab_best_B, tab_best_R, tab_best_I = split_fe_table(
         tab_best, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
     print(f'# BEST selected lines per method: ' + ', '.join(
@@ -1239,6 +1278,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     add_weighted_np_velocities(
         tab_fe, tab_el, float(args.pek_max_cluster_span),
         float(args.pek_max_adjacent_distance))
+    if flag_heii6560:
+        _flag_heii6560_measurements(tab_fe, tab_PM)
     tab_fe_B, tab_fe_R, tab_fe_I = split_fe_table(tab_fe, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
     tab_PM_B, tab_PM_R, tab_PM_I = split_fe_table(tab_PM, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
     hdr_0['SPLITBR'] = (FIT_QUALITY_W_BR, 'B/R table wavelength boundary [A]')

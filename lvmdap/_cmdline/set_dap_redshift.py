@@ -214,18 +214,23 @@ def _main(cmd_args=sys.argv[1:]):
   ##################################################################
   # Heliocentric velocity correction
   ##################################################################
+  header_hvcor = None
+  if args.hvcor is None or os.path.isfile(lvm_file):
+    header_hvcor = fits.getheader(lvm_file).get(HVCOR_KEY)
   if args.hvcor is not None:
     HVCOR = float(args.hvcor)
     print(f"# Heliocentric velocity correction (command line): {HVCOR:.2f} km/s")
   else:
-    hdr_0 = fits.open(lvm_file)[0].header
-    if HVCOR_KEY not in hdr_0:
+    if header_hvcor is None:
       raise SystemExit(
         f"'{HVCOR_KEY}' not found in the primary header of '{lvm_file}'.\n"
         f"  Pass --hvcor VALUE, or --hvcor 0 to skip the correction."
       )
-    HVCOR = float(hdr_0[HVCOR_KEY])
+    HVCOR = float(header_hvcor)
     print(f"Heliocentric velocity correction: {HVCOR:.2f} km/s")
+  hvcor_zero = header_hvcor is not None and float(header_hvcor) == 0
+  if hvcor_zero:
+    print(f"# WARNING: {HVCOR_KEY} is zero in the input header; recording hvcor_zero.")
 
   ##################################################################
   # Pointing: mean of the good fibres in the PT table
@@ -346,10 +351,18 @@ def _main(cmd_args=sys.argv[1:]):
       rules = yaml.safe_load(stream)
     gas_v, gas_half, source = gas_region_prior(
         rules, ra_sci, dec_sci, *a_vel_pos, args.hvcor_sign * HVCOR)
+    region_center = source not in ('gaia', 'gaia-mixed')
     overrides.update({
         "gas_prior_source": source,
         "gas_prior_sigma_gaia_kms": a_vel_pos[1] if np.isfinite(a_vel_pos[1]) else None,
+        "heii6560_mw_blend": bool(region_center and abs(gas_v - args.hvcor_sign * HVCOR - 125.6) < 75),
     })
+    if region_center:
+      # Translate the stellar interval without changing its width or step.
+      shift = gas_v / __c__ - z_guess
+      overrides.update({"redshift[0]": float(gas_v / __c__),
+                        "redshift[2]": float(z_min + shift),
+                        "redshift[3]": float(z_max + shift)})
     print(f"# Gas prior: {source}, {gas_v:+.2f} ± {gas_half:.2f} km/s "
           f"(raw Gaia sigma {a_vel_pos[1]:.2f} km/s)")
   elif args.gas_velocity_scale is not None:
@@ -365,6 +378,8 @@ def _main(cmd_args=sys.argv[1:]):
 
   with open(args.config_yaml, "r") as f:
     before = yaml.safe_load(f)
+  if hvcor_zero or isinstance(before, dict) and "hvcor_zero" in before:
+    overrides["hvcor_zero"] = bool(hvcor_zero)
 
   print("##############################################")
   print("# YAML entries")
@@ -382,7 +397,7 @@ def _main(cmd_args=sys.argv[1:]):
     return 0
 
   edit_yaml(args.config_yaml, args.output_yaml, overrides,
-            create_missing=args.create_missing or args.gas_regions is not None)
+            create_missing=args.create_missing or args.gas_regions is not None or hvcor_zero)
   print(f"# Written: {args.output_yaml}")
   print("##############################################")
 
