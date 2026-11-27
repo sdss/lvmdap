@@ -38,6 +38,34 @@ __c__ = 299792.00
 HVCOR_KEY = "HIERARCH WAVE HELIORV_SCI"
 
 
+def gas_region_prior(rules, ra, dec, gaia_velocity, gaia_sigma, correction):
+  """Return the observed gas center, half-width, and its source."""
+  for region in rules['regions']:
+    region_ra, region_dec = np.deg2rad([region['ra_deg'], region['dec_deg']])
+    ra_rad, dec_rad = np.deg2rad([ra, dec])
+    hav = (np.sin((dec_rad-region_dec)/2)**2 +
+           np.cos(dec_rad)*np.cos(region_dec)*np.sin((ra_rad-region_ra)/2)**2)
+    distance = np.rad2deg(2*np.arcsin(np.sqrt(np.clip(hav, 0, 1))))
+    if distance <= float(region['radius_deg']):
+      center = float(region['center_kms']) + correction
+      halfwidth = float(region['half_range_kms'])
+      if not np.isfinite(center) or not np.isfinite(halfwidth) or halfwidth <= 0:
+        raise ValueError(f"Invalid gas prior in region {region['name']}")
+      return center, halfwidth, str(region['name'])
+
+  default = rules['default']
+  if not np.isfinite(gaia_sigma) or gaia_sigma < 0:
+    raise ValueError('The raw Gaia dispersion is required outside configured gas regions')
+  factor = float(default['half_range_nsigma'])
+  lo = float(default['half_range_min_kms'])
+  hi = float(default['half_range_max_kms'])
+  mixed = float(default['sigma_gaia_mixed_kms'])
+  if not np.all(np.isfinite([factor, lo, hi, mixed])) or not (factor > 0 and 0 < lo <= hi and mixed > 0):
+    raise ValueError('Invalid default gas window settings')
+  source = 'gaia-mixed' if gaia_sigma > mixed else 'gaia'
+  return gaia_velocity + correction, float(np.clip(factor*gaia_sigma, lo, hi)), source
+
+
 def _no_traceback(type, value, traceback):
   print(value)
 
@@ -158,7 +186,12 @@ def _main(cmd_args=sys.argv[1:]):
 
   parser.add_argument("--gas-velocity-scale", type=float, default=None)
   parser.add_argument("--gas-half-range-kms", type=float, default=None)
+  parser.add_argument("--gas-regions", metavar="FILE",
+                      help="YAML rules for observed-frame gas discovery windows")
   args = parser.parse_args(cmd_args)
+  if args.gas_regions is not None and (args.gas_velocity_scale is not None
+                                      or args.gas_half_range_kms is not None):
+    parser.error("--gas-regions is mutually exclusive with the explicit gas scale and half-range")
   if args.gas_velocity_scale is not None and (
       not np.isfinite(args.gas_velocity_scale) or args.gas_velocity_scale <= 0
       or args.gas_half_range_kms is None or
@@ -308,9 +341,21 @@ def _main(cmd_args=sys.argv[1:]):
     "auto_z_del": float(auto_z_del),
   }
 
-  if args.gas_velocity_scale is not None:
+  if args.gas_regions is not None:
+    with open(args.gas_regions) as stream:
+      rules = yaml.safe_load(stream)
+    gas_v, gas_half, source = gas_region_prior(
+        rules, ra_sci, dec_sci, *a_vel_pos, args.hvcor_sign * HVCOR)
+    overrides.update({
+        "gas_prior_source": source,
+        "gas_prior_sigma_gaia_kms": a_vel_pos[1] if np.isfinite(a_vel_pos[1]) else None,
+    })
+    print(f"# Gas prior: {source}, {gas_v:+.2f} ± {gas_half:.2f} km/s "
+          f"(raw Gaia sigma {a_vel_pos[1]:.2f} km/s)")
+  elif args.gas_velocity_scale is not None:
     gas_v = args.gas_velocity_scale * a_vel_pos[0] + args.hvcor_sign * HVCOR
     gas_half = args.gas_half_range_kms
+  if args.gas_regions is not None or args.gas_velocity_scale is not None:
     overrides.update({
         "gas_prior_redshift": float(gas_v / __c__),
         "gas_map_velocity_half_range_kms": float(gas_half),
@@ -337,7 +382,7 @@ def _main(cmd_args=sys.argv[1:]):
     return 0
 
   edit_yaml(args.config_yaml, args.output_yaml, overrides,
-            create_missing=args.create_missing)
+            create_missing=args.create_missing or args.gas_regions is not None)
   print(f"# Written: {args.output_yaml}")
   print("##############################################")
 
