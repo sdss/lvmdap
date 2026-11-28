@@ -71,6 +71,11 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         if not getattr(args,'fit_PEK',True):
             raise ValueError('Stage 1 measurements require fit_PEK: true')
         vars(args).update(two_settings)
+        if strong_priority:
+            args.strong_priority_blend_active = multicomp_enabled
+            if not multicomp_enabled:
+                print('# strong_priority: blend protection inactive without multicomp_continuum_mask: true')
+
     mask_settings = {}
     for key, default in MASK_DEFAULTS.items():
         value = vars(args).pop(key, default)
@@ -1415,7 +1420,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             if nature==2 and 'BEST' in second_tables and col in second_tables['BEST'].colnames:
                 mw_velocities[np.asarray(second_tables['BEST']['id_fib'],int)] = second_tables['BEST'][col]
             args.mw_vlsr_outside_n = (mw_lsr_outside(tab_PT,hdr_0,mw_velocities)
-                                      if nature else None)
+                                      if nature else np.nan)
         previous = Table(hdu_info.data)
         keys_new = ('blend_lines_n','blend_affected_lines','secondary_negative_count',
                     'secondary_negative_halpha_only_count','secondary_n_detected','mw_vlsr_outside_n',

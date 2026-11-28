@@ -506,7 +506,7 @@ def mw_lsr_outside(pt, header, velocity):
                        if key in header), np.nan)
     valid = np.isfinite(velocity) & np.isfinite(pt['ra']) & np.isfinite(pt['dec'])
     if not np.isfinite(correction):
-        return None
+        return np.nan
     if not valid.any():
         return 0
     n = np.count_nonzero(valid)
