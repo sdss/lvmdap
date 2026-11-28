@@ -355,7 +355,6 @@ def _main(cmd_args=sys.argv[1:]):
     overrides.update({
         "gas_prior_source": source,
         "gas_prior_sigma_gaia_kms": a_vel_pos[1] if np.isfinite(a_vel_pos[1]) else None,
-        "heii6560_mw_blend": bool(region_center and abs(gas_v - args.hvcor_sign * HVCOR - 125.6) < 75),
     })
     if region_center:
       # Translate the stellar interval without changing its width or step.
