@@ -31,7 +31,7 @@ class Stage1Test(unittest.TestCase):
             gas+=rng.normal(0,error)
             _,_,vel,kind,score=make_masks(wave,gas[None],error[None],bad[None],
                 lsf[None],rest,rest,0.,0.,MASK_DEFAULTS,return_scan_metadata=True)
-            a,b,_=pick_pair(vel[0],kind[0],score[0],0.,wave,lsf)
+            a,b,_,_=pick_pair(vel[0],kind[0],score[0],0.,wave,lsf)
             self.assertTrue(np.isfinite(b),ratio)
             got=_linfit(wave,gas,error,bad,lsf,np.tile(rest,2),[a,b],np.repeat([0,1],len(rest)))
             self.assertTrue(got['success'])
@@ -49,7 +49,7 @@ class Stage1Test(unittest.TestCase):
             gas=main+sn/strength*profile
             _,_,vel,kind,score=make_masks(wave,gas[None],error[None],bad[None],
                 lsf[None],rest,rest,0.,0.,MASK_DEFAULTS,return_scan_metadata=True)
-            a,b,only=pick_pair(vel[0],kind[0],score[0],0.,wave,lsf)
+            a,b,only,_=pick_pair(vel[0],kind[0],score[0],0.,wave,lsf)
             self.assertTrue(only,sn)
             self.assertLess(abs(b-250),10)
         _,_,vel,kind,score=make_masks(wave,np.ones_like(wave)[None],error[None],
@@ -100,3 +100,18 @@ class Stage1Test(unittest.TestCase):
                 ha=sec['BEST']['flux_Halpha_6562.85_best'][0]
                 self.assertTrue(np.isfinite(ha))
                 self.assertGreater(model.max(),0)
+
+    def test_prior_window_and_fallback(self):
+        wave,rest,lsf,bad=self.inputs()
+        # A sole Galactic peak must not displace the LMC seed.
+        velocities=np.array([-3.,np.nan,np.nan])
+        kinds=np.array([True,False,False])
+        scores=np.array([500.,np.nan,np.nan])
+        self.assertEqual(pick_pair(velocities,kinds,scores,250.,wave,lsf,(113.,413.)),
+                         (250.,-3.,True,True))
+        velocities=np.array([-3.,247.,365.])
+        scores=np.array([500.,80.,900.])
+        self.assertEqual(pick_pair(velocities,kinds,scores,250.,wave,lsf,(113.,413.)),
+                         (247.,365.,False,False))
+        self.assertEqual(pick_pair(np.array([-3.]),kinds[:1],scores[:1],100.,wave,lsf,(113.,413.)),
+                         (113.,-3.,True,True))

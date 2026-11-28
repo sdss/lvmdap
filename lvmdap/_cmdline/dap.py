@@ -54,6 +54,12 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     secondary = two_settings['secondary']
     strong_priority = two_settings['strong_priority']
     stage1 = secondary or strong_priority
+    if stage1:
+        from collections import defaultdict
+        from time import perf_counter
+        stage_times = defaultdict(float)
+        pipeline_start = perf_counter()
+
     if secondary and not multicomp_enabled:
         raise ValueError('secondary requires multicomp_continuum_mask: true')
     if stage1:
@@ -261,6 +267,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         gas_prior_z = getattr(args, 'gas_prior_redshift', None)
         stellar_prior_z = float(args.redshift[0])
         mask_lsf = np.where(np.isfinite(LSF_rss) & (LSF_rss > 0), LSF_rss, lsf_mean)
+        if stage1: scan_start = perf_counter()
         scan_result = make_masks(
             wl__w, rss_flux, rss_eflux, bad_pixels, mask_lsf, tab_el['wl'],
             configured_strong_lines['wl'], stellar_prior_z, gas_prior_z, mask_settings,
@@ -268,6 +275,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         multicomp_masks, reference_mask, multicomp_velocities = scan_result[:3]
         if stage1:
             multicomp_kinds, multicomp_scores = scan_result[3:]
+            stage_times['V1_fiber_scan_and_mask'] += perf_counter()-scan_start
 
         count = np.sum(np.isfinite(multicomp_velocities), axis=1)
         tab_PT['ncomp_scan'] = count
@@ -416,11 +424,13 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     if multicomp_enabled:
         # Scan the weighted spectrum to avoid masking the union of distinct
         # velocities/noise peaks across hundreds of individual sightlines.
+        if stage1: scan_start = perf_counter()
         masks, _, _ = make_masks(
             wl__w, int_fit_flux[None], int_fit_eflux[None], bad_integrated[None],
             lsf_mean[None], tab_el['wl'], configured_strong_lines['wl'],
             float(args.redshift[0]), gas_prior_z, mask_settings)
         integrated_continuum_mask = masks[0]
+        if stage1: stage_times['V1_integrated_scan_and_mask'] += perf_counter()-scan_start
 
     print(f'### START RSP fitting the integrated spectrum ###')
  
@@ -1047,6 +1057,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     gas_spectra_for_pek = []
     halpha_velocity_checks = []  # in-memory diagnostics, no files
     nspec = len(rss_flux)
+    if stage1: rss_start = perf_counter()
     for i, (f__w, ef__w) in enumerate(zip(rss_flux, rss_eflux)):
         if _mem.enabled() and (i % _mem.every() == 0 or i+1 == nspec):
             _mem.report(f'before_rss_fiber_{i+1}_of_{nspec}',
@@ -1164,6 +1175,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             print('# Halpha comparison is diagnostic only: no second PM pass')
 
     _mem.report('after_rss_fits_before_stack', arrays={'rss_flux': rss_flux}, lists={'output_model': output_model, 'gas_spectra_for_pek': gas_spectra_for_pek, 'tab_rsp': tab_rsp, 'tab_coeffs': tab_coeffs, 'tab_elines': tab_elines, 'tab_PM': tab_PM, 'tab_fe': tab_fe}, sps=SPS)
+    if stage1: stage_times['preliminary_RSS_stellar_NP_PM'] += perf_counter()-rss_start
     tab_rsp = tab_rsp.finish()
     tab_coeffs = tab_coeffs.finish()
     tab_elines = tab_elines.finish()
@@ -1251,6 +1263,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     _mem.report('after_model_cube', arrays={'output_model': output_model, 'rss_flux': rss_flux, 'rss_eflux': rss_eflux}, lists={'gas_spectra_for_pek': gas_spectra_for_pek})
     # PEK: SciPy refinement of PM using PM/NP error-defined kinematic bounds.
     # Reuse the Halpha velocity/dispersion maps computed immediately above.
+    if stage1: pek_start = perf_counter()
     tab_PEK = None
     pek_model = None
     if getattr(args, 'fit_PEK', True):
@@ -1293,6 +1306,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
 
     # PEK has finished both fitting and computing per-line quality metrics.
     # No later stage needs these full-resolution gas residual spectra.
+    if stage1: stage_times['preliminary_PEK'] += perf_counter()-pek_start
     del gas_spectra_for_pek
     _mem.report('after_pek_input_release', arrays={'pek_model': pek_model})
 
@@ -1317,6 +1331,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     # One shared gas-spectrum temporary is used for both common-window BEST
     # selection and final BEST QA, then released immediately.  The three
     # candidate methods are scored with local 1-D models, not duplicate RSS cubes.
+    if stage1: best_start = perf_counter()
     best_input_gas = np.asarray(rss_flux, dtype=float) - output_model[1]
     tab_best = select_best_emission_lines(
         tab_el, tab_fe, tab_PM, tab_PEK,
@@ -1325,19 +1340,35 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     second_tables = {}
     second_model = None
     if stage1:
+        stage_times['preliminary_BEST'] += perf_counter()-best_start
         from lvmdap.two_component import run_two_component, pick_pair, mw_result, mw_lsr_outside
         from lvmdap.multicomp_continuum import scan_before_continuum
         stage_lsf = np.where(np.isfinite(LSF_rss) & (LSF_rss>0),LSF_rss,lsf_mean)
         seeds = (gas_map['z_gas_interpolated'] * 299792.458 if gas_map is not None
                  else np.full(len(tab_PT),float(args.redshift[0])*299792.458))
+        gas_prior = getattr(args,'gas_prior_redshift',None)
+        if gas_prior is None:
+            gas_prior = float(args.redshift[0])
+        prior_kms = float(gas_prior)*299792.458
+        half_range = float(args.gas_map_velocity_half_range_kms)
+        if not np.isfinite(half_range) or half_range<=0:
+            raise ValueError('Stage 1 requires a positive finite gas-prior half-width')
+        primary_bounds = prior_kms-half_range,prior_kms+half_range
+        seeds = np.where(np.isfinite(seeds),seeds,prior_kms)
+        args.primary_gas_prior_min_kms,args.primary_gas_prior_max_kms = primary_bounds
         if multicomp_masks is None:
             multicomp_velocities = np.full((len(tab_PT),3),np.nan)
             multicomp_kinds = np.zeros(multicomp_velocities.shape,bool)
             multicomp_scores = multicomp_velocities.copy()
+        component_start = perf_counter()
         changed,second_tables,second_model,tallies,keys = run_two_component(
             wl__w,best_input_gas,rss_eflux,stage_lsf,output_model[1],bad_pixels,
             tab_el,configured_strong_lines,tab_PT,hdr_flux,args,(tab_fe,tab_PM,tab_PEK),
-            multicomp_velocities,multicomp_kinds,multicomp_scores,seeds,el_clusters)
+            multicomp_velocities,multicomp_kinds,multicomp_scores,seeds,el_clusters,
+            bounds=primary_bounds,elapsed=stage_times)
+        stage_times['component_loop_total'] += perf_counter()-component_start
+        args.primary_seed_fallback_n = int(np.count_nonzero(tab_PT['primary_seed_fallback']))
+        output_start = perf_counter()
         for j,(i,row) in enumerate(changed.items()):
             for name in row.colnames:
                 if name not in tab_best.colnames:
@@ -1355,12 +1386,12 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
                     output_model[7] = fitted_model
                 else:
                     pek_model = fitted_model
+        stage_times['model_and_BEST_assembly'] += perf_counter()-output_start
         args.blend_lines_n = int(tallies.sum())
         args.blend_affected_lines = ','.join(k for k,n in zip(keys,tallies) if n)
         if secondary:
             print('# Stage 1 negative control: scanning sign-reversed RSS')
-            gas_prior = getattr(args,'gas_prior_redshift',None)
-            if gas_prior is None: gas_prior = float(args.redshift[0])
+            negative_start = perf_counter()
             _,neg_multi,neg_ha,ms,hs = scan_before_continuum(
                 wl__w,-rss_flux,rss_eflux,bad_pixels,stage_lsf,configured_strong_lines['wl'],
                 gas_prior*299792.458,half_range=args.multicomp_scan_half_range_kms,
@@ -1370,10 +1401,11 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             for i, (multi,ha) in enumerate(zip(neg_multi,neg_ha)):
                 cat=np.r_[multi,ha]
                 active=np.flatnonzero(np.isfinite(cat))[:3]
-                _,negative,only=pick_pair(cat[active],active>=len(multi),
-                    np.r_[ms[i],hs[i]**2][active],seeds[i],wl__w,stage_lsf[i])
+                _,negative,only,_=pick_pair(cat[active],active>=len(multi),
+                    np.r_[ms[i],hs[i]**2][active],seeds[i],wl__w,stage_lsf[i],primary_bounds)
                 args.secondary_negative_count += int(np.isfinite(negative))
                 args.secondary_negative_halpha_only_count += int(np.isfinite(negative) and only)
+            stage_times['negative_control'] += perf_counter()-negative_start
             args.secondary_n_detected = int(np.count_nonzero(tab_PT['second']))
             nature = mw_result(str(getattr(args,'gas_prior_source','undetermined')))
             col = 'vel_Halpha_6562.85_best'
@@ -1386,7 +1418,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
                                       if nature else None)
         previous = Table(hdu_info.data)
         keys_new = ('blend_lines_n','blend_affected_lines','secondary_negative_count',
-                    'secondary_negative_halpha_only_count','secondary_n_detected','mw_vlsr_outside_n')
+                    'secondary_negative_halpha_only_count','secondary_n_detected','mw_vlsr_outside_n',
+                    'primary_seed_fallback_n','primary_gas_prior_min_kms','primary_gas_prior_max_kms')
         info_rows = [(key,str(getattr(args,key))) for key in keys_new if hasattr(args,key)]
         hdu_info = fits.BinTableHDU(tab_vstack(
             [previous,Table(rows=info_rows,names=('param','value'))]),name='INFO')
@@ -1446,6 +1479,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         tab_avg_el_fit_qa, name='AVG_EL_FIT_QA')
     hdu_avg_el_fit_qa.header['COMMENT'] = (
         'Mean RSS gas-spectrum quality by line; NP, PM, PEK compared')
+    if stage1: write_start = perf_counter()
     if getattr(args, 'in_cube', False):
         # Same measured scalar columns as the normal DAP, now arranged as
         # WCS-registered [parameter, y, x] image cubes. The integrated and
@@ -1530,6 +1564,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             hdu_dap.append(hdu_gas_seeds)
         hdu_dap.append(hdu_info)
         hdu_dap.writeto(out_file_dap,overwrite=True)
+
+    if stage1: stage_times['DAP_assembly_and_write'] += perf_counter()-write_start
 
     # A standalone, compact summary with the same primary header as the
     # full DAP file.  Both the per-fiber X_sq statistics (AVG_PARAM_STATS)
@@ -1625,6 +1661,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     # Mean each channel over valid fibers, without a full-sized temporary cube.
     # The original bad-pixel mask has already been applied to output_model.
     _mem.report('before_average_model', arrays={'output_model': output_model, 'bad_pixels': bad_pixels})
+    if stage1: model_write_start = perf_counter()
     if second_model is not None:
         output_model = np.concatenate((output_model,second_model[None]),axis=0)
         hdu_i_sps[0].header['NAME9']='gas_model_second'
@@ -1696,6 +1733,13 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             header=model_header, data=output_model)
         hdu_model.writeto(out_file_model, overwrite=True)
 
+    if stage1:
+        stage_times['MODEL_assembly_and_write'] += perf_counter()-model_write_start
+        stage_times['pipeline_total'] = perf_counter()-pipeline_start
+        with open(os.path.join(args.output_path,f'{args.label}.stage1-timing.tsv'),'w') as record:
+            record.write('step\telapsed_s\n')
+            for key,value in stage_times.items():
+                record.write(f'{key}\t{value:.6f}\n')
     print("#******   ALL DONE ******#")
 
 
