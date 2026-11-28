@@ -206,7 +206,7 @@ def lock_halpha_only(np_row, pek, keys, strong):
 
 
 
-def _primary_sequential(wave, gas, error, lsf, stellar, bad, catalog, groups, strong,
+def _primary_sequential(wave, gas, error, lsf, stellar, bad, catalog, groups, pm_groups, strong,
                         flag, v, pt, index, hdr, args, old):
     from lvmdap.dap_core import fit_rss_pm_clusters
     from lvmdap.pek_tools import fit_pek_rss
@@ -220,12 +220,13 @@ def _primary_sequential(wave, gas, error, lsf, stellar, bad, catalog, groups, st
         if name in row.colnames: row[name]=active[name]
     groups_cat=[catalog[g] for g in groups]
     row=measure_np(hdr,gas,error,stellar,bad,catalog,groups_cat,strong,flag,v,33.,args,row)
-    strong_groups=[catalog[g] for g in groups if strong[g].all()]
+    pm_catalog=[catalog[g] for g in pm_groups]
+    strong_groups=[catalog[g] for g in pm_groups if strong[g].all()]
     if strong_groups:
         fit_rss_pm_clusters(wave,gas,error,lsf,stellar,strong_groups,pm,v/C_KMS,args,
                             i_fib=index,gas_fit_halfwidth=33.,z_gas_input=v/C_KMS,
                             bad_pixel_mask=bad)
-    pm=fit_primary_pm(wave,gas,error,lsf,stellar,bad,catalog,groups_cat,strong,flag,
+    pm=fit_primary_pm(wave,gas,error,lsf,stellar,bad,catalog,pm_catalog,strong,flag,
                       v,33.,args,pm,index)
     fit,_=fit_pek_rss(gas[None],error[None],[v],[.8],catalog,pm,row,wl=wave,lsf_spectrum=lsf,
         bad_pixel_mask=bad[None],velocity_tolerance=args.pek_velocity_tolerance,
@@ -261,7 +262,7 @@ def _best(wave, gas, error, bad, catalog, groups, flag, rows, ratio, priority):
 
 
 def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, pt,
-                      hdr, args, primary_tables, velocities, kinds, scores, seeds):
+                      hdr, args, primary_tables, velocities, kinds, scores, seeds, el_clusters):
     """Replace qualifying primary fibers and create sparse secondary tables."""
     from lvmdap.dap_core import create_best_emission_model
 
@@ -269,6 +270,8 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
     strong=catalog_membership(catalog,strong_cat)
     rest=np.asarray(catalog['wl'],float)
     groups=_clusters(catalog,args.pek_max_cluster_span,args.pek_max_adjacent_distance)
+    index={k:i for i,k in enumerate(keys)}
+    pm_groups=[[index[k] for k in line_keys(g)] for g in el_clusters]
     joint=args.multicomp_fit_mode=='joint'
     ratio=float(args.heii6560_max_ratio)
     priority=args.strong_priority or args.secondary
@@ -300,7 +303,7 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
                 continue
             # The veto also applies when there is no detected feature.
             rows=tuple(tab[i:i+1].copy() for tab in primary_tables)
-            local=_best(wave,gas[i],error[i],bad[i],catalog,groups,flag,rows,ratio,priority)
+            local=_best(wave,gas[i],error[i],bad[i],catalog,pm_groups,flag,rows,ratio,priority)
             primary_best[i]=local
             for dst,src in zip(primary_tables,rows):
                 for key in src.colnames:
@@ -313,6 +316,7 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
             f=np.zeros(len(catalog),bool)
             f[~strong]=blend_flags(wave,inst,rest[~strong],strong_cat['wl'],v,velocities[i])
             flags.append(f)
+        flags = np.asarray(flags, dtype=bool)
         totals+=flags[0].astype(int)
         if pair: totals+=flags[1]
         old=tuple(tab[i:i+1] for tab in primary_tables)
@@ -326,7 +330,7 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
                 data_rows.append([blank_row(pt,i,keys,suffix),blank_row(pt,i,keys,suffix)])
             # PM and PEK use the shared linked engine in the joint Stage 1 arm.
             linked_clusters(wave,gas[i],error[i],bad[i],inst,stellar[i],catalog,
-                            groups,strong,flags,[p,s],data_rows[1],'_pm',only)
+                            pm_groups,strong,flags,[p,s],data_rows[1],'_pm',only)
             linked_clusters(wave,gas[i],error[i],bad[i],inst,stellar[i],catalog,
                             groups,strong,flags,[p,s],data_rows[2],'_pek',only)
             overlap=np.zeros(len(keys),bool)
@@ -372,9 +376,9 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
                 wave,_as_best_model(rows1[2],'_pek'))[0]
         else:
             rows0=_primary_sequential(wave,gas[i],error[i],inst,stellar[i],p_bad,
-                catalog,groups,strong,flags[0],p,pt,i,hdr,args,old)
+                catalog,groups,pm_groups,strong,flags[0],p,pt,i,hdr,args,old)
             best0_input=gas[i]
-        best0=_best(wave,best0_input,error[i],p_bad,catalog,groups,flags[0],rows0,ratio,priority)
+        best0=_best(wave,best0_input,error[i],p_bad,catalog,pm_groups,flags[0],rows0,ratio,priority)
         primary_best[i]=best0
         for name,suffix,dst,src in zip(('NP','PM','PEK'),suffixes,primary_tables,rows0):
             for key in src.colnames:
@@ -390,7 +394,7 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
                 pt,i,hdr,args,only)
             rows1=np_second,None,pek_second
         suppressed=flags[1] | (~strong if only else False)
-        best1=_best(wave,best1_input,error[i],s_bad,catalog,groups,suppressed,rows1,ratio,priority)
+        best1=_best(wave,best1_input,error[i],s_bad,catalog,pm_groups,suppressed,rows1,ratio,priority)
         if only and 'flux_Halpha_6562.85_best' in best1.colnames and not np.isfinite(
                 best1['flux_Halpha_6562.85_best'][0]):
             # A sparse Halpha-only pass must not fail because a neighboring
@@ -433,3 +437,26 @@ def mw_result(source):
     if source in ('LMC','SMC','MagBridge'):
         return 2
     return 0
+
+
+
+def mw_lsr_outside(pt, header, velocity):
+    """Count fitted Galactic Halpha velocities outside ±100 km/s in LSRK."""
+    from astropy.coordinates import LSRK, SkyCoord
+    from astropy import units as u
+
+    correction = next((header[key] for key in ('WAVE HELIORV_SCI','HELIORV_SCI','HVCOR')
+                       if key in header), np.nan)
+    valid = np.isfinite(velocity) & np.isfinite(pt['ra']) & np.isfinite(pt['dec'])
+    if not np.isfinite(correction):
+        return None
+    if not valid.any():
+        return 0
+    n = np.count_nonzero(valid)
+    coords = SkyCoord(ra=np.asarray(pt['ra'][valid])*u.deg,
+                      dec=np.asarray(pt['dec'][valid])*u.deg,
+                      distance=np.ones(n)*u.kpc,
+                      pm_ra_cosdec=np.zeros(n)*u.mas/u.yr,
+                      pm_dec=np.zeros(n)*u.mas/u.yr,
+                      radial_velocity=(np.asarray(velocity)[valid]+correction)*u.km/u.s)
+    return int(np.count_nonzero(abs(coords.transform_to(LSRK()).radial_velocity.to_value(u.km/u.s))>100.))

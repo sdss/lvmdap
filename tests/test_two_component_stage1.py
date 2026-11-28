@@ -67,3 +67,36 @@ class Stage1Test(unittest.TestCase):
                  'flux_HeII_6560.10_pek':[.05,.1,.11]})
         np.testing.assert_array_equal(set_ratio_flag(t,'_pek',.1),[False,False,True])
         np.testing.assert_allclose(t['flux_HeII_6560.10_pek'],[.05,.1,np.nan])
+
+    def test_native_tables_and_model_for_halpha_only(self):
+        from types import SimpleNamespace
+        from astropy.io import fits
+        from lvmdap.two_component import run_two_component
+        from lvmdap.strong_priority import line_keys
+
+        wave,rest,lsf,bad=self.inputs()
+        cat=Table({'id':['[NII]','Halpha','[NII]','[SII]'],'wl':rest,'blended':[0]*4})
+        gas=self.profile(wave,rest,lsf,0.,[.1,1.,.31,.15])
+        gas+=self.profile(wave,rest,lsf,250.,[0,2.,0,0])
+        err=np.full_like(wave,.003)
+        h=fits.Header({'CRVAL1':wave[0],'CRPIX1':1.,'CDELT1':.25,
+                   'NAXIS1':len(wave),'NAXIS2':1})
+        for mode in ('sequential','joint'):
+            with self.subTest(mode=mode):
+                args=SimpleNamespace(secondary=True,strong_priority=True,multicomp_fit_mode=mode,
+                    heii6560_max_ratio=.1,pek_max_cluster_span=75.,pek_max_adjacent_distance=25.,
+                    N_MC=30,w_range_FE=30,pm_fit_engine='scipy',pek_velocity_tolerance=50.,
+                    pek_dispersion_tolerance=3.,pek_velocity_start='np_weighted',
+                    pek_np_weighted_halfwidth=20.)
+                pt=Table({'id':['fiber'],'fiberid':[5]})
+                primary=tuple(blank_row(pt,0,line_keys(cat),s) for s in ('','_pm','_pek'))
+                first,sec,model,_,_=run_two_component(
+                    wave,gas[None],err[None],lsf[None],np.ones_like(gas)[None],bad[None],
+                    cat,cat,pt,h,args,primary,np.array([[0,250,np.nan]]),
+                    np.array([[False,True,False]]),np.array([[500,100,np.nan]]),np.array([0.]),
+                    [cat[:3],cat[3:]])
+                self.assertTrue(pt['second'][0] and pt['second_halpha_only'][0])
+                self.assertEqual('PM' in sec,mode=='joint')
+                ha=sec['BEST']['flux_Halpha_6562.85_best'][0]
+                self.assertTrue(np.isfinite(ha))
+                self.assertGreater(model.max(),0)

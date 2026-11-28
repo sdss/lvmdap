@@ -33,7 +33,7 @@ def heii_ratio_limit(table, suffix, ratio):
         return np.zeros(len(table), dtype=bool)
     he = np.ma.asarray(table[helium], dtype=float).filled(np.nan)
     ha = np.ma.asarray(table[halpha], dtype=float).filled(np.nan)
-    limited = np.isfinite(he) & np.isfinite(ha) & (ha > 0) & (he > ratio * ha)
+    limited = np.isfinite(he) & np.isfinite(ha) & (he > ratio * ha)
     return limited
 
 

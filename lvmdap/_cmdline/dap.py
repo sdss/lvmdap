@@ -1325,7 +1325,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     second_tables = {}
     second_model = None
     if stage1:
-        from lvmdap.two_component import run_two_component, pick_pair
+        from lvmdap.two_component import run_two_component, pick_pair, mw_result, mw_lsr_outside
         from lvmdap.multicomp_continuum import scan_before_continuum
         stage_lsf = np.where(np.isfinite(LSF_rss) & (LSF_rss>0),LSF_rss,lsf_mean)
         seeds = (gas_map['z_gas_interpolated'] * 299792.458 if gas_map is not None
@@ -1337,7 +1337,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         changed,second_tables,second_model,tallies,keys = run_two_component(
             wl__w,best_input_gas,rss_eflux,stage_lsf,output_model[1],bad_pixels,
             tab_el,configured_strong_lines,tab_PT,hdr_flux,args,(tab_fe,tab_PM,tab_PEK),
-            multicomp_velocities,multicomp_kinds,multicomp_scores,seeds)
+            multicomp_velocities,multicomp_kinds,multicomp_scores,seeds,el_clusters)
         for j,(i,row) in enumerate(changed.items()):
             for name in row.colnames:
                 if name not in tab_best.colnames:
@@ -1375,9 +1375,18 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
                 args.secondary_negative_count += int(np.isfinite(negative))
                 args.secondary_negative_halpha_only_count += int(np.isfinite(negative) and only)
             args.secondary_n_detected = int(np.count_nonzero(tab_PT['second']))
+            nature = mw_result(str(getattr(args,'gas_prior_source','undetermined')))
+            col = 'vel_Halpha_6562.85_best'
+            mw_velocities = np.full(len(tab_PT),np.nan)
+            if nature==1 and col in tab_best.colnames:
+                mw_velocities[:] = tab_best[col]
+            if nature==2 and 'BEST' in second_tables and col in second_tables['BEST'].colnames:
+                mw_velocities[np.asarray(second_tables['BEST']['id_fib'],int)] = second_tables['BEST'][col]
+            args.mw_vlsr_outside_n = (mw_lsr_outside(tab_PT,hdr_0,mw_velocities)
+                                      if nature else None)
         previous = Table(hdu_info.data)
         keys_new = ('blend_lines_n','blend_affected_lines','secondary_negative_count',
-                    'secondary_negative_halpha_only_count','secondary_n_detected')
+                    'secondary_negative_halpha_only_count','secondary_n_detected','mw_vlsr_outside_n')
         info_rows = [(key,str(getattr(args,key))) for key in keys_new if hasattr(args,key)]
         hdu_info = fits.BinTableHDU(tab_vstack(
             [previous,Table(rows=info_rows,names=('param','value'))]),name='INFO')
