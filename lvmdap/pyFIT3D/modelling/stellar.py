@@ -1119,7 +1119,9 @@ class StPopSynt(object):
         self.mask_list = mask_list
         self.masks = None
         if self.mask_list is not None:
-            if isfile(self.mask_list):
+            if isinstance(self.mask_list, np.ndarray):
+                self.masks = self.mask_list
+            elif isfile(self.mask_list):
                 self.masks = np.loadtxt(self.mask_list)
             else:
                 print_verbose(f'{basename(sys.argv[0])}: {self.mask_list}: mask list file not found',verbose=self.full_verbose)

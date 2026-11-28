@@ -4805,6 +4805,7 @@ def decompose_spectrum_masked_iterative(
     spline_s=0.0,
     min_points_bin=1,
     fit_func=None,
+    continuum_mask=None,
 ):
     """Decompose a spectrum with LSF-masked trend fits and iterative line removal.
 
@@ -4903,6 +4904,10 @@ def decompose_spectrum_masked_iterative(
     # Use the individual, wavelength-dependent LSF when available; the
     # existing catalogue LSF remains the fallback for older callers.
     line_mask = np.zeros(wave.shape, dtype=bool)
+    if continuum_mask is not None:
+        line_mask = np.asarray(continuum_mask, dtype=bool).copy()
+        if line_mask.shape != wave.shape:
+            raise ValueError("continuum_mask must match the wavelength grid")
     if tab_el is not None:
         names = (tab_el.colnames if hasattr(tab_el, 'colnames') else
                  tab_el.dtype.names if getattr(tab_el, 'dtype', None) is not None
@@ -6233,7 +6238,8 @@ def interp2d_scattered(
 ####################################################################################
 
 def interpolate_emission_line_regions(wl, spectrum, lsf, tab_el, redshift,
-                                      mask_nsigma=3.0, bad_pixel_mask=None):
+                                      mask_nsigma=3.0, bad_pixel_mask=None,
+                                      continuum_mask=None):
     """Replace expected emission-line windows with local linear interpolation.
 
     Every line in the rest-frame catalogue is masked, detected or not, within
@@ -6254,7 +6260,12 @@ def interpolate_emission_line_regions(wl, spectrum, lsf, tab_el, redshift,
         raise ValueError('mask_nsigma must be finite and nonnegative')
 
     line_mask = np.zeros(wave.shape, dtype=bool)
-    for rest_wl in np.asarray(tab_el['wl'], dtype=float):
+    if continuum_mask is not None:
+        line_mask = np.asarray(continuum_mask, dtype=bool).copy()
+        if line_mask.shape != wave.shape:
+            raise ValueError('continuum_mask must match the wavelength grid')
+    rest = tab_el['wl']
+    for rest_wl in np.asarray(rest, dtype=float):
         center = rest_wl * (1.0 + redshift)
         if not np.isfinite(center) or center < wave[0] or center > wave[-1]:
             continue

@@ -5122,6 +5122,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
     gas_fit_halfwidth=None,
     continuum_lines=None,
     gas_velocity_search_lines=None,
+    continuum_mask=None,
 ):
     """Fit one RSS spectrum and return its DAP products.
 
@@ -5218,6 +5219,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
         spec_stellar, stellar_emission_mask = interpolate_emission_line_regions(
             wl, flux, lsf, continuum_lines, z,
             mask_nsigma=3.0, bad_pixel_mask=bad_pixel_mask,
+            continuum_mask=continuum_mask,
         )
         if verbose:
             print(f'# We do not create an eline_spec for {i_fib}')
@@ -5232,6 +5234,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
             mask_nsigma=3.0,
             lsf=lsf,
             bad_pixel_mask=bad_pixel_mask,
+            continuum_mask=continuum_mask,
             n_narrow=int(getattr(args, 'n_narrow', 3)),
             n_medium=int(getattr(args, 'n_medium', 5)),
             n_broad=int(getattr(args, 'n_broad', 21)),
@@ -5285,7 +5288,8 @@ def fit_individual_rss_spectrum_or_adopt_result(
             print(f'# Fitting the absorption lines for {i_fib}')
         try:
             out_fit_abs_lines = fit_emission_line_system(
-                bad_pixel_mask=bad_pixel_mask,
+                bad_pixel_mask=(bad_pixel_mask if continuum_mask is None
+                                else bad_pixel_mask | stellar_emission_mask),
                 wl=wl,
                 flux=spec_stellar,
                 eflux=eflux,
@@ -5349,6 +5353,9 @@ def fit_individual_rss_spectrum_or_adopt_result(
     # 3. Fit the stellar population model on line-subtracted flux.
     # ------------------------------------------------------------
 
+    if continuum_mask is not None:
+        stellar_emission_mask |= bad_pixel_mask
+
     if adopting_stellar_fit:
         if verbose:
             print(f'# Adopting the stellar population fit from the a previous fit for {i_fib}')
@@ -5364,20 +5371,29 @@ def fit_individual_rss_spectrum_or_adopt_result(
         w_norm_min = wavenorm_corr - half_norm_range
         w_norm_max = wavenorm_corr + half_norm_range
         sigma = tab_rsp_adopt["disp"][i_fib]
-        flux_st=np.median(spec_stellar[(wl >= w_norm_min) & (wl <= w_norm_max)])
+        norm = (wl >= w_norm_min) & (wl <= w_norm_max)
+        if continuum_mask is not None:
+            norm &= ~stellar_emission_mask & np.isfinite(spec_stellar)
+        flux_st = np.median(spec_stellar[norm]) if norm.any() else np.nan
         A_V = tab_rsp_adopt['Av'][i_fib]
         model_rsp = np.nansum(ssp.flux_models.T*coeffs_input,axis=1)
         rsp_wave = ssp.wavelength
         model_rsp = shift_convolve(wl, rsp_wave, model_rsp, redshift, sigma,float(getattr(args, "sigma_inst", 0.001)))
         SPS.spectra['model_ssp_min_uncorr'] = spec_apply_dust(wl, model_rsp, A_V, R_V=3.1, extlaw='CCM')*flux_st
-        tab_rsp_adopt["med_flux"][i_fib] = np.median(spec_stellar[(wl >= w_norm_min) & (wl <= w_norm_max)])
-        tab_rsp_adopt["e_med_flux"][i_fib] = np.std(spec_stellar[(wl >= w_norm_min) & (wl <= w_norm_max)])
+        tab_rsp_adopt["med_flux"][i_fib] = flux_st
+        tab_rsp_adopt["e_med_flux"][i_fib] = np.std(spec_stellar[norm])
         tab_rsp_adopt["flux"][i_fib] = np.sum(spec_stellar[(wl >= args.w_range[0]) & (wl <= args.w_range[1])])
 
     else:
         if verbose:
             print(f'# Fitting the stellar population model for fiber {i_fib}')
 
+        rsp_mask = args.mask_file
+        if continuum_mask is not None:
+            from lvmdap.multicomp_continuum import intervals
+            rsp_mask = intervals(wl, stellar_emission_mask | bad_pixel_mask)
+            if args.mask_file and os.path.isfile(args.mask_file):
+                rsp_mask = np.vstack((np.loadtxt(args.mask_file, ndmin=2), rsp_mask))
         _, SPS = auto_rsp_elines_rnd(
             wl, spec_stellar, eflux,
             ssp_file=args.rsp_file,
@@ -5387,7 +5403,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
             w_max=args.w_range[1],
             nl_w_min=args.w_range_nl[0],
             nl_w_max=args.w_range_nl[1],
-            mask_list=args.mask_file,
+            mask_list=rsp_mask,
             min=args.flux_scale[0],
             max=args.flux_scale[1],
             elines_mask_file=args.emission_lines_file,

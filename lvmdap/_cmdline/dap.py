@@ -44,6 +44,20 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     _mem.report('after_imports')
     args = parse_dap_arguments(cmd_args)
     args = initialize_dap_parameters(args)
+    from lvmdap.multicomp_continuum import MASK_DEFAULTS
+    multicomp_enabled = str_to_bool(vars(args).pop('multicomp_continuum_mask', False))
+    mask_settings = {}
+    for key, default in MASK_DEFAULTS.items():
+        value = vars(args).pop(key, default)
+        if multicomp_enabled:
+            value = float(value)
+            if not np.isfinite(value) or value <= 0:
+                raise ValueError(f'{key} must be positive and finite')
+            mask_settings[key] = value
+    if multicomp_enabled:
+        args.multicomp_continuum_mask = True
+        vars(args).update(mask_settings)
+
     spatial_seeds = (str_to_bool(args.gas_map_spatial_peak_seed)
                      and str_to_bool(args.gas_map_enabled))
     weighted_halpha = str_to_bool(args.gas_map_halpha_weighted_seed)
@@ -220,6 +234,27 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     # START: Generate integrated spectra
     #####################################################################
 
+    lsf_mean = np.mean(LSF_rss, axis=0)
+    multicomp_masks = None
+    if multicomp_enabled:
+        from lvmdap.multicomp_continuum import (assert_mask_superset, catalogue_prior_mask,
+                                              make_masks)
+        gas_prior_z = getattr(args, 'gas_prior_redshift', None)
+        stellar_prior_z = float(args.redshift[0])
+        mask_lsf = np.where(np.isfinite(LSF_rss) & (LSF_rss > 0), LSF_rss, lsf_mean)
+        multicomp_masks, reference_mask, multicomp_velocities = make_masks(
+            wl__w, rss_flux, rss_eflux, bad_pixels, mask_lsf, tab_el['wl'],
+            configured_strong_lines['wl'], stellar_prior_z, gas_prior_z, mask_settings)
+        count = np.sum(np.isfinite(multicomp_velocities), axis=1)
+        tab_PT['ncomp_scan'] = count
+        for j in range(multicomp_velocities.shape[1]):
+            tab_PT[f'vcomp_scan_{j+1}'] = multicomp_velocities[:, j]
+            tab_PT[f'vcomp_scan_{j+1}'].unit = 'km/s'
+            tab_PT[f'vcomp_scan_{j+1}'].description = (
+                'Observed frame, positive redshift c*z, same convention as BEST')
+        args.multicomp_n_fibers_ge1 = int(np.count_nonzero(count >= 1))
+        args.multicomp_n_fibers_ge2 = int(np.count_nonzero(count >= 2))
+
     integrated = create_integrated_spectra(
         wl__w,
         rss_flux,
@@ -353,8 +388,17 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     # (3) We fit the integrated spectrum with RSPs
     #
 
+    integrated_continuum_mask = None
+    if multicomp_enabled:
+        # Scan the weighted spectrum to avoid masking the union of distinct
+        # velocities/noise peaks across hundreds of individual sightlines.
+        masks, _, _ = make_masks(
+            wl__w, int_fit_flux[None], int_fit_eflux[None], bad_integrated[None],
+            lsf_mean[None], tab_el['wl'], configured_strong_lines['wl'],
+            float(args.redshift[0]), gas_prior_z, mask_settings)
+        integrated_continuum_mask = masks[0]
+
     print(f'### START RSP fitting the integrated spectrum ###')
-    lsf_mean = np.mean(LSF_rss, axis=0)
  
     n_narrow = int(getattr(args, "n_narrow", 3))
     n_medium = int(getattr(args, "n_medium", 5))
@@ -387,6 +431,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         fit_PM=True,
         fit_NP=True,
         bad_pixel_mask=bad_integrated,
+        continuum_mask=integrated_continuum_mask,
         empirical_errors = empirical_errors,
         pm_strong_clusters=integrated_line_clusters,
         continuum_lines=tab_el,
@@ -759,6 +804,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
                 fit_NP=False,
                 fit_PM=True,
                 bad_pixel_mask=bad_pixels[mask_st][i],
+                continuum_mask=(None if multicomp_masks is None
+                                else multicomp_masks[np.flatnonzero(mask_st)[i]]),
                 empirical_errors = empirical_errors,
                 pm_strong_clusters=pm_strong_clusters,
             )
@@ -943,6 +990,30 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     print("# Start fitting full RSS spectra with interpolated RSPs and coefficients ##")
     print("##############################################")
 
+    if multicomp_masks is not None:
+        for i, instrument in enumerate(mask_lsf):
+            reference_mask[i] |= catalogue_prior_mask(
+                wl__w, instrument, tab_el['wl'], float(args.redshift[0]))
+            if gas_map is not None:
+                reference_mask[i] |= catalogue_prior_mask(
+                    wl__w, instrument, tab_el['wl'], gas_map['z_gas_interpolated'][i])
+        multicomp_masks |= reference_mask
+        args.multicomp_v0_pixels_unmasked = assert_mask_superset(
+            reference_mask, multicomp_masks)
+        band = (wl__w >= 6500.) & (wl__w <= 6800.)
+        if band.any():
+            args.multicomp_mask_fraction_v0 = float(np.median(np.mean(reference_mask[:, band], axis=1)))
+            args.multicomp_mask_fraction_v1 = float(np.median(np.mean(multicomp_masks[:, band], axis=1)))
+        else:
+            args.multicomp_mask_fraction_v0 = args.multicomp_mask_fraction_v1 = np.nan
+        print(f'# V0 continuum pixels unmasked in V1: {args.multicomp_v0_pixels_unmasked}')
+        # Append only the diagnostics to the original configuration snapshot.
+        info_table = Table(hdu_info.data)
+        rows = [(key,str(value)) for key,value in vars(args).items()
+                if key.startswith('multicomp_') and key not in info_table['param']]
+        info_table = tab_vstack([info_table,Table(rows=rows,names=('param','value'))])
+        hdu_info = fits.BinTableHDU(info_table,name='INFO')
+
     tab_rsp = TableAccumulator(batch_size=64)
     tab_coeffs = TableAccumulator(batch_size=64)
     tab_elines = TableAccumulator(batch_size=64)
@@ -996,6 +1067,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             tab_rsp_adopt=tab_rsp_interp,
             tab_coeffs_adopt=tab_coeffs_interp,
             bad_pixel_mask=bad_pixels[i],
+            continuum_mask=None if multicomp_masks is None else multicomp_masks[i],
             empirical_errors = empirical_errors,
             pm_strong_clusters=pm_strong_clusters,
         )

@@ -241,7 +241,16 @@ def auto_rsp_elines_single_main(
         SPS.plot=plot
         SPS.verbose=verbose
         SPS.full_verbose=full_verbose
-        SPS._create_spectra_dict(wavelength, flux, eflux, min, max, y_ratio)
+        if isinstance(mask_list, np.ndarray):
+            # Existing fit selections consume observed-frame mask intervals.
+            original_masks = SPS.masks
+            SPS.masks = mask_list
+            try:
+                SPS._create_spectra_dict(wavelength, flux, eflux, min, max, y_ratio)
+            finally:
+                SPS.masks = original_masks
+        else:
+            SPS._create_spectra_dict(wavelength, flux, eflux, min, max, y_ratio)
         SPS._multi_AV()
         SPS._fitting_init()
         SPS.ssp_init()
