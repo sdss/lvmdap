@@ -64,7 +64,8 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
                      velocity_bounds=None, sigma_kms_bounds=None,
                      flux_links=None, fixed_fluxes=None,
                      background_degree=0, fit_padding=30.0,
-                     bad_pixel_mask=None, max_nfev=150, fit_window_velocity=None):
+                     bad_pixel_mask=None, max_nfev=150, fit_window_velocity=None,
+                     component_velocity_starts=None, component_velocity_bounds=None):
     """Fit one blend/cluster using separable weighted least squares.
 
     Emission lines have Gaussian profiles normalized to integrated flux.
@@ -136,7 +137,11 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
 
     # Preserve original mask/errors and select a fixed fit window once.
     window_velocity = v0 if fit_window_velocity is None else float(fit_window_velocity)
-    centers_initial = rest * (1 + np.array([vfix.get(g, window_velocity) for g in vg]) / _C)
+    starts = component_velocity_starts or {}
+    bounds_by_component = component_velocity_bounds or {}
+    centers_initial = rest * (1 + np.array([
+        vfix.get(g, starts.get(g, window_velocity)) for g in vg
+    ]) / _C)
     window = ((wave >= np.min(centers_initial) - fit_padding)
               & (wave <= np.max(centers_initial) + fit_padding))
     usable = (window & ~bad & np.isfinite(data) & np.isfinite(errs)
@@ -165,8 +170,9 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
     lower, upper = [], []
     for group in vfree:
         selected = rest[np.array([g == group for g in vg])]
-        bound_lo = max(vlow, float(np.max(_C * (wave[0] / selected - 1))))
-        bound_hi = min(vhigh, float(np.min(_C * (wave[-1] / selected - 1))))
+        lower_group, upper_group = bounds_by_component.get(group, (vlow, vhigh))
+        bound_lo = max(lower_group, float(np.max(_C * (wave[0] / selected - 1))))
+        bound_hi = min(upper_group, float(np.min(_C * (wave[-1] / selected - 1))))
         if bound_lo >= bound_hi:
             result['message'] = 'No velocity interval within wavelength grid'
             return result
@@ -176,7 +182,7 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
     upper.extend([shigh] * len(sfree))
     lower = np.array(lower, float)
     upper = np.array(upper, float)
-    start = np.array([v0] * len(vfree) + [s0] * len(sfree), float)
+    start = np.array([starts.get(g, v0) for g in vfree] + [s0] * len(sfree), float)
     if len(start):
         start = np.minimum(np.maximum(start, lower + 1e-8), upper - 1e-8)
 

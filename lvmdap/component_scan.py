@@ -72,7 +72,7 @@ def doublet_consistency(rest, flux, error):
 
 
 def scan_components(wave, gas, errors, bad, lsf, rest, prior, median_model, *,
-                    half_range=400., halpha_sn=5., return_halpha_only=False):
+                    half_range=400., halpha_sn=5., return_halpha_only=False, return_scores=False):
     """Return up to three strong-line velocities, optionally with separate Hα-only peaks."""
     if not (np.isfinite(half_range) and half_range >= 10 and np.isfinite(prior)
             and np.isfinite(halpha_sn) and halpha_sn > 0):
@@ -81,6 +81,12 @@ def scan_components(wave, gas, errors, bad, lsf, rest, prior, median_model, *,
     components = np.full((len(gas), 3), np.nan)
     halpha_only = np.full_like(components, np.nan)
     result = (components, halpha_only) if return_halpha_only else components
+    scores = np.full_like(components, np.nan)
+    ha_scores = scores.copy()
+    if return_scores:
+        if not return_halpha_only:
+            raise ValueError('Scored scan requires return_halpha_only')
+        result = (*result, scores, ha_scores)
     ha = np.flatnonzero(np.abs(rest - HALPHA) < 0.05)
     if ha.size == 0:
         return result
@@ -101,7 +107,7 @@ def scan_components(wave, gas, errors, bad, lsf, rest, prior, median_model, *,
         # Score maxima can extend across neighbouring grid points.
         peaks = (score >= np.r_[np.inf, score[:-1]]) & (score >= np.r_[score[1:], np.inf])
         eligible &= peaks
-        _pick_components(grid, score, eligible, wave, lsf[i], components[i])
+        _pick_components(grid, score, eligible, wave, lsf[i], components[i], scores=scores[i])
         if return_halpha_only:
             ha_score = np.where(np.isfinite(sn[ha[0]]), sn[ha[0]], -np.inf)
             eligible = (ha_score >= halpha_sn) & (
@@ -109,12 +115,12 @@ def scan_components(wave, gas, errors, bad, lsf, rest, prior, median_model, *,
                 ha_score >= np.r_[ha_score[1:], np.inf])
             eligible[:2] = eligible[-2:] = False
             _pick_components(grid, ha_score, eligible, wave, lsf[i], halpha_only[i],
-                             exclude=components[i])
+                             exclude=components[i], scores=ha_scores[i])
         print_progress_bar(i, len(gas), label='Strong-line component scan')
     return result
 
 
-def _pick_components(grid, score, eligible, wave, lsf, output, *, exclude=()):
+def _pick_components(grid, score, eligible, wave, lsf, output, *, exclude=(), scores=None):
     """Use the same velocity separation for all candidates."""
     def outside(velocity):
         center = HALPHA * (1 + velocity / C_KMS)
@@ -128,4 +134,6 @@ def _pick_components(grid, score, eligible, wave, lsf, output, *, exclude=()):
             break
         best = np.argmax(np.where(eligible, score, -np.inf))
         output[j] = grid[best]
+        if scores is not None:
+            scores[j] = score[best]
         eligible &= outside(grid[best])

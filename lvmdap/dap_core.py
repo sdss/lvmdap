@@ -295,7 +295,7 @@ def select_tab_el_strong(tab_el, tab_m_PM, sn_min=10.0,
 
 def select_best_emission_lines(tab_el, tab_fe, tab_PM, tab_PEK=None, *,
                                wl, gas_spectrum, error_spectrum,
-                               bad_pixel_mask=None, el_clusters=None):
+                               bad_pixel_mask=None, el_clusters=None, excluded_lines=None, method_limits=None):
     """Select NP/PM/PEK on common pixels, choosing whole clusters together.
 
     BEST is selected with a method-independent *cluster* reduced chi-square:
@@ -371,10 +371,13 @@ def select_best_emission_lines(tab_el, tab_fe, tab_PM, tab_PEK=None, *,
 
     keys = [line_key(line) for line in tab_el]
     key_set = set(keys)
+    excluded = ({key: excluded_lines[:, j] for j, key in enumerate(keys)}
+                if excluded_lines is not None else {})
 
     # Cache only the three Gaussian parameters used repeatedly by the quality
     # calculation. Existing X_sq columns are overwritten by the current
     # homogeneous diagnostics; no duplicate original-X_sq columns are retained.
+    limits = method_limits or {}
     score_source = {}
     for method, tab, suffix in available:
         score_source[method] = {}
@@ -417,7 +420,6 @@ def select_best_emission_lines(tab_el, tab_fe, tab_PM, tab_PEK=None, *,
     base_valid = (~bad & np.isfinite(gas) & np.isfinite(errors) & (errors > 0))
 
     for group in groups:
-        n_lines = len(group)
         selected = np.full(nf, -1, dtype=int)
         selected_chi = np.full(nf, np.inf, dtype=float)
         selected_rms = np.full(nf, np.nan, dtype=float)
@@ -438,11 +440,16 @@ def select_best_emission_lines(tab_el, tab_fe, tab_PM, tab_PEK=None, *,
             valid = np.ones(nf, dtype=bool)
             for key in group:
                 cols = score_source[method][key]
-                valid &= (np.isfinite(cols['flux']) & np.isfinite(cols['vel']) &
-                          np.isfinite(cols['disp']) & (cols['disp'] > 0))
+                valid &= ((np.isfinite(cols['flux']) & np.isfinite(cols['vel']) &
+                           np.isfinite(cols['disp']) & (cols['disp'] > 0)) |
+                          excluded.get(key, False) |
+                          limits.get((method, key), False))
             method_valid.append(valid)
 
         for i in range(nf):
+            active = [key for key in group if key not in excluded or not excluded[key][i]]
+            if not active:
+                continue
             # --------------------------------------------------------------
             # 1) Cluster metric: common union of +/-3 sigma for every member
             #    and every valid method. This is the ONLY metric used to pick
@@ -453,7 +460,10 @@ def select_best_emission_lines(tab_el, tab_fe, tab_PM, tab_PEK=None, *,
             for k, (method, _, _) in enumerate(available):
                 if not method_valid[k][i]:
                     continue
-                for key in group:
+                for key in active:
+                    limited = limits.get((method, key))
+                    if limited is not None and limited[i]:
+                        continue
                     rest = float(key.rsplit('_', 1)[-1])
                     cols = score_source[method][key]
                     center = rest * (1.0 + cols['vel'][i] / c_kms)
@@ -466,7 +476,7 @@ def select_best_emission_lines(tab_el, tab_fe, tab_PM, tab_PEK=None, *,
                 hi = np.searchsorted(wave, hi_wave, side='right')
                 common = base_valid[i, lo:hi]
                 n = int(np.count_nonzero(common))
-                dof = n - 3 * n_lines
+                dof = n - 3 * len(active)
                 if dof > 0:
                     x = wave[lo:hi]
                     y = gas[i, lo:hi]
@@ -475,7 +485,10 @@ def select_best_emission_lines(tab_el, tab_fe, tab_PM, tab_PEK=None, *,
                         if not method_valid[k][i]:
                             continue
                         model = np.zeros(len(x), dtype=float)
-                        for key in group:
+                        for key in active:
+                            limited = limits.get((method, key))
+                            if limited is not None and limited[i]:
+                                continue
                             rest = float(key.rsplit('_', 1)[-1])
                             cols = score_source[method][key]
                             model += eline(x, rest, cols['flux'][i], cols['disp'][i],
@@ -500,11 +513,14 @@ def select_best_emission_lines(tab_el, tab_fe, tab_PM, tab_PEK=None, *,
             #    Use the complete cluster model in that window so blended
             #    neighbours are modelled rather than counted as residuals.
             # --------------------------------------------------------------
-            for target_key in group:
+            for target_key in active:
                 line_lo_wave = np.inf
                 line_hi_wave = -np.inf
                 for k, (method, _, _) in enumerate(available):
                     if not method_valid[k][i]:
+                        continue
+                    limited = limits.get((method, target_key))
+                    if limited is not None and limited[i]:
                         continue
                     cols = score_source[method][target_key]
                     rest = float(target_key.rsplit('_', 1)[-1])
@@ -529,7 +545,10 @@ def select_best_emission_lines(tab_el, tab_fe, tab_PM, tab_PEK=None, *,
                     if not method_valid[k][i]:
                         continue
                     model_line = np.zeros(len(x_line), dtype=float)
-                    for key in group:
+                    for key in active:
+                        limited = limits.get((method, key))
+                        if limited is not None and limited[i]:
+                            continue
                         rest = float(key.rsplit('_', 1)[-1])
                         cols = score_source[method][key]
                         model_line += eline(
@@ -552,7 +571,14 @@ def select_best_emission_lines(tab_el, tab_fe, tab_PM, tab_PEK=None, *,
         # Copy one winning method consistently to every member of the cluster.
         for key in group:
             for k, (method, tab, suffix) in enumerate(available):
-                choose = selected == k
+                choose = (selected == k) & ~np.asarray(excluded.get(key, False))
+                limited = limits.get((method, key))
+                if limited is not None:
+                    limit_col = f'limit_{key}_best'
+                    if limit_col not in best.colnames:
+                        best[limit_col] = np.zeros(nf, dtype=bool)
+                    best[limit_col][choose & limited] = True
+                    choose &= ~limited
                 if not np.any(choose):
                     continue
                 for field in copied_fields:
@@ -561,7 +587,7 @@ def select_best_emission_lines(tab_el, tab_fe, tab_PM, tab_PEK=None, *,
                 line_xsq = fetch(tab, 'X_sq', key, suffix)
                 best[f'X_sq_{key}_best'][choose] = line_xsq[choose]
                 best[f'best_method_{key}_best'][choose] = method
-            good = selected >= 0
+            good = (selected >= 0) & ~np.asarray(excluded.get(key, False))
             best[f'RMS_{key}_best'][good] = selected_rms[good]
             best[f'fr_{key}_best'][good] = selected_fr[good]
 
@@ -5090,6 +5116,306 @@ def reconstruct_pm_from_strong(wl, gas_spec, eflux, lsf, bad_pixel_mask,
     return result
 
 
+def fit_rss_pm_clusters(wl, gas_spec, eflux, lsf, stellar_model, pm_clusters,
+                        tab_PM, z, args, *, i_fib, gas_fit_halfwidth=None,
+                        gas_velocity_fixed=False, z_gas_input=None,
+                        bad_pixel_mask=None, fit3d_bootstrap_strong=None,
+                        empirical_errors=True, plot=False, verbose=False):
+    """Fit the same strong PM clusters for primary and residual spectra."""
+    for i_cl, cluster in enumerate(pm_clusters):
+        if len(cluster) == 0:
+            continue
+
+        rest_waves = np.asarray(cluster['wl'], dtype=float)
+        # Do not reuse a mean LSF from the integrated spectrum.
+        local_lsf = np.interp(rest_waves * (1.0 + z), wl, lsf)
+        good_lsf = local_lsf[np.isfinite(local_lsf) & (local_lsf > 0)]
+        data_issue = emission_line_data_issue(
+            wl, gas_spec, eflux, rest_waves, z,
+            fit_padding=30, error_scale=1)
+        if data_issue is not None or not len(good_lsf):
+            if verbose:
+                print(f'# Fiber {i_fib}, PM cluster {i_cl}: '
+                      f'{data_issue or "no positive finite fiber LSF"}; '
+                      'retaining undefined PM measurements')
+            for line in cluster:
+                line_name = f"{line['id']}_{float(line['wl']):.2f}"
+                for field in ('flux', 'e_flux', 'vel', 'e_vel',
+                              'disp', 'e_disp', 'EW', 'e_EW'):
+                    tab_PM[f'{field}_{line_name}_pm'] = np.nan
+                    if fit3d_bootstrap_strong is not None:
+                        fit3d_bootstrap_strong[f'{field}_{line_name}_pm'] = np.nan
+            continue
+
+        sigma_guess = float(np.mean(good_lsf))
+        sigma_scatter = float(np.std(good_lsf))
+        sigma_min = max(1e-3, 0.8 * sigma_guess - sigma_scatter)
+        sigma_max = max(sigma_min * 1.01, 1.2 * sigma_guess + sigma_scatter)
+
+        if verbose:
+            print(f'# Fiber {i_fib}, cluster {i_cl}: '
+                  f'{len(cluster)} lines; sigma={sigma_guess:.3f} A')
+
+        engine = str(getattr(args, 'pm_fit_engine', 'fit3d')).lower()
+        # The recovery is opt-in, and does not affect the SciPy-only path.
+        recovery_enabled = (engine in ('fit3d', 'both') and
+                            str_to_bool(getattr(args, 'pm_fit3d_recovery', False)))
+        candidates = {}
+        failures = {}
+        if engine in ('fit3d', 'both'):
+            try:
+                fit_result = fit_emission_line_system(
+                    bad_pixel_mask=bad_pixel_mask,
+                    wl=wl,
+                    flux=gas_spec,
+                    eflux=eflux,
+                    line_wavelengths=rest_waves,
+                    redshift=z,
+                    fit_padding=30,
+                    velocity_range=(gas_fit_halfwidth if gas_fit_halfwidth is not None
+                                    else float(getattr(args, 'velocity_tolerance', 30.0))),
+                    fixed_velocity=bool(gas_velocity_fixed and z_gas_input is not None),
+                    sigma_guess=sigma_guess,
+                    sigma_bounds=(sigma_min, sigma_max),
+                    error_scale=1,
+                    n_mc=30,
+                    n_loops=5,
+                    tie_kinematics=True,
+                    add_background=True,
+                    plot=int(bool(plot)),
+                    bg_order=1,
+                    verbose=verbose,
+                )
+                EL = fit_result['fit']
+                _close_fit_diagnostic_figure(fit_result)
+                candidates['fit3d'] = (
+                    np.asarray(EL.final_fit_params_mean, dtype=float),
+                    np.asarray(EL.final_fit_params_std, dtype=float))
+            except InsufficientEmissionLineDataError as exc:
+                failures['fit3d'] = str(exc)
+            except Exception as exc:
+                if engine == 'fit3d' and not recovery_enabled:
+                    raise
+                failures['fit3d'] = str(exc)
+
+            if recovery_enabled:
+                # Rerun the original FIT3D RND+LM exploration on exactly
+                # the same wavelength interval, errors, mask, and bounds.
+                # When possible seed the restart with the first fitted
+                # velocity and *observed* width. These are guesses only;
+                # the first result is retained unless the second model
+                # gives a strictly smaller common-pixel chi-square.
+                first = candidates.get('fit3d')
+                restart_v = None
+                restart_sigma = sigma_guess
+                if first is not None and len(first[0]):
+                    pars = np.asarray(first[0], dtype=float)
+                    if pars.ndim == 2 and pars.shape[1] >= 4:
+                        if np.isfinite(pars[0, 3]):
+                            restart_v = float(pars[0, 3])
+                        if np.isfinite(pars[0, 2]) and pars[0, 2] > 0:
+                            restart_sigma = float(np.clip(
+                                pars[0, 2], sigma_min, sigma_max))
+                try:
+                    second_fit = fit_emission_line_system(
+                        bad_pixel_mask=bad_pixel_mask,
+                        wl=wl,
+                        flux=gas_spec,
+                        eflux=eflux,
+                        line_wavelengths=rest_waves,
+                        redshift=z,
+                        initial_velocity=restart_v,
+                        fit_padding=30,
+                        velocity_range=(gas_fit_halfwidth if gas_fit_halfwidth is not None
+                                    else float(getattr(args, 'velocity_tolerance', 30.0))),
+                        fixed_velocity=bool(gas_velocity_fixed and z_gas_input is not None),
+                        sigma_guess=restart_sigma,
+                        sigma_bounds=(sigma_min, sigma_max),
+                        error_scale=1,
+                        n_mc=30,
+                        n_loops=5,
+                        tie_kinematics=True,
+                        add_background=True,
+                        plot=int(bool(plot)),
+                        bg_order=1,
+                        verbose=verbose,
+                    )
+                    second_el = second_fit['fit']
+                    _close_fit_diagnostic_figure(second_fit)
+                    second = (
+                        np.asarray(second_el.final_fit_params_mean, dtype=float),
+                        np.asarray(second_el.final_fit_params_std, dtype=float),
+                    )
+                except Exception as exc:
+                    second = None
+                    failures['fit3d_recovery'] = str(exc)
+                selected, score_first, score_second, selected_second = choose_fit3d_recovery(
+                    wl, gas_spec, eflux, rest_waves, z,
+                    first, second, bad_pixel_mask=bad_pixel_mask)
+                if selected is not None:
+                    candidates['fit3d'] = selected
+                if verbose:
+                    print(f'# Fiber {i_fib}, PM cluster {i_cl}: '
+                          f'FIT3D initial chi2={score_first:.4g}; '
+                          f'recovery chi2={score_second:.4g}; '
+                          f'using {"recovery" if selected_second else "initial"}')
+        if engine in ('scipy', 'both'):
+            try:
+                candidates['scipy'] = fit_pm_cluster_scipy(
+                    wl, gas_spec, eflux, lsf, cluster, z, args,
+                    bad_pixel_mask=bad_pixel_mask,
+                    sigma_bounds=(sigma_min, sigma_max),
+                    fixed_velocity=bool(gas_velocity_fixed and z_gas_input is not None),
+                    velocity_halfwidth=gas_fit_halfwidth,
+                    fit3d_initial_params=(
+                        candidates['fit3d'][0]
+                        if engine == 'both' and 'fit3d' in candidates
+                        else None))
+            except Exception as exc:
+                if engine == 'scipy':
+                    raise
+                failures['scipy'] = str(exc)
+
+        if engine == 'both' or (recovery_enabled and not candidates) or not candidates:
+            scores = {name: score_pm_cluster_common_pixels(
+                wl, gas_spec, eflux, rest_waves, params, z,
+                bad_pixel_mask=bad_pixel_mask, fit_padding=30.0)
+                for name, (params, _) in candidates.items()}
+            valid_scores = {name: score for name, score in scores.items()
+                            if np.isfinite(score)}
+            if not valid_scores:
+                # No model can be compared on the original pixels. Do not
+                # abort the RSS or invent an NP/PM solution for this cluster.
+                # Explicit NaNs also prevent the weak-line reconstruction
+                # from silently reclassifying failed strong lines as weak.
+                if verbose:
+                    print(f'# Fiber {i_fib}, PM cluster {i_cl}: '
+                          f'no evaluable PM model; '
+                          f'scores={scores}, failures={failures}; '
+                          'retaining undefined PM measurements')
+                for line in cluster:
+                    line_name = f"{line['id']}_{float(line['wl']):.2f}"
+                    for field in ('flux', 'e_flux', 'vel', 'e_vel',
+                                  'disp', 'e_disp', 'EW', 'e_EW'):
+                        tab_PM[f'{field}_{line_name}_pm'] = np.nan
+                continue
+            # Deterministic tie: retain the FIT3D result.
+            winner = min(valid_scores,
+                         key=lambda name: (valid_scores[name],
+                                           0 if name == 'fit3d' else 1))
+            if verbose:
+                print(f'# Fiber {i_fib}, PM cluster {i_cl}: '
+                      f'FIT3D={scores.get("fit3d", np.nan):.3f}, '
+                      f'SciPy={scores.get("scipy", np.nan):.3f}; '
+                      f'selected {winner}')
+        else:
+            winner = engine
+        fit_params, fit_errors = candidates[winner]
+        use_scipy_pm = winner == 'scipy'
+
+        if fit3d_bootstrap_strong is not None:
+            # The reference uses exactly the FIT3D measurements, including
+            # the same empirical-error calculation as FIT3D-only PM.
+            # Compute this for the integrated spectrum only; FIT3D/SciPy
+            # are still compared independently for the final PM table.
+            ref_candidate = candidates.get('fit3d')
+            if ref_candidate is not None:
+                fit3d_pars, fit3d_errs = ref_candidate
+                fit3d_flux_err = np.full(len(cluster), np.nan)
+                fit3d_vel_err = np.nan
+                fit3d_disp_err = np.nan
+                if empirical_errors:
+                    fit3d_flux_err, fit3d_vel_err, fit3d_disp_err = pm_cluster_weighted_errors(
+                        wl=wl, eflux=eflux, rest_waves=rest_waves,
+                        fluxes=np.asarray(fit3d_pars, float)[:len(cluster), 1],
+                        vel=float(fit3d_pars[0, 3]),
+                        sigma=float(fit3d_pars[0, 2]),
+                        bad_pixel_mask=bad_pixel_mask,
+                        fit_padding=30.0, fit_background=True,
+                    )
+            for i_line, line in enumerate(cluster):
+                line_name = f"{line['id']}_{float(line['wl']):.2f}"
+                for ip, field in ((1, 'flux'), (2, 'disp'), (3, 'vel')):
+                    value = (float(ref_candidate[0][i_line, ip])
+                             if ref_candidate is not None else np.nan)
+                    fit3d_bootstrap_strong[f'{field}_{line_name}_pm'] = value
+                    evalue = (float(ref_candidate[1][i_line, ip])
+                              if ref_candidate is not None else np.nan)
+                    if empirical_errors and ref_candidate is not None:
+                        override = ({1: fit3d_flux_err[i_line],
+                                     2: fit3d_disp_err,
+                                     3: fit3d_vel_err})[ip]
+                        if np.isfinite(override):
+                            evalue = float(override)
+                    fit3d_bootstrap_strong[f'e_{field}_{line_name}_pm'] = evalue
+
+        # Joint heteroscedastic covariance for this whole emission-line
+        # cluster. Uses the SAME per-wavelength eflux as the NP MC.
+        # Includes tied velocity/dispersion and the fitted constant background.
+        if empirical_errors and not use_scipy_pm:
+            fit_pars = np.asarray(fit_params, dtype=float)
+            fit_pars = fit_pars[:len(cluster), :]
+            pm_flux_errors, pm_vel_error, pm_disp_error = pm_cluster_weighted_errors(
+                wl=wl,
+                eflux=eflux,
+                rest_waves=rest_waves,
+                fluxes=fit_pars[:, 1],
+                vel=float(fit_pars[0, 3]),
+                sigma=float(fit_pars[0, 2]),
+                bad_pixel_mask=bad_pixel_mask,
+                fit_padding=30.0,
+                fit_background=True,
+            )
+
+        for i_line, line in enumerate(cluster):
+            pars = np.asarray(fit_params[i_line], dtype=float)
+            errs = np.asarray(fit_errors[i_line], dtype=float)
+            line_name = f"{line['id']}_{float(line['wl']):.2f}"
+
+            tab_PM[f'flux_{line_name}_pm'] = float(pars[1])
+            tab_PM[f'e_flux_{line_name}_pm'] = float(errs[1])
+            tab_PM[f'vel_{line_name}_pm'] = float(pars[3])
+            tab_PM[f'e_vel_{line_name}_pm'] = float(errs[3])
+            tab_PM[f'disp_{line_name}_pm'] = float(pars[2])
+            tab_PM[f'e_disp_{line_name}_pm'] = float(errs[2])
+
+            if empirical_errors and not use_scipy_pm:
+                # The covariance may be undefined for a degenerate blend.
+                # In that case retain the original pyFIT3D MC errors.
+                if np.isfinite(pm_flux_errors[i_line]):
+                    tab_PM[f'e_flux_{line_name}_pm'] = pm_flux_errors[i_line]
+                if np.isfinite(pm_vel_error):
+                    tab_PM[f'e_vel_{line_name}_pm'] = pm_vel_error
+                if np.isfinite(pm_disp_error):
+                    # e_disp remains in Angstrom, like 'disp' itself.
+                    tab_PM[f'e_disp_{line_name}_pm'] = pm_disp_error
+
+            center = float(line['wl']) * (1 + z)
+            window = (wl > center - 20) & (wl < center + 20)
+            cont = stellar_model[window]
+            cont = cont[np.isfinite(cont)]
+            if len(cont) == 0:
+                cont_flux = np.nan
+                e_cont_flux = np.nan
+            else:
+                cont_flux = float(np.median(cont))
+                e_cont_flux = float(np.std(cont))
+
+            if not np.isfinite(cont_flux) or abs(cont_flux) < 1e-20:
+                ew, e_ew = np.nan, np.nan
+            else:
+                F = float(pars[1])
+                e_F = float(tab_PM[f'e_flux_{line_name}_pm'][0])
+                ew = -F / cont_flux
+                e_ew = np.sqrt(
+                    (e_F / cont_flux) ** 2 +
+                    (e_cont_flux * F / cont_flux ** 2) ** 2
+                )
+
+            tab_PM[f'EW_{line_name}_pm'] = ew
+            tab_PM[f'e_EW_{line_name}_pm'] = e_ew
+
+
 def fit_individual_rss_spectrum_or_adopt_result(
     wl,
     flux,
@@ -5506,298 +5832,12 @@ def fit_individual_rss_spectrum_or_adopt_result(
         z = z_gas
 
 
-        for i_cl, cluster in enumerate(pm_clusters):
-            if len(cluster) == 0:
-                continue
-
-            rest_waves = np.asarray(cluster['wl'], dtype=float)
-            # Do not reuse a mean LSF from the integrated spectrum.
-            local_lsf = np.interp(rest_waves * (1.0 + z), wl, lsf)
-            good_lsf = local_lsf[np.isfinite(local_lsf) & (local_lsf > 0)]
-            data_issue = emission_line_data_issue(
-                wl, gas_spec, eflux, rest_waves, z,
-                fit_padding=30, error_scale=1)
-            if data_issue is not None or not len(good_lsf):
-                if verbose:
-                    print(f'# Fiber {i_fib}, PM cluster {i_cl}: '
-                          f'{data_issue or "no positive finite fiber LSF"}; '
-                          'retaining undefined PM measurements')
-                for line in cluster:
-                    line_name = f"{line['id']}_{float(line['wl']):.2f}"
-                    for field in ('flux', 'e_flux', 'vel', 'e_vel',
-                                  'disp', 'e_disp', 'EW', 'e_EW'):
-                        tab_PM[f'{field}_{line_name}_pm'] = np.nan
-                        if fit3d_bootstrap_strong is not None:
-                            fit3d_bootstrap_strong[f'{field}_{line_name}_pm'] = np.nan
-                continue
-
-            sigma_guess = float(np.mean(good_lsf))
-            sigma_scatter = float(np.std(good_lsf))
-            sigma_min = max(1e-3, 0.8 * sigma_guess - sigma_scatter)
-            sigma_max = max(sigma_min * 1.01, 1.2 * sigma_guess + sigma_scatter)
-
-            if verbose:
-                print(f'# Fiber {i_fib}, cluster {i_cl}: '
-                      f'{len(cluster)} lines; sigma={sigma_guess:.3f} A')
-
-            engine = str(getattr(args, 'pm_fit_engine', 'fit3d')).lower()
-            # The recovery is opt-in, and does not affect the SciPy-only path.
-            recovery_enabled = (engine in ('fit3d', 'both') and
-                                str_to_bool(getattr(args, 'pm_fit3d_recovery', False)))
-            candidates = {}
-            failures = {}
-            if engine in ('fit3d', 'both'):
-                try:
-                    fit_result = fit_emission_line_system(
-                        bad_pixel_mask=bad_pixel_mask,
-                        wl=wl,
-                        flux=gas_spec,
-                        eflux=eflux,
-                        line_wavelengths=rest_waves,
-                        redshift=z,
-                        fit_padding=30,
-                        velocity_range=(gas_fit_halfwidth if gas_fit_halfwidth is not None
-                                        else float(getattr(args, 'velocity_tolerance', 30.0))),
-                        fixed_velocity=bool(gas_velocity_fixed and z_gas_input is not None),
-                        sigma_guess=sigma_guess,
-                        sigma_bounds=(sigma_min, sigma_max),
-                        error_scale=1,
-                        n_mc=30,
-                        n_loops=5,
-                        tie_kinematics=True,
-                        add_background=True,
-                        plot=int(bool(plot)),
-                        bg_order=1,
-                        verbose=verbose,
-                    )
-                    EL = fit_result['fit']
-                    _close_fit_diagnostic_figure(fit_result)
-                    candidates['fit3d'] = (
-                        np.asarray(EL.final_fit_params_mean, dtype=float),
-                        np.asarray(EL.final_fit_params_std, dtype=float))
-                except InsufficientEmissionLineDataError as exc:
-                    failures['fit3d'] = str(exc)
-                except Exception as exc:
-                    if engine == 'fit3d' and not recovery_enabled:
-                        raise
-                    failures['fit3d'] = str(exc)
-
-                if recovery_enabled:
-                    # Rerun the original FIT3D RND+LM exploration on exactly
-                    # the same wavelength interval, errors, mask, and bounds.
-                    # When possible seed the restart with the first fitted
-                    # velocity and *observed* width. These are guesses only;
-                    # the first result is retained unless the second model
-                    # gives a strictly smaller common-pixel chi-square.
-                    first = candidates.get('fit3d')
-                    restart_v = None
-                    restart_sigma = sigma_guess
-                    if first is not None and len(first[0]):
-                        pars = np.asarray(first[0], dtype=float)
-                        if pars.ndim == 2 and pars.shape[1] >= 4:
-                            if np.isfinite(pars[0, 3]):
-                                restart_v = float(pars[0, 3])
-                            if np.isfinite(pars[0, 2]) and pars[0, 2] > 0:
-                                restart_sigma = float(np.clip(
-                                    pars[0, 2], sigma_min, sigma_max))
-                    try:
-                        second_fit = fit_emission_line_system(
-                            bad_pixel_mask=bad_pixel_mask,
-                            wl=wl,
-                            flux=gas_spec,
-                            eflux=eflux,
-                            line_wavelengths=rest_waves,
-                            redshift=z,
-                            initial_velocity=restart_v,
-                            fit_padding=30,
-                            velocity_range=(gas_fit_halfwidth if gas_fit_halfwidth is not None
-                                        else float(getattr(args, 'velocity_tolerance', 30.0))),
-                            fixed_velocity=bool(gas_velocity_fixed and z_gas_input is not None),
-                            sigma_guess=restart_sigma,
-                            sigma_bounds=(sigma_min, sigma_max),
-                            error_scale=1,
-                            n_mc=30,
-                            n_loops=5,
-                            tie_kinematics=True,
-                            add_background=True,
-                            plot=int(bool(plot)),
-                            bg_order=1,
-                            verbose=verbose,
-                        )
-                        second_el = second_fit['fit']
-                        _close_fit_diagnostic_figure(second_fit)
-                        second = (
-                            np.asarray(second_el.final_fit_params_mean, dtype=float),
-                            np.asarray(second_el.final_fit_params_std, dtype=float),
-                        )
-                    except Exception as exc:
-                        second = None
-                        failures['fit3d_recovery'] = str(exc)
-                    selected, score_first, score_second, selected_second = choose_fit3d_recovery(
-                        wl, gas_spec, eflux, rest_waves, z,
-                        first, second, bad_pixel_mask=bad_pixel_mask)
-                    if selected is not None:
-                        candidates['fit3d'] = selected
-                    if verbose:
-                        print(f'# Fiber {i_fib}, PM cluster {i_cl}: '
-                              f'FIT3D initial chi2={score_first:.4g}; '
-                              f'recovery chi2={score_second:.4g}; '
-                              f'using {"recovery" if selected_second else "initial"}')
-            if engine in ('scipy', 'both'):
-                try:
-                    candidates['scipy'] = fit_pm_cluster_scipy(
-                        wl, gas_spec, eflux, lsf, cluster, z, args,
-                        bad_pixel_mask=bad_pixel_mask,
-                        sigma_bounds=(sigma_min, sigma_max),
-                        fixed_velocity=bool(gas_velocity_fixed and z_gas_input is not None),
-                        velocity_halfwidth=gas_fit_halfwidth,
-                        fit3d_initial_params=(
-                            candidates['fit3d'][0]
-                            if engine == 'both' and 'fit3d' in candidates
-                            else None))
-                except Exception as exc:
-                    if engine == 'scipy':
-                        raise
-                    failures['scipy'] = str(exc)
-
-            if engine == 'both' or (recovery_enabled and not candidates) or not candidates:
-                scores = {name: score_pm_cluster_common_pixels(
-                    wl, gas_spec, eflux, rest_waves, params, z,
-                    bad_pixel_mask=bad_pixel_mask, fit_padding=30.0)
-                    for name, (params, _) in candidates.items()}
-                valid_scores = {name: score for name, score in scores.items()
-                                if np.isfinite(score)}
-                if not valid_scores:
-                    # No model can be compared on the original pixels. Do not
-                    # abort the RSS or invent an NP/PM solution for this cluster.
-                    # Explicit NaNs also prevent the weak-line reconstruction
-                    # from silently reclassifying failed strong lines as weak.
-                    if verbose:
-                        print(f'# Fiber {i_fib}, PM cluster {i_cl}: '
-                              f'no evaluable PM model; '
-                              f'scores={scores}, failures={failures}; '
-                              'retaining undefined PM measurements')
-                    for line in cluster:
-                        line_name = f"{line['id']}_{float(line['wl']):.2f}"
-                        for field in ('flux', 'e_flux', 'vel', 'e_vel',
-                                      'disp', 'e_disp', 'EW', 'e_EW'):
-                            tab_PM[f'{field}_{line_name}_pm'] = np.nan
-                    continue
-                # Deterministic tie: retain the FIT3D result.
-                winner = min(valid_scores,
-                             key=lambda name: (valid_scores[name],
-                                               0 if name == 'fit3d' else 1))
-                if verbose:
-                    print(f'# Fiber {i_fib}, PM cluster {i_cl}: '
-                          f'FIT3D={scores.get("fit3d", np.nan):.3f}, '
-                          f'SciPy={scores.get("scipy", np.nan):.3f}; '
-                          f'selected {winner}')
-            else:
-                winner = engine
-            fit_params, fit_errors = candidates[winner]
-            use_scipy_pm = winner == 'scipy'
-
-            if fit3d_bootstrap_strong is not None:
-                # The reference uses exactly the FIT3D measurements, including
-                # the same empirical-error calculation as FIT3D-only PM.
-                # Compute this for the integrated spectrum only; FIT3D/SciPy
-                # are still compared independently for the final PM table.
-                ref_candidate = candidates.get('fit3d')
-                if ref_candidate is not None:
-                    fit3d_pars, fit3d_errs = ref_candidate
-                    fit3d_flux_err = np.full(len(cluster), np.nan)
-                    fit3d_vel_err = np.nan
-                    fit3d_disp_err = np.nan
-                    if empirical_errors:
-                        fit3d_flux_err, fit3d_vel_err, fit3d_disp_err = pm_cluster_weighted_errors(
-                            wl=wl, eflux=eflux, rest_waves=rest_waves,
-                            fluxes=np.asarray(fit3d_pars, float)[:len(cluster), 1],
-                            vel=float(fit3d_pars[0, 3]),
-                            sigma=float(fit3d_pars[0, 2]),
-                            bad_pixel_mask=bad_pixel_mask,
-                            fit_padding=30.0, fit_background=True,
-                        )
-                for i_line, line in enumerate(cluster):
-                    line_name = f"{line['id']}_{float(line['wl']):.2f}"
-                    for ip, field in ((1, 'flux'), (2, 'disp'), (3, 'vel')):
-                        value = (float(ref_candidate[0][i_line, ip])
-                                 if ref_candidate is not None else np.nan)
-                        fit3d_bootstrap_strong[f'{field}_{line_name}_pm'] = value
-                        evalue = (float(ref_candidate[1][i_line, ip])
-                                  if ref_candidate is not None else np.nan)
-                        if empirical_errors and ref_candidate is not None:
-                            override = ({1: fit3d_flux_err[i_line],
-                                         2: fit3d_disp_err,
-                                         3: fit3d_vel_err})[ip]
-                            if np.isfinite(override):
-                                evalue = float(override)
-                        fit3d_bootstrap_strong[f'e_{field}_{line_name}_pm'] = evalue
-
-            # Joint heteroscedastic covariance for this whole emission-line
-            # cluster. Uses the SAME per-wavelength eflux as the NP MC.
-            # Includes tied velocity/dispersion and the fitted constant background.
-            if empirical_errors and not use_scipy_pm:
-                fit_pars = np.asarray(fit_params, dtype=float)
-                fit_pars = fit_pars[:len(cluster), :]
-                pm_flux_errors, pm_vel_error, pm_disp_error = pm_cluster_weighted_errors(
-                    wl=wl,
-                    eflux=eflux,
-                    rest_waves=rest_waves,
-                    fluxes=fit_pars[:, 1],
-                    vel=float(fit_pars[0, 3]),
-                    sigma=float(fit_pars[0, 2]),
-                    bad_pixel_mask=bad_pixel_mask,
-                    fit_padding=30.0,
-                    fit_background=True,
-                )
-
-            for i_line, line in enumerate(cluster):
-                pars = np.asarray(fit_params[i_line], dtype=float)
-                errs = np.asarray(fit_errors[i_line], dtype=float)
-                line_name = f"{line['id']}_{float(line['wl']):.2f}"
-
-                tab_PM[f'flux_{line_name}_pm'] = float(pars[1])
-                tab_PM[f'e_flux_{line_name}_pm'] = float(errs[1])
-                tab_PM[f'vel_{line_name}_pm'] = float(pars[3])
-                tab_PM[f'e_vel_{line_name}_pm'] = float(errs[3])
-                tab_PM[f'disp_{line_name}_pm'] = float(pars[2])
-                tab_PM[f'e_disp_{line_name}_pm'] = float(errs[2])
-
-                if empirical_errors and not use_scipy_pm:
-                    # The covariance may be undefined for a degenerate blend.
-                    # In that case retain the original pyFIT3D MC errors.
-                    if np.isfinite(pm_flux_errors[i_line]):
-                        tab_PM[f'e_flux_{line_name}_pm'] = pm_flux_errors[i_line]
-                    if np.isfinite(pm_vel_error):
-                        tab_PM[f'e_vel_{line_name}_pm'] = pm_vel_error
-                    if np.isfinite(pm_disp_error):
-                        # e_disp remains in Angstrom, like 'disp' itself.
-                        tab_PM[f'e_disp_{line_name}_pm'] = pm_disp_error
-
-                center = float(line['wl']) * (1 + z)
-                window = (wl > center - 20) & (wl < center + 20)
-                cont = stellar_model[window]
-                cont = cont[np.isfinite(cont)]
-                if len(cont) == 0:
-                    cont_flux = np.nan
-                    e_cont_flux = np.nan
-                else:
-                    cont_flux = float(np.median(cont))
-                    e_cont_flux = float(np.std(cont))
-
-                if not np.isfinite(cont_flux) or abs(cont_flux) < 1e-20:
-                    ew, e_ew = np.nan, np.nan
-                else:
-                    F = float(pars[1])
-                    e_F = float(tab_PM[f'e_flux_{line_name}_pm'][0])
-                    ew = -F / cont_flux
-                    e_ew = np.sqrt(
-                        (e_F / cont_flux) ** 2 +
-                        (e_cont_flux * F / cont_flux ** 2) ** 2
-                    )
-
-                tab_PM[f'EW_{line_name}_pm'] = ew
-                tab_PM[f'e_EW_{line_name}_pm'] = e_ew
+        fit_rss_pm_clusters(
+            wl, gas_spec, eflux, lsf, stellar_model, pm_clusters, tab_PM, z,
+            args, i_fib=i_fib, gas_fit_halfwidth=gas_fit_halfwidth,
+            gas_velocity_fixed=gas_velocity_fixed, z_gas_input=z_gas_input,
+            bad_pixel_mask=bad_pixel_mask, fit3d_bootstrap_strong=fit3d_bootstrap_strong,
+            empirical_errors=empirical_errors, plot=plot, verbose=verbose)
 
     # ------------------------------------------------------------
     # 6. Build final fitted emission model and joint residual.

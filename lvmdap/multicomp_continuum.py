@@ -15,7 +15,7 @@ MASK_DEFAULTS = {
 
 
 def scan_before_continuum(wave, spectra, errors, bad, lsf, strong, prior, *,
-                          half_range, halpha_sn):
+                          half_range, halpha_sn, return_scores=False):
     """Subtract a broad median trend solely for peak discovery."""
     window = 2 * int(np.ceil(100 / np.median(np.diff(wave)) / 2)) + 1
     signal = np.full_like(spectra, np.nan, dtype=float)
@@ -26,10 +26,10 @@ def scan_before_continuum(wave, spectra, errors, bad, lsf, strong, prior, *,
         finite = np.interp(wave, wave[valid], spectrum[valid])
         signal[i, valid] = spectrum[valid] - median_filter(finite, size=window)[valid]
     baseline = np.zeros((1, len(wave)))
-    multi, only = scan_components(
+    result = scan_components(
         wave, signal, errors, bad, lsf, strong, prior, baseline, half_range=half_range, halpha_sn=halpha_sn,
-        return_halpha_only=True)
-    return signal, multi, only
+        return_halpha_only=True, return_scores=return_scores)
+    return (signal, *result)
 
 
 def intervals(wave, selected):
@@ -69,21 +69,27 @@ def continuum_mask(wave, signal, error, bad, lsf, rest, components, *,
     return known | line_windows(wave, lsf, unidentified, nsigma=nsigma, sigma_int=sigma_int)
 
 
-def make_masks(wave, spectra, errors, bad, lsf, rest, strong, stellar_z, gas_z, settings):
+def make_masks(wave, spectra, errors, bad, lsf, rest, strong, stellar_z, gas_z, settings, *, return_scan_metadata=False):
     """Keep the legacy stellar windows and add the gas and observed peaks."""
     prior = stellar_z if gas_z is None else gas_z
-    signal, multi, only = scan_before_continuum(
+    signal, multi, only, *scores = scan_before_continuum(
         wave, spectra, errors, bad, lsf, strong, prior*C_KMS,
         half_range=settings['multicomp_scan_half_range_kms'],
-        halpha_sn=settings['multicomp_scan_sn_cut'])
+        halpha_sn=settings['multicomp_scan_sn_cut'], return_scores=return_scan_metadata)
     nsigma = settings['multicomp_mask_nsigma']
     sigma_int = settings['multicomp_sigma_int_kms']
     masks = np.zeros_like(bad, dtype=bool)
     reference = masks.copy()
     components = np.full_like(multi, np.nan)
+    kinds = np.zeros(multi.shape, dtype=bool)
+    ranks = np.full_like(multi, np.nan)
     for i, instrument in enumerate(lsf):
         candidates = np.r_[multi[i], only[i]]
-        values = candidates[np.isfinite(candidates)][:3]
+        selected = np.flatnonzero(np.isfinite(candidates))[:3]
+        values = candidates[selected]
+        if return_scan_metadata:
+            kinds[i, :len(values)] = selected >= multi.shape[1]
+            ranks[i, :len(values)] = np.r_[scores[0][i], scores[1][i]**2][selected]
         components[i, :len(values)] = values
         reference[i] = catalogue_prior_mask(wave, instrument, rest, stellar_z)
         mask = reference[i] | continuum_mask(
@@ -95,7 +101,8 @@ def make_masks(wave, spectra, errors, bad, lsf, rest, strong, stellar_z, gas_z, 
         masks[i] = mask
         print_progress_bar(i, len(lsf), label='Multi-component continuum masks')
     assert_mask_superset(reference, masks)
-    return masks, reference, components
+    result = masks, reference, components
+    return (*result, kinds, ranks) if return_scan_metadata else result
 
 
 def assert_mask_superset(reference, actual):

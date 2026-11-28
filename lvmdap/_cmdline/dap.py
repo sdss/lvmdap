@@ -46,6 +46,25 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     args = initialize_dap_parameters(args)
     from lvmdap.multicomp_continuum import MASK_DEFAULTS
     multicomp_enabled = str_to_bool(vars(args).pop('multicomp_continuum_mask', False))
+    two_settings = {key: vars(args).pop(key, default) for key,default in (
+        ('secondary',False),('strong_priority',False),
+        ('multicomp_fit_mode','sequential'),('heii6560_max_ratio',.1))}
+    for key in ('secondary','strong_priority'):
+        two_settings[key] = str_to_bool(two_settings[key])
+    secondary = two_settings['secondary']
+    strong_priority = two_settings['strong_priority']
+    stage1 = secondary or strong_priority
+    if secondary and not multicomp_enabled:
+        raise ValueError('secondary requires multicomp_continuum_mask: true')
+    if stage1:
+        if two_settings['multicomp_fit_mode'] not in ('sequential','joint'):
+            raise ValueError('multicomp_fit_mode must be sequential or joint')
+        two_settings['heii6560_max_ratio'] = float(two_settings['heii6560_max_ratio'])
+        if not np.isfinite(two_settings['heii6560_max_ratio']) or two_settings['heii6560_max_ratio']<0:
+            raise ValueError('heii6560_max_ratio must be finite and nonnegative')
+        if not getattr(args,'fit_PEK',True):
+            raise ValueError('Stage 1 measurements require fit_PEK: true')
+        vars(args).update(two_settings)
     mask_settings = {}
     for key, default in MASK_DEFAULTS.items():
         value = vars(args).pop(key, default)
@@ -242,9 +261,14 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         gas_prior_z = getattr(args, 'gas_prior_redshift', None)
         stellar_prior_z = float(args.redshift[0])
         mask_lsf = np.where(np.isfinite(LSF_rss) & (LSF_rss > 0), LSF_rss, lsf_mean)
-        multicomp_masks, reference_mask, multicomp_velocities = make_masks(
+        scan_result = make_masks(
             wl__w, rss_flux, rss_eflux, bad_pixels, mask_lsf, tab_el['wl'],
-            configured_strong_lines['wl'], stellar_prior_z, gas_prior_z, mask_settings)
+            configured_strong_lines['wl'], stellar_prior_z, gas_prior_z, mask_settings,
+            return_scan_metadata=stage1)
+        multicomp_masks, reference_mask, multicomp_velocities = scan_result[:3]
+        if stage1:
+            multicomp_kinds, multicomp_scores = scan_result[3:]
+
         count = np.sum(np.isfinite(multicomp_velocities), axis=1)
         tab_PT['ncomp_scan'] = count
         for j in range(multicomp_velocities.shape[1]):
@@ -1298,6 +1322,65 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         tab_el, tab_fe, tab_PM, tab_PEK,
         wl=wl__w, gas_spectrum=best_input_gas, error_spectrum=rss_eflux,
         bad_pixel_mask=bad_pixels, el_clusters=el_clusters)
+    second_tables = {}
+    second_model = None
+    if stage1:
+        from lvmdap.two_component import run_two_component, pick_pair
+        from lvmdap.multicomp_continuum import scan_before_continuum
+        stage_lsf = np.where(np.isfinite(LSF_rss) & (LSF_rss>0),LSF_rss,lsf_mean)
+        seeds = (gas_map['z_gas_interpolated'] * 299792.458 if gas_map is not None
+                 else np.full(len(tab_PT),float(args.redshift[0])*299792.458))
+        if multicomp_masks is None:
+            multicomp_velocities = np.full((len(tab_PT),3),np.nan)
+            multicomp_kinds = np.zeros(multicomp_velocities.shape,bool)
+            multicomp_scores = multicomp_velocities.copy()
+        changed,second_tables,second_model,tallies,keys = run_two_component(
+            wl__w,best_input_gas,rss_eflux,stage_lsf,output_model[1],bad_pixels,
+            tab_el,configured_strong_lines,tab_PT,hdr_flux,args,(tab_fe,tab_PM,tab_PEK),
+            multicomp_velocities,multicomp_kinds,multicomp_scores,seeds)
+        for j,(i,row) in enumerate(changed.items()):
+            for name in row.colnames:
+                if name not in tab_best.colnames:
+                    tab_best[name] = np.zeros(len(tab_PT),dtype=row[name].dtype)
+                tab_best[name][i] = row[name][0]
+            print_progress_bar(j,len(changed),label='Stage 1 BEST assembly')
+        if changed:
+            from lvmdap.strong_priority import rebuild_model
+            for table,suffix in ((tab_fe,''),(tab_PM,'_pm'),(tab_PEK,'_pek')):
+                add_gas_sigma_kms(table,wl__w,stage_lsf,suffix=suffix)
+                fitted_model = rebuild_model(wl__w,table,suffix)
+                if suffix == '':
+                    output_model[6] = fitted_model
+                elif suffix == '_pm':
+                    output_model[7] = fitted_model
+                else:
+                    pek_model = fitted_model
+        args.blend_lines_n = int(tallies.sum())
+        args.blend_affected_lines = ','.join(k for k,n in zip(keys,tallies) if n)
+        if secondary:
+            print('# Stage 1 negative control: scanning sign-reversed RSS')
+            gas_prior = getattr(args,'gas_prior_redshift',None)
+            if gas_prior is None: gas_prior = float(args.redshift[0])
+            _,neg_multi,neg_ha,ms,hs = scan_before_continuum(
+                wl__w,-rss_flux,rss_eflux,bad_pixels,stage_lsf,configured_strong_lines['wl'],
+                gas_prior*299792.458,half_range=args.multicomp_scan_half_range_kms,
+                halpha_sn=args.multicomp_scan_sn_cut,return_scores=True)
+            args.secondary_negative_count = 0
+            args.secondary_negative_halpha_only_count = 0
+            for i, (multi,ha) in enumerate(zip(neg_multi,neg_ha)):
+                cat=np.r_[multi,ha]
+                active=np.flatnonzero(np.isfinite(cat))[:3]
+                _,negative,only=pick_pair(cat[active],active>=len(multi),
+                    np.r_[ms[i],hs[i]**2][active],seeds[i],wl__w,stage_lsf[i])
+                args.secondary_negative_count += int(np.isfinite(negative))
+                args.secondary_negative_halpha_only_count += int(np.isfinite(negative) and only)
+            args.secondary_n_detected = int(np.count_nonzero(tab_PT['second']))
+        previous = Table(hdu_info.data)
+        keys_new = ('blend_lines_n','blend_affected_lines','secondary_negative_count',
+                    'secondary_negative_halpha_only_count','secondary_n_detected')
+        info_rows = [(key,str(getattr(args,key))) for key in keys_new if hasattr(args,key)]
+        hdu_info = fits.BinTableHDU(tab_vstack(
+            [previous,Table(rows=info_rows,names=('param','value'))]),name='INFO')
     gas_model_best = create_best_emission_model(wl__w, tab_best)
     add_best_global_quality(
         tab_best, wl__w, best_input_gas, gas_model_best, rss_eflux, bad_pixels)
@@ -1317,6 +1400,12 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     hdr_0['SPLITRI'] = (FIT_QUALITY_W_RI, 'R/I table wavelength boundary [A]')
     hdr_0['dap_ver']=dap_ver
     hdr_0['dap_date']=dap_date   
+    if secondary:
+        from lvmdap.two_component import mw_result
+        mw_rule = str(getattr(args,'gas_prior_source','undetermined'))
+        mw = mw_result(mw_rule)
+        hdr_0['MWRESULT'] = mw
+        hdr_0['MWRULE'] = mw_rule
     hdu_hdr_0 = fits.PrimaryHDU(header=hdr_0) 
     # Averages of all scalar measurements with an associated error column.
     # COEFFS is split by template (rsp); source tables are not modified.
@@ -1386,6 +1475,9 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         print(f'# Wrote WCS-registered parameter cubes: {out_file_dap}')
     else:
         hdu_PT = fits.BinTableHDU(tab_PT,name='PT')
+        if secondary:
+            hdu_PT.header['MWRESULT'] = mw
+            hdu_PT.header['MWRULE'] = mw_rule
         hdu_RSP = fits.BinTableHDU(tab_rsp,name='RSP')
         hdu_COEFFS = fits.BinTableHDU(tab_coeffs,name='COEFFS')
         hdu_mask = fits.ImageHDU(data=input_mask, name='MASK')
@@ -1409,6 +1501,18 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
                             ('I', tab_best_I)):
             hdu_dap.extend(split_fits_emission_hdus(
                 table, f'BEST_ELINES_{band}'))
+        if second_tables:
+            for j,(method,table) in enumerate(second_tables.items()):
+                for band,sub in zip(('B','R','I'),split_fe_table(table)):
+                    for name in list(sub.colnames):
+                        if name not in ('id','id_fib','fiberid','ID'):
+                            sub.rename_column(name,name+'_sec')
+                    hdu_dap.extend(split_fits_emission_hdus(sub,f'{method}_ELINES_{band}_SEC'))
+                print_progress_bar(j,len(second_tables),label='Write Stage 1 secondary tables')
+        if secondary:
+            for hdu in hdu_dap:
+                if '_ELINES_' in hdu.name:
+                    hdu.header['MW'] = mw == (2 if '_SEC' in hdu.name else 1)
         hdu_dap.append(hdu_avg_el_fit_qa)
         hdu_dap.append(hdu_avg_param_stats)
         hdu_dap.append(hdu_mask)
@@ -1512,6 +1616,9 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     # Mean each channel over valid fibers, without a full-sized temporary cube.
     # The original bad-pixel mask has already been applied to output_model.
     _mem.report('before_average_model', arrays={'output_model': output_model, 'bad_pixels': bad_pixels})
+    if second_model is not None:
+        output_model = np.concatenate((output_model,second_model[None]),axis=0)
+        hdu_i_sps[0].header['NAME9']='gas_model_second'
     avg_output_model = average_model_channels(output_model)
     if avg_output_model.shape != (output_model.shape[0], len(wl__w)):
         raise ValueError('Average MODEL has an unexpected spectral shape')

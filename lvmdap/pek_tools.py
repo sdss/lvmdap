@@ -247,7 +247,8 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
                 min_valid_pixels=8, max_nfev=120, verbose=False,
                 reference_line='Halpha_6562.85', fixed_velocity=None,
                 map_velocity_bounds=None, restart_velocity=None,
-                velocity_start='np_weighted', np_weighted_halfwidth=20.0):
+                velocity_start='np_weighted', np_weighted_halfwidth=20.0,
+                strong_members=None, excluded_lines=None):
     """Refine the PM Gaussian solution with the common SciPy linked-line fitter.
 
     The default start is the flux-weighted NP cluster velocity. Its bounds
@@ -374,9 +375,12 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
     if velocity_start == 'np_weighted':
         blended = _catalog_blended(tab_el)
         for cluster in groups:
-            names = [line_names[k] for k in cluster]
+            active = cluster
+            if strong_members is not None and np.any(strong_members[cluster]):
+                active = [k for k in cluster if strong_members[k]]
+            names = [line_names[k] for k in active]
             weighted[cluster[0]] = weighted_np_velocity(
-                tab_fe, names, blended=blended[cluster])
+                tab_fe, names, blended=blended[active])
         for key in line_names:
             result[f'vel_w_conflict_{key}_pek'] = np.zeros(nf, dtype=bool)
     model = np.zeros((nf, nw), float)
@@ -463,6 +467,13 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
             continue
 
         for cluster in groups:
+            group_start = cluster[0]
+            if excluded_lines is not None:
+                cluster = [k for k in cluster if not excluded_lines[i,k]]
+            if strong_members is not None and np.any(strong_members[cluster]):
+                cluster = [k for k in cluster if strong_members[k]]
+            if not cluster:
+                continue
             rest = w_lines[cluster]
             names = [line_names[k] for k in cluster]
             pm_values = pm_cluster_arrays(i, names, rest)
@@ -477,8 +488,8 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
                 initial_velocity = (np.clip(initial_velocity, *local_bounds)
                                     if np.isfinite(initial_velocity) else np.mean(local_bounds))
             weighted_bounds = None
-            if cluster[0] in weighted and not fixed_now[i]:
-                weighted_vel, weighted_error = weighted[cluster[0]]
+            if group_start in weighted and not fixed_now[i]:
+                weighted_vel, weighted_error = weighted[group_start]
                 if np.isfinite(weighted_vel[i]):
                     weighted_bounds, conflict = _weighted_velocity_bounds(
                         weighted_vel[i], weighted_error[i], np_weighted_halfwidth, local_bounds)
