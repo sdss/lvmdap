@@ -70,8 +70,77 @@ CHANNEL_COLORS = ['black', 'forestgreen', 'red', 'darkorange', 'steelblue',
 PEK_COLORS = {'PEK_model': 'magenta', 'mod_pek_spec': 'deeppink', 'res_pek_spec': 'mediumpurple'}
 
 
-def chan_color(i: int, name: str) -> str:
-    return PEK_COLORS.get(name, CHANNEL_COLORS[i % len(CHANNEL_COLORS)])
+TWO_COMPONENT_COLORS = dict(gas_model_second='red', gas_model_total='purple',
+                            mod_2c_spec='darkgreen', res_2c_spec='grey', res_primary='orange')
+DERIVED = {
+    'gas_model_total': ('gas_model_best', 'gas_model_second', np.add),
+    'mod_2c_spec': ('mod_joint_spec', 'gas_model_second', np.add),
+    'res_2c_spec': ('org_spec', 'mod_2c_spec', np.subtract),
+    'res_primary': ('gas_spec', 'gas_model_best', np.subtract),
+}
+HA = 'Halpha_6562.85'
+C_KMS = 299792.458
+MARKER_LINES = np.array([4861.36,5006.84,6548.05,6562.85,6583.45,6716.44,6730.82])
+SEC_EXT = re.compile(r'(?:NP|PM|PEK|BEST)_ELINES_[BRI]_SEC\d*$')
+QUICK_2C = ('flux_Halpha_6562.85_best_sec', 'dv_Halpha_2c', 'flux_Halpha_total_2c',
+            'frac_Halpha_sec', 'flux_[NII]_6583.45_total_2c', 'flux_[SII]_6716.44_total_2c')
+
+
+def channel_group(name):
+    if name in PEK_COLORS:
+        return 'pek'
+    return '2c' if name in TWO_COMPONENT_COLORS else 'base'
+
+
+def channel_data(cube, names, name, fibers=slice(None), wave=slice(None)):
+    """Evaluate only the requested rows and wavelength interval."""
+    if name not in DERIVED:
+        return cube[names.index(name), fibers, wave]
+    left, right, operation = DERIVED[name]
+    return operation(channel_data(cube,names,left,fibers,wave),
+                     channel_data(cube,names,right,fibers,wave), dtype=np.float64)
+
+
+def mean_channel(cube, names, name, rows):
+    """Mean paired finite samples in bounded row batches."""
+    if name not in DERIVED:
+        return np.nanmean(channel_data(cube,names,name,rows), axis=0)
+    total = np.zeros(cube.shape[-1])
+    count = np.zeros(cube.shape[-1], dtype=np.intp)
+    for start in range(0,len(rows),32):
+        data = channel_data(cube,names,name,rows[start:start+32])
+        total += np.nansum(data,axis=0)
+        count += np.count_nonzero(~np.isnan(data),axis=0)
+    return np.divide(total,count,out=np.full_like(total,np.nan),where=count>0)
+
+
+def component_markers(ax, cols, i):
+    """Draw observed-frame centroids, plus separate scan ticks."""
+    second = cols.get('second', ())
+    secondary = len(second)>i and second[i]==1
+    artists = []
+    def value(name):
+        arr = cols.get(name)
+        return np.nan if arr is None else arr[i]
+    for v,color,style,y0,y1 in (
+        (value(f'vel_{HA}_best'),'blue','-',0.,1.),
+        (value(f'vel_{HA}_best_sec'),'red','--',0.,1.),
+        *((value(f'vcomp_scan_{j}'),'grey','-',.96,1.) for j in (1,2,3))):
+        if color=='red':
+            if not secondary:
+                continue
+            if not np.isfinite(v):
+                v = value('second_vel_det')
+        if np.isfinite(v):
+            for center in MARKER_LINES*(1+v/C_KMS):
+                artists.append(ax.axvline(center,ymin=y0,ymax=y1,color=color,ls=style,lw=.8,alpha=.65))
+    return artists
+
+
+def chan_color(i: int, name: str, two_component=False) -> str:
+    if two_component and name == 'gas_model_best':
+        return 'blue'
+    return TWO_COMPONENT_COLORS.get(name, PEK_COLORS.get(name, CHANNEL_COLORS[i % len(CHANNEL_COLORS)]))
 
 
 # ------------------------- Data readers -------------------------
@@ -83,14 +152,81 @@ def _text(col) -> np.ndarray:
     return np.char.strip(arr.astype(str))
 
 
+def _aligned_numeric(dap_file, pt, patterns, wanted=None):
+    """Expand matching FITS extensions by PT ID."""
+
+    ids = _text(pt['id'])
+    lookup = {k:i for i,k in enumerate(ids)}
+    result = {}
+    with fits.open(dap_file,memmap=True) as hdul:
+        extensions = [h for h in hdul if patterns.fullmatch(h.name)]
+        if not extensions:
+            return result
+        if len(lookup)!=len(ids):
+            raise ValueError('Duplicate PT IDs')
+        for ext in extensions:
+            data=ext.data
+            keys=_text(data['id'])
+            if len(np.unique(keys))!=len(keys):
+                raise ValueError(f'Duplicate IDs in {ext.name}')
+            try:
+                order=[lookup[k] for k in keys]
+            except KeyError as err:
+                raise ValueError(f'Unknown PT ID in {ext.name}: {err.args[0]}') from err
+            for key in ext.columns.names:
+                if wanted is not None and key not in wanted:
+                    continue
+                a=data[key]
+                if a.ndim!=1 or a.dtype.kind not in 'fiub' or key in ('id_fib','fiberid'):
+                    continue
+                if key in result:
+                    warnings.warn(f'{ext.name}: duplicate column {key}; keeping first value')
+                    continue
+                value=np.full(len(ids),np.nan)
+                value[order]=a
+                result[key]=value
+    return result
+
+
+def read_secondary(dap_file, pt):
+    """Expand sparse secondary tables in the order of the PT extension."""
+    return _aligned_numeric(dap_file,pt,SEC_EXT)
+
+
+def derived_columns(cols):
+    out={}
+    def paired(line, field, op):
+        a,b=(cols.get(f'{field}_{line}{s}') for s in ('_best','_best_sec'))
+        if a is None or b is None:
+            return None
+        valid=np.isfinite(a)&np.isfinite(b)
+        if op is np.subtract:
+            return np.subtract(b,a,out=np.full_like(a,np.nan),where=valid)
+        return np.add(a,b,out=np.full_like(a,np.nan),where=valid)
+    dv=paired(HA,'vel',np.subtract)
+    if dv is not None:
+        out['dv_Halpha_2c']=dv
+    for line in (HA,'[NII]_6583.45','[SII]_6716.44'):
+        f=paired(line,'flux',np.add)
+        if f is not None:
+            out['flux_Halpha_total_2c' if line==HA else f'flux_{line}_total_2c']=f
+            if line==HA:
+                out['frac_Halpha_sec']=np.divide(cols[f'flux_{line}_best_sec'],f,
+                    out=np.full_like(f,np.nan),where=np.isfinite(f)&(f!=0))
+    return out
+
+
 def _read_dap_simple(dap_file: str) -> Table:
     """Fallback reader: PT plus every wide per-fiber table, matched on 'id'."""
     with fits.open(dap_file, memmap=True) as hdul:
         tab = Table(hdul['PT'].data)
         ids = _text(tab['id'])
-        for ext in ('RSP', 'NP_ELINES_B', 'NP_ELINES_R', 'NP_ELINES_I',
+        extensions = ('RSP', 'NP_ELINES_B', 'NP_ELINES_R', 'NP_ELINES_I',
                     'PM_ELINES_B', 'PM_ELINES_R', 'PM_ELINES_I',
-                    'PEK_ELINES_B', 'PEK_ELINES_R', 'PEK_ELINES_I', 'ELINES_SIGMA_CHI'):
+                    'PEK_ELINES_B', 'PEK_ELINES_R', 'PEK_ELINES_I', 'ELINES_SIGMA_CHI')
+        if any(SEC_EXT.fullmatch(h.name) for h in hdul):
+            extensions += tuple(h.name for h in hdul if h.name.startswith('BEST_ELINES_') and '_SEC' not in h.name)
+        for ext in extensions:
             if ext not in hdul:
                 continue
             t = Table(hdul[ext].data)
@@ -132,6 +268,24 @@ def read_dap(dap_file: str) -> tuple[Table, dict[str, np.ndarray]]:
         out = np.full(len(pt), np.nan)
         out[ok] = v[order[ok]]
         cols[c] = out
+    secondary=read_secondary(dap_file,pt)
+    if secondary:
+        # read_DAP_file normalizes several primary BEST names for legacy clients.
+        # Read the original names for the viewer comparison.
+        wanted = {f'{field}_{name}_best'
+                  for name in (HA,'[NII]_6583.45','[SII]_6716.44')
+                  for field in ('flux','e_flux','vel') if f'{field}_{name}_best' not in cols}
+        if wanted:
+            cols.update(_aligned_numeric(dap_file,pt,re.compile(r'BEST_ELINES_[BRI]\d*'),wanted))
+        for key,value in secondary.items():
+            if key in cols:
+                warnings.warn(f'Secondary column {key} collides with existing column')
+            else:
+                cols[key]=value
+        derived = derived_columns(cols)
+        for key in derived.keys() & cols.keys():
+            warnings.warn(f'Derived column {key} collides with existing column')
+        cols={**derived,**cols}
     return pt, cols
 
 
@@ -157,8 +311,10 @@ def read_model(model_file: str) -> tuple[np.ndarray, np.ndarray, list[str], int]
     wave = hdr['CRVAL1'] + hdr['CDELT1'] * (np.arange(nwave) - (crpix - 1))
     names = [str(hdr.get(f'NAME{i}', f'chan{i}')) for i in range(nchan)]
 
+    virtual = list(DERIVED) if {'gas_model_second','gas_model_best','org_spec',
+                                 'mod_joint_spec','gas_spec'} <= set(names) else []
     if pek is None or pek.shape != cube.shape[1:]:
-        return wave, cube, names, 0
+        return wave, cube, names + virtual, 0
     extra, extra_names = [pek], ['PEK_model']
     if 'model_spec' in names:
         mod_pek = cube[names.index('model_spec')] + pek
@@ -168,7 +324,7 @@ def read_model(model_file: str) -> tuple[np.ndarray, np.ndarray, list[str], int]
             extra.append(cube[names.index('org_spec')] - mod_pek)
             extra_names.append('res_pek_spec')
     cube = np.concatenate([cube, np.stack(extra)], axis=0)
-    return wave, cube, names + extra_names, len(extra)
+    return wave, cube, names + extra_names + virtual, len(extra)
 
 
 def dap_has_pek(dap_file: str) -> bool:
@@ -218,6 +374,10 @@ class DAPViewApp(tk.Tk):
         # ---- UI state ----
         self.var_source = tk.StringVar(value='dap')  # dap | slice
         self.var_filter = tk.StringVar(value='')
+        self.var_show_2c = tk.BooleanVar(value=True)
+        self.var_mark_components = tk.BooleanVar(value=True)
+        self.var_outline_components = tk.BooleanVar(value=False)
+        self._component_artists = []
         self.var_w1 = tk.DoubleVar(value=6555.0)
         self.var_w2 = tk.DoubleVar(value=6570.0)
         self.var_slice_chan = tk.StringVar(value='')
@@ -304,8 +464,10 @@ class DAPViewApp(tk.Tk):
         cf.grid(row=2, column=0, sticky="nsew", pady=(0, 6))
         cf.rowconfigure(1, weight=1)
         cf.columnconfigure(0, weight=1)
-        ent = ttk.Entry(cf, textvariable=self.var_filter)
-        ent.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
+        filter_row = ttk.Frame(cf)
+        filter_row.grid(row=0,column=0,columnspan=2,sticky="ew",pady=(0,4))
+        ent = ttk.Entry(filter_row,textvariable=self.var_filter)
+        ent.pack(side="left",fill="x",expand=True)
         self.var_filter.trace_add("write", lambda *_: self._fill_col_list())
         self.col_list = tk.Listbox(cf, width=36, height=12, exportselection=False)
         self.col_list.grid(row=1, column=0, sticky="nsew")
@@ -315,6 +477,9 @@ class DAPViewApp(tk.Tk):
         self.col_list.bind("<<ListboxSelect>>", self._on_col_select)
         ttk.Label(cf, text="Filter: substring or regex (e.g. flux_.*6562)",
                   foreground="grey").grid(row=2, column=0, columnspan=2, sticky="w")
+
+        self.quick_2c = ttk.Combobox(filter_row,state='readonly',width=10)
+        self.quick_2c.bind('<<ComboboxSelected>>', self._on_quick_2c)
 
         # ---- Spectral slice ----
         wf = ttk.LabelFrame(left, text="Spectral slice (MODEL)", padding=6)
@@ -342,6 +507,8 @@ class DAPViewApp(tk.Tk):
         ttk.Label(wf, text="Drag (left) on the spectrum to select;\nmiddle-click to re-center",
                   foreground="grey").pack(anchor="w", pady=(4, 0))
 
+        self.outline_2c = ttk.Checkbutton(left,text='Outline 2-comp fibers',
+                                          variable=self.var_outline_components,command=self.draw_map)
         self.status = ttk.Label(left, text="Open a DAP file to start.", wraplength=300, justify="left")
         self.status.grid(row=4, column=0, sticky="ew")
 
@@ -464,8 +631,13 @@ class DAPViewApp(tk.Tk):
     def _pek_available(self) -> bool:
         return self.n_pek > 0 and self.dap_pek
 
-    def _is_pek_chan(self, i: int) -> bool:
-        return i >= len(self.chan_names) - self.n_pek
+    def _group_shown(self, name):
+        group = channel_group(name)
+        if group == 'pek':
+            return self._pek_available() and self.var_show_pek.get()
+        if group == '2c':
+            return self.var_show_2c.get()
+        return True
 
     def _build_chan_buttons(self) -> None:
         old = {name: var.get() for name, var in zip(getattr(self, '_chan_var_names', []), self.chan_vars)}
@@ -474,60 +646,59 @@ class DAPViewApp(tk.Tk):
         row = ttk.Frame(self.chan_bar)
         row.pack(side=tk.TOP, fill=tk.X)
         ttk.Label(row, text="Channels:").pack(side="left")
-        default_on = {'org_spec', 'mod_joint_spec', 'model_spec', 'res_joint_spec',
-                      'mod_pek_spec', 'res_pek_spec'}
+        two_component = 'gas_model_second' in self.chan_names
+        default_on = ({'org_spec','mod_2c_spec','res_2c_spec','gas_model_best','gas_model_second'}
+                      if two_component else {'org_spec','mod_joint_spec','model_spec','res_joint_spec',
+                                             'mod_pek_spec','res_pek_spec'})
         self.chan_vars = []
         self._chan_var_names = list(self.chan_names)
-        self._pek_buttons = []
-        pek_row = None
+        self._group_buttons = []
+        parents = {'base':row}
         for i, name in enumerate(self.chan_names):
-            var = tk.BooleanVar(value=old.get(name, (name in default_on) or i < 2))
+            group = channel_group(name)
+            default = name in default_on or (not two_component and i < 2)
+            var = tk.BooleanVar(value=old.get(name,default))
             self.chan_vars.append(var)
-            if self._is_pek_chan(i):
-                if not self._pek_available():
-                    continue
-                if pek_row is None:
-                    pek_row = ttk.Frame(self.chan_bar)
-                    pek_row.pack(side=tk.TOP, fill=tk.X)
-                    ttk.Checkbutton(pek_row, text="PEK models:", variable=self.var_show_pek,
-                                    command=self._on_show_pek).pack(side="left")
-                parent = pek_row
-            else:
-                parent = row
-            color = chan_color(i, name)
-            # tk (not ttk) Checkbutton so the label shows the line color
-            b = tk.Checkbutton(parent, text=name, variable=var, fg=color, selectcolor='white',
-                               activeforeground=color, command=self.draw_spectrum)
-            b.pack(side="left", padx=2)
-            if self._is_pek_chan(i):
-                self._pek_buttons.append(b)
-        ttk.Button(row, text="All", width=4,
-                   command=lambda: self._set_all_chans(True)).pack(side="left", padx=(8, 2))
-        ttk.Button(row, text="None", width=5,
-                   command=lambda: self._set_all_chans(False)).pack(side="left")
-        self._on_show_pek(redraw=False)
+            if group=='pek' and not self._pek_available():
+                continue
+            if group not in parents:
+                parent = ttk.Frame(self.chan_bar)
+                parent.pack(side=tk.TOP, fill=tk.X)
+                parents[group] = parent
+                label, toggle = (('PEK models:',self.var_show_pek) if group=='pek'
+                                 else ('Two components:',self.var_show_2c))
+                ttk.Checkbutton(parent,text=label,variable=toggle,
+                                command=self._on_group_toggle).pack(side='left')
+            color = chan_color(i,name,two_component)
+            button = tk.Checkbutton(parents[group], text=name, variable=var, fg=color,
+                                    selectcolor='white',activeforeground=color,command=self.draw_spectrum)
+            button.pack(side='left',padx=2)
+            self._group_buttons.append((name,button))
+        if two_component:
+            ttk.Checkbutton(self.chan_bar,text='Component markers',variable=self.var_mark_components,
+                            command=self.draw_spectrum).pack(side=tk.TOP,anchor='w')
+        ttk.Button(row,text='All',width=4,command=lambda:self._set_all_chans(True)).pack(side='left',padx=(8,2))
+        ttk.Button(row,text='None',width=5,command=lambda:self._set_all_chans(False)).pack(side='left')
+        self._on_group_toggle(redraw=False)
 
-    def _slice_channels(self) -> list[str]:
-        return [n for i, n in enumerate(self.chan_names) if not self._is_pek_chan(i) or self._pek_shown()]
+    def _slice_channels(self):
+        return [n for n in self.chan_names if self._group_shown(n)]
 
-    def _pek_shown(self) -> bool:
-        return self._pek_available() and self.var_show_pek.get()
-
-    def _on_show_pek(self, redraw: bool = True) -> None:
-        state = 'normal' if self._pek_shown() else 'disabled'
-        for b in getattr(self, '_pek_buttons', []):
-            b.configure(state=state)
-        self.cb_slice_chan.configure(values=self._slice_channels())
-        if self.var_slice_chan.get() not in self._slice_channels():
-            self.var_slice_chan.set(self.chan_names[0])
-            if self.var_source.get() == 'slice' and redraw:
+    def _on_group_toggle(self, redraw=True):
+        for name, button in self._group_buttons:
+            button.configure(state='normal' if self._group_shown(name) else 'disabled')
+        channels = self._slice_channels()
+        self.cb_slice_chan.configure(values=channels)
+        if self.var_slice_chan.get() not in channels and channels:
+            self.var_slice_chan.set(channels[0])
+            if self.var_source.get()=='slice' and redraw:
                 self.update_map_values()
         if redraw:
             self.draw_spectrum()
 
-    def _set_all_chans(self, on: bool) -> None:
-        for i, v in enumerate(self.chan_vars):
-            if not self._is_pek_chan(i) or self._pek_shown():
+    def _set_all_chans(self, on):
+        for name, v in zip(self.chan_names,self.chan_vars):
+            if self._group_shown(name):
                 v.set(on)
         self.draw_spectrum()
 
@@ -565,7 +736,18 @@ class DAPViewApp(tk.Tk):
                 self.dec = np.asarray(self.pt['dec'], dtype=float)
                 self.good = (np.asarray(self.pt['mask'], dtype=bool) if 'mask' in self.pt.colnames
                              else np.ones(len(self.pt), bool))
-                self.col_names = list(self.cols.keys())
+                self.col_names = list(self.cols)
+                quick = [n for n in QUICK_2C if n in self.cols]
+                if quick:
+                    self.quick_2c.configure(values=quick)
+                    self.quick_2c.set('2-comp')
+                    self.quick_2c.pack(side='right',padx=(4,0))
+                else:
+                    self.quick_2c.pack_forget()
+                if 'second' in self.cols:
+                    self.outline_2c.grid(row=5,column=0,sticky='w')
+                else:
+                    self.outline_2c.grid_remove()
                 self.selected = np.zeros(len(self.pt), bool)
                 self.current_fiber = int(np.flatnonzero(self.good)[len(np.flatnonzero(self.good)) // 2]) \
                     if self.good.any() else 0
@@ -574,7 +756,11 @@ class DAPViewApp(tk.Tk):
             if model_file:
                 self._set_status(f"Reading {os.path.basename(model_file)} …")
                 self.update()
+                had_2c = 'gas_model_second' in self.chan_names
                 self.wave, self.cube, self.chan_names, self.n_pek = read_model(model_file)
+                if had_2c != ('gas_model_second' in self.chan_names):
+                    self._chan_var_names = []
+                self._component_artists = []
                 self.model_path = model_file
                 self.var_slice_chan.set(self.chan_names[0])
                 self._spec_lines = []
@@ -625,6 +811,22 @@ class DAPViewApp(tk.Tk):
             lines.append(f"Fiber #{i} id={_text(self.pt['id'][i:i + 1])[0]}  "
                          f"ra={self.ra[i]:.5f} dec={self.dec[i]:.5f}")
             lines.append(f"  {self.map_label} = {v:.4g}")
+            if 'second' in self.cols:
+                def display(key):
+                    arr = self.cols.get(key)
+                    return f'{arr[i]:.5g}' if arr is not None and np.isfinite(arr[i]) else '—'
+                has = self.cols['second'][i] == 1
+                scan = ' / '.join(display(f'vcomp_scan_{j}') for j in (1,2,3))
+                lines.append(f"  Secondary: {'yes' if has else '—'} · lines: {display('second_nlines') if has else '—'}")
+                if has:
+                    lines.append(f"  Hα-only: {display('second_halpha_only')} · detected v₂: {display('second_vel_det')} km/s")
+                lines.append(f"  Primary seed fallback: {display('primary_seed_fallback')}")
+                lines.append(f"  Scan ({display('ncomp_scan')}): {scan} km/s")
+                pv, sv, dv = (display(k) for k in (f'vel_{HA}_best',f'vel_{HA}_best_sec','dv_Halpha_2c'))
+                lines.append(f"  Hα v₁ / v₂ / Δv: {pv} / {sv} / {dv} km/s")
+                for label,suffix in (('Primary','_best'),('Secondary','_best_sec')):
+                    flux, error = (display(f'{k}_{HA}{suffix}') for k in ('flux','e_flux'))
+                    lines.append(f"  {label} Hα: {flux} ± {error}" if flux!='—' else f"  {label} Hα: —")
         if self.selected is not None and self.selected.any():
             lines.append(f"Selection: {int(self.selected.sum())} fibers")
         self._set_status("\n".join(lines))
@@ -661,6 +863,11 @@ class DAPViewApp(tk.Tk):
             self.col_list.selection_set(i)
             self.col_list.see(i)
 
+    def _on_quick_2c(self, _evt=None):
+        self._set_dap_column(self.quick_2c.get())
+        self.var_source.set('dap')
+        self.update_map_values()
+
     def _on_col_select(self, _evt=None) -> None:
         sel = self.col_list.curselection()
         if not sel:
@@ -681,16 +888,19 @@ class DAPViewApp(tk.Tk):
         idx = np.flatnonzero((self.wave >= w1) & (self.wave <= w2))
         if idx.size == 0:  # narrower than one pixel: nearest pixel
             idx = np.array([int(np.argmin(np.abs(self.wave - 0.5 * (w1 + w2))))])
-        data = self.cube[ch][:, idx[0]:idx[-1] + 1]
+        name = self.chan_names[ch]
+        window = slice(idx[0],idx[-1]+1)
         stat = self.var_slice_stat.get()
+        def reduce_rows(rows):
+            data = channel_data(self.cube,self.chan_names,name,rows,window)
+            if stat == 'sum':
+                return np.nansum(data,axis=1)*float(np.median(np.diff(self.wave)))
+            return (np.nanmedian if stat=='median' else np.nanmean)(data,axis=1)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', RuntimeWarning)
-            if stat == 'sum':
-                dw = float(np.median(np.diff(self.wave)))
-                return np.nansum(data, axis=1) * dw
-            if stat == 'median':
-                return np.nanmedian(data, axis=1)
-            return np.nanmean(data, axis=1)
+            if name not in DERIVED:
+                return reduce_rows(slice(None))
+            return np.concatenate([reduce_rows(slice(i,i+32)) for i in range(0,self.cube.shape[1],32)])
 
     def update_map_values(self, reset_view: bool = False) -> None:
         if self.pt is None:
@@ -815,6 +1025,12 @@ class DAPViewApp(tk.Tk):
             self._coll.set_cmap(self._cmap())
             self._coll.set_norm(norm)
             self._cbar.update_normal(self._coll)
+        if 'second' in self.cols:
+            edges = np.zeros((vis.sum(),4))
+            if self.var_outline_components.get():
+                edges[self.cols['second'][vis]==1] = mpl_colors.to_rgba('red')
+            self._coll.set_edgecolor(edges)
+            self._coll.set_linewidth(.9)
         ax.set_title(self.map_label, fontsize=10)
         self._draw_markers()
         self.canvas_map.draw_idle()
@@ -929,12 +1145,17 @@ class DAPViewApp(tk.Tk):
             idx = np.flatnonzero(self.selected)
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore', RuntimeWarning)
-                return np.nanmean(self.cube[:, idx, :], axis=1), f"Mean of {idx.size} fibers"
+                if not any(n in DERIVED for n in self.chan_names):
+                    return np.nanmean(self.cube[:, idx, :], axis=1), f"Mean of {idx.size} fibers"
+                return np.stack([mean_channel(self.cube,self.chan_names,n,idx)
+                                 for n in self.chan_names]), f"Mean of {idx.size} fibers"
         if self.current_fiber is None:
             return None, ''
         i = self.current_fiber
-        return self.cube[:, i, :], f"Fiber #{i}  id={_text(self.pt['id'][i:i + 1])[0]}" if self.pt is not None \
-            else f"Fiber #{i}"
+        spec = (np.stack([channel_data(self.cube,self.chan_names,n,i) for n in self.chan_names])
+                if any(n in DERIVED for n in self.chan_names) else self.cube[:,i,:])
+        title = f"Fiber #{i}  id={_text(self.pt['id'][i:i + 1])[0]}" if self.pt is not None else f"Fiber #{i}"
+        return spec, title
 
     def draw_spectrum(self, reset_x: bool = False) -> None:
         ax = self.ax_spec
@@ -949,7 +1170,7 @@ class DAPViewApp(tk.Tk):
 
         if not self._spec_lines:
             ax.clear()
-            self._spec_lines = [ax.plot(self.wave, spec[i], lw=1.0+1.0/(1+i), color=chan_color(i, name),
+            self._spec_lines = [ax.plot(self.wave, spec[i], lw=1.0+1.0/(1+i), color=chan_color(i,name,'gas_model_second' in self.chan_names),
                                         label=name)[0]
                                 for i, name in enumerate(self.chan_names)]
             ax.axhline(0, color='grey', lw=0.5, ls=':')
@@ -968,7 +1189,13 @@ class DAPViewApp(tk.Tk):
 
         for i, line in enumerate(self._spec_lines):
             on = self.chan_vars[i].get() if i < len(self.chan_vars) else True
-            line.set_visible(on and (not self._is_pek_chan(i) or self._pek_shown()))
+            line.set_visible(on and self._group_shown(self.chan_names[i]))
+        for artist in self._component_artists:
+            artist.remove()
+        self._component_artists = []
+        if ('gas_model_second' in self.chan_names and self.var_mark_components.get()
+                and self._group_shown('gas_model_second') and not title.startswith('Mean of ')):
+            self._component_artists = component_markers(ax,self.cols,self.current_fiber)
         handles = [ln for ln in self._spec_lines if ln.get_visible()]
         if handles:
             ax.legend(handles=handles, loc='upper right', fontsize=8, ncol=min(4, len(handles)))
