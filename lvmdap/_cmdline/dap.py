@@ -1395,12 +1395,13 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         args.blend_lines_n = int(tallies.sum())
         args.blend_affected_lines = ','.join(k for k,n in zip(keys,tallies) if n)
         if secondary:
-            print('# Stage 1 negative control: scanning sign-reversed RSS')
+            print('# Stage 1 negative control: scanning sign-reversed stellar-subtracted RSS')
             negative_start = perf_counter()
             _,neg_multi,neg_ha,ms,hs = scan_before_continuum(
-                wl__w,-rss_flux,rss_eflux,bad_pixels,stage_lsf,configured_strong_lines['wl'],
+                wl__w,-best_input_gas,rss_eflux,bad_pixels,stage_lsf,configured_strong_lines['wl'],
                 gas_prior*299792.458,half_range=args.multicomp_scan_half_range_kms,
                 halpha_sn=args.multicomp_scan_sn_cut,return_scores=True)
+            args.secondary_negative_input = 'observed_minus_stellar'
             args.secondary_negative_count = 0
             args.secondary_negative_halpha_only_count = 0
             for i, (multi,ha) in enumerate(zip(neg_multi,neg_ha)):
@@ -1423,7 +1424,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
                                       if nature else np.nan)
         previous = Table(hdu_info.data)
         keys_new = ('blend_lines_n','blend_affected_lines','secondary_negative_count',
-                    'secondary_negative_halpha_only_count','secondary_n_detected','mw_vlsr_outside_n',
+                    'secondary_negative_halpha_only_count','secondary_negative_input','secondary_n_detected','mw_vlsr_outside_n',
                     'primary_seed_fallback_n','primary_gas_prior_min_kms','primary_gas_prior_max_kms')
         info_rows = [(key,str(getattr(args,key))) for key in keys_new if hasattr(args,key)]
         hdu_info = fits.BinTableHDU(tab_vstack(
