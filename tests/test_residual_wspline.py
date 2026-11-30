@@ -28,7 +28,15 @@ class WeightedSplineTest(unittest.TestCase):
         data[self.mask] += 100
         fit, scale, _ = self.run_fit(data)
         self.assertIn(scale, self.args.res_smooth_scales)
-        self.assertLess(abs(np.mean((fit - self.trend)[self.mask])), 0.1 * self.error[0])
+        rng = np.random.default_rng(418)
+        biases = []
+        for _ in range(32):
+            sample = self.trend + rng.normal(0, self.error)
+            correction, _, _ = self.run_fit(sample)
+            biases.append(np.mean((correction - self.trend)[self.mask]))
+        # Compare the systematic bias to the uncertainty of one gap mean.
+        sigma_mean = 1. / np.sqrt(np.sum(self.error[self.mask]**-2))
+        self.assertLess(abs(np.mean(biases)), 0.1 * sigma_mean)
         np.testing.assert_array_equal(fit, self.run_fit(self.noisy)[0])
 
     def test_clip_line_at_mask_edge(self):
