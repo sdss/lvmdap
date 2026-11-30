@@ -1429,6 +1429,56 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         info_rows = [(key,str(getattr(args,key))) for key in keys_new if hasattr(args,key)]
         hdu_info = fits.BinTableHDU(tab_vstack(
             [previous,Table(rows=info_rows,names=('param','value'))]),name='INFO')
+    step3_planes = []
+    step3_hdus = []
+    step3_info = {}
+    if str_to_bool(getattr(args,'multicomp_refine',False)) or str_to_bool(getattr(args,'multicomp_forced',False)):
+        from lvmdap import step3_refine as step3
+        if not secondary or args.multicomp_fit_mode!='sequential' or args.in_cube:
+            raise ValueError('Step 3 requires sequential two-component RSS fitting')
+        step3_start = perf_counter()
+        values = {k:getattr(args,k,d) for k,d in step3.DEFAULTS.items()}
+        for key in ('multicomp_refine','multicomp_forced'):
+            values[key]=str_to_bool(values[key])
+        vars(args).update(values)
+        xyz = step3.coordinates(tab_PT)
+        sec = second_tables.get('BEST')
+        rows = np.asarray(sec['id_fib'],int) if sec is not None else np.array([],int)
+        prior_best = step3.spectrum_columns(tab_best,'_best',len(tab_PT),slice(None))
+        prior_sec = step3.spectrum_columns(sec,'_best',len(tab_PT),rows)
+        win,record = step3.windows(xyz,prior_best,prior_sec,args)
+        step3_info.update(values,**record)
+        if args.multicomp_refine:
+            step3_planes.extend((
+                ('gas_model_best_seq',create_best_emission_model(wl__w,tab_best)),
+                ('gas_model_second_seq',second_model.copy()),
+            ))
+            qa=step3.refine(wl__w,best_input_gas,rss_eflux,bad_pixels,output_model[1],
+                            tab_PT,tab_el,tab_best,tab_PEK,second_tables,prior_best,prior_sec,win,args)
+            step3_hdus.append(fits.BinTableHDU(qa,name='REFINE_QA'))
+            if sec is not None:
+                second_model[rows]=create_best_emission_model(wl__w,sec)
+            from lvmdap.strong_priority import rebuild_model
+            add_gas_sigma_kms(tab_PEK,wl__w,stage_lsf,suffix='_pek')
+            pek_model=rebuild_model(wl__w,tab_PEK,'_pek')
+            tab_PEK_B,tab_PEK_R,tab_PEK_I=split_fe_table(tab_PEK,w_br=FIT_QUALITY_W_BR,w_ri=FIT_QUALITY_W_RI)
+        if args.multicomp_forced:
+            latest=create_best_emission_model(wl__w,tab_best)
+            forced,model,record=step3.forced_fit(
+                wl__w,best_input_gas-latest,rss_eflux,bad_pixels,stage_lsf,
+                tab_PT,tab_el,prior_best,prior_sec,xyz,args)
+            step3_info.update(record)
+            forced_hdu=fits.BinTableHDU(forced,name='FORCED_SEC')
+            step3_hdus.append(forced_hdu)
+            step3_planes.append(('gas_model_forced',model))
+        # Replace explicitly supplied Step 3 config rows with effective values.
+        prior=Table(hdu_info.data)
+        keep=np.array([k not in step3_info for k in prior['param']])
+        rows=Table(rows=[(k,str(v)) for k,v in step3_info.items()],names=('param','value'))
+        hdu_info=fits.BinTableHDU(tab_vstack([prior[keep],rows]),name='INFO')
+        for k,value in step3_info.items():
+            hdr_0['HIERARCH '+k]=str(value) if isinstance(value,float) and not np.isfinite(value) else value
+        stage_times['step3_total'] = perf_counter()-step3_start
     gas_model_best = create_best_emission_model(wl__w, tab_best)
     add_best_global_quality(
         tab_best, wl__w, best_input_gas, gas_model_best, rss_eflux, bad_pixels)
@@ -1568,6 +1618,12 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         hdu_dap.append(hdu_badpix)
         if hdu_gas_seeds is not None:
             hdu_dap.append(hdu_gas_seeds)
+        hdu_dap.extend(step3_hdus)
+        if step3_info:
+            for key in ('forced_err_scale','forced_null_n'):
+                if key in step3_info:
+                    value=step3_info[key]
+                    hdu_PT.header['HIERARCH '+key]=value if np.isfinite(value) else 'NaN'
         hdu_dap.append(hdu_info)
         hdu_dap.writeto(out_file_dap,overwrite=True)
 
@@ -1671,6 +1727,11 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     if second_model is not None:
         output_model = np.concatenate((output_model,second_model[None]),axis=0)
         hdu_i_sps[0].header['NAME9']='gas_model_second'
+    if step3_planes:
+        for i,(name,arr) in enumerate(step3_planes,start=output_model.shape[0]):
+            arr[bad_pixels]=np.nan
+            hdu_i_sps[0].header[f'NAME{i}']=name
+        output_model=np.concatenate((output_model,np.stack([arr for _,arr in step3_planes])),axis=0)
     avg_output_model = average_model_channels(output_model)
     if avg_output_model.shape != (output_model.shape[0], len(wl__w)):
         raise ValueError('Average MODEL has an unexpected spectral shape')

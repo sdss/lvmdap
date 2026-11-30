@@ -6135,7 +6135,7 @@ def split_fe_table(tab_fe, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI):
 
         # Extract wavelength before optional '_pm' or '_pek' suffix.
         match = re.search(
-            r'_(\d+(?:\.\d+)?)(?:_pm|_pek|_best)?$',
+            r'_(\d+(?:\.\d+)?)(?:_pm|_pek|_best)?(?:_seq)?$',
             colname
         )
 
