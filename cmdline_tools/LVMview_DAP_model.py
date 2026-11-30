@@ -65,15 +65,15 @@ except ImportError:  # lvmdap not installed: use the simplified reader below
 FIBER_DIAM_ARCSEC = 35.6
 
 # Colors for the MODEL channels, in NAME0..NAMEn order
-CHANNEL_COLORS = ['black', '#265D2C', '#A12626', '#934A00', '#315F85',
+CHANNEL_COLORS = ['black', '#265D2C', '#9113A8', '#934A00', '#315F85',
                   '#605800', '#673786', '#006367', '#545454', '#835600']
 PEK_COLORS = {'PEK_model': '#762787', 'mod_pek_spec': '#9A245B', 'res_pek_spec': '#65458A'}
 
 
-PRIMARY_COLOR = '#1246A8'
-SECONDARY_COLOR = '#A51D2D'
-TWO_COMPONENT_COLORS = dict(gas_model_second=SECONDARY_COLOR, gas_model_total='#673786',
-                            mod_2c_spec='#176641', res_2c_spec='#545454', res_primary='#934A00')
+PRIMARY_COLOR = '#064FE0'
+SECONDARY_COLOR = '#B24800'
+TWO_COMPONENT_COLORS = dict(gas_model_second=SECONDARY_COLOR, gas_model_total='#6508A5',
+                            mod_2c_spec='#007B60', res_2c_spec='#555555', res_primary='#815000')
 DERIVED = {
     'gas_model_total': ('gas_model_best', 'gas_model_second', np.add),
     'mod_2c_spec': ('mod_joint_spec', 'gas_model_second', np.add),
@@ -151,14 +151,16 @@ def chan_color(i: int, name: str, two_component=False) -> str:
 def spectrum_style(i, name, two_component=False):
     style = dict(color=chan_color(i,name,two_component), lw=1.+1./(1+i))
     if name == 'org_spec':
-        style.update(lw=1.5,zorder=3)
+        style.update(lw=1.5, zorder=5 if two_component else 3)
     elif two_component:
         if name == 'gas_model_best':
-            style.update(lw=2.6, zorder=5)
+            style.update(lw=2.8, zorder=3)
         elif name == 'gas_model_second':
-            style.update(lw=2.2, ls='--', zorder=6)
+            style.update(lw=2.3, ls='--', zorder=6)
         elif name in {'mod_2c_spec', 'gas_model_total'}:
-            style.update(lw=1.8, ls='-.', zorder=4)
+            style.update(lw=2.0, ls='-.', zorder=4)
+        elif name == 'mod_joint_spec':
+            style.update(lw=2.0, ls=(0, (7, 3)), zorder=4)
         elif name in {'res_2c_spec', 'res_primary'}:
             style.update(lw=1.0, ls=':', zorder=2)
     return style
