@@ -13,6 +13,7 @@ from lvmdap.dap_core import *  # noqa: F401,F403 - preserve original CLI namespa
 from lvmdap import memory_diagnostics as _mem
 from lvmdap.cube_io import write_dap_parameter_cubes
 from lvmdap.pek_tools import add_weighted_np_velocities
+from lvmdap.output_precision import resolve_output_precision, write_dap_tables
 
 def _main(cmd_args=sys.argv[1:]):
     print("########################################")
@@ -44,6 +45,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     _mem.report('after_imports')
     args = parse_dap_arguments(cmd_args)
     args = initialize_dap_parameters(args)
+    args.output_float_precision = resolve_output_precision(
+        getattr(args, 'output_float_precision', 64))
     from lvmdap.multicomp_continuum import MASK_DEFAULTS
     multicomp_enabled = str_to_bool(vars(args).pop('multicomp_continuum_mask', False))
     two_settings = {key: vars(args).pop(key, default) for key,default in (
@@ -710,6 +713,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         float(args.pek_max_adjacent_distance))
     tab_m_fe_B, tab_m_fe_R, tab_m_fe_I = split_fe_table(tab_m_fe, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
     tab_m_PM_B, tab_m_PM_R, tab_m_PM_I = split_fe_table(tab_m_PM, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
+    hdr_0['HIERARCH OUTPUT_FLOAT_PRECISION'] = args.output_float_precision
     hdr_0['SPLITBR'] = (FIT_QUALITY_W_BR, 'B/R table wavelength boundary [A]')
     hdr_0['SPLITRI'] = (FIT_QUALITY_W_RI, 'R/I table wavelength boundary [A]')
     hdr_0['dap_ver']=dap_ver
@@ -738,7 +742,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             hdu_m_dap.extend(split_fits_emission_hdus(
                 table, f'PEK_ELINES_{band}'))
     out_file_m_dap = os.path.join(args.output_path, f"m_{args.label}.dap{fits_suffix}")
-    hdu_m_dap.writeto(out_file_m_dap,overwrite=True)
+    write_dap_tables(hdu_m_dap, out_file_m_dap, args.output_float_precision)
 
     if args.dump_model == True:
         out_file_m_model = os.path.join(args.output_path, f"m_{args.label}.model{fits_suffix}")
@@ -1519,7 +1523,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             primary_header=hdr_0, info=hdu_info,
             avg_param_stats=tab_avg_param_stats,
             avg_el_fit_qa=tab_avg_el_fit_qa,
-            bad_pixel_mask=bad_pixels,
+            bad_pixel_mask=bad_pixels, output_precision=args.output_float_precision,
         )
         print(f'# Wrote WCS-registered parameter cubes: {out_file_dap}')
     else:
@@ -1569,7 +1573,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         if hdu_gas_seeds is not None:
             hdu_dap.append(hdu_gas_seeds)
         hdu_dap.append(hdu_info)
-        hdu_dap.writeto(out_file_dap,overwrite=True)
+        write_dap_tables(hdu_dap, out_file_dap, args.output_float_precision)
 
     if stage1: stage_times['DAP_assembly_and_write'] += perf_counter()-write_start
 
@@ -1579,12 +1583,13 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     # are retained, including all global NP/PM/PEK X_sq measurements.
     out_file_avg_dap = os.path.join(
         args.output_path, f"avg_{args.label}.dap{fits_suffix}")
-    fits.HDUList([
+    hdu_avg_dap = fits.HDUList([
         fits.PrimaryHDU(header=hdu_hdr_0.header.copy()),
         fits.BinTableHDU(tab_avg_param_stats, name='AVG_PARAM_STATS'),
         fits.BinTableHDU(tab_avg_el_fit_qa, name='AVG_EL_FIT_QA'),
         hdu_info.copy(),
-    ]).writeto(out_file_avg_dap, overwrite=True)
+    ])
+    write_dap_tables(hdu_avg_dap, out_file_avg_dap, args.output_float_precision)
 
     # Restored final spatial maps. Keep independent of --dump_model and avoid
     # executing the legacy RSS analysis that remains below exit(0).

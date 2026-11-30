@@ -355,7 +355,7 @@ def _make_parameter_hdu(name, table, xpix, ypix, full_nx, full_ny, celestial,
 def write_dap_parameter_cubes(path, source_cube, pt, tables, *,
                               primary_header=None, info=None,
                               avg_param_stats=None, avg_el_fit_qa=None,
-                              bad_pixel_mask=None):
+                              bad_pixel_mask=None, output_precision=64):
     """Write spatial parameter cubes and an explicit catalogue of every plane.
 
     `tables` maps FITS extension names (RSP, COEFFS, NP_ELINES_B, ...)
@@ -402,8 +402,10 @@ def write_dap_parameter_cubes(path, source_cube, pt, tables, *,
                 cats.extend(encodings)
                 del hdu
 
+        from lvmdap.output_precision import cast_output_table
+
         def append_table(tab, name):
-            hdu = fits.BinTableHDU(tab, name=name)
+            hdu = cast_output_table(fits.BinTableHDU(tab, name=name), output_precision)
             fits.append(tempfile_path, hdu.data, header=hdu.header)
 
         append_table(Table(rows=index, names=(
