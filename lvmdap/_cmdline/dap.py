@@ -10,6 +10,7 @@ import warnings
 
 from lvmdap.dap_core import *  # noqa: F401,F403 - preserve original CLI namespace
 
+from lvmdap import __version__
 from lvmdap import memory_diagnostics as _mem
 from lvmdap.cube_io import write_dap_parameter_cubes
 from lvmdap.pek_tools import add_weighted_np_velocities
@@ -35,7 +36,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     #####################################################################
     # LVM DAP version and date
     #####################################################################
-    dap_ver = '2.0.1'
+    dap_ver = __version__
     dap_date = '2026-11-14'
 
 
@@ -746,9 +747,11 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
 
     if args.dump_model == True:
         out_file_m_model = os.path.join(args.output_path, f"m_{args.label}.model{fits_suffix}")
+        integrated_model_header = hdu_m_sps[0].header.copy()
+        integrated_model_header['DAP_VER'] = dap_ver
         fits.PrimaryHDU(
             data=hdu_m_sps[0].data,
-            header=hdu_m_sps[0].header,
+            header=integrated_model_header,
         ).writeto(out_file_m_model, overwrite=True)
 
     if (only_integrated == True):
@@ -1680,6 +1683,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     if avg_output_model.shape != (output_model.shape[0], len(wl__w)):
         raise ValueError('Average MODEL has an unexpected spectral shape')
     avg_model_header = hdu_i_sps[0].header.copy()
+    avg_model_header['DAP_VER'] = dap_ver
     avg_model_header['NFIBERS'] = (len(tab_PT), 'Number of averaged RSS fibers')
 
     # The integrated plot uses the pre-flux-scaled model, so draw the
@@ -1732,6 +1736,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             print("# Writing output model to FITS file")
         out_file_model = os.path.join(args.output_path, f"{args.label}.model{fits_suffix}")
         model_header = hdu_i_sps[0].header.copy()
+        model_header['DAP_VER'] = dap_ver
         if getattr(args, 'in_cube', False):
             # Avoid an extra multi-GiB allocation for a dense 4-D image.
             # (plane,RSS row,wavelength) is indexed via SPAXEL_INDEX in
