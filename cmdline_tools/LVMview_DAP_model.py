@@ -70,8 +70,8 @@ CHANNEL_COLORS = ['black', 'forestgreen', 'red', 'darkorange', 'steelblue',
 PEK_COLORS = {'PEK_model': 'magenta', 'mod_pek_spec': 'deeppink', 'res_pek_spec': 'mediumpurple'}
 
 
-PRIMARY_COLOR = '#007f86'
-SECONDARY_COLOR = '#db7800'
+PRIMARY_COLOR = '#2563eb'
+SECONDARY_COLOR = '#c21e46'
 TWO_COMPONENT_COLORS = dict(gas_model_second=SECONDARY_COLOR, gas_model_total='purple',
                             mod_2c_spec='darkgreen', res_2c_spec='grey', res_primary='orange')
 DERIVED = {
