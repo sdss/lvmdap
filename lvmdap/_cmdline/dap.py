@@ -1446,7 +1446,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         rows = np.asarray(sec['id_fib'],int) if sec is not None else np.array([],int)
         prior_best = step3.spectrum_columns(tab_best,'_best',len(tab_PT),slice(None))
         prior_sec = step3.spectrum_columns(sec,'_best',len(tab_PT),rows)
-        win,record = step3.windows(xyz,prior_best,prior_sec,args)
+        win,capped,record = step3.windows(xyz,prior_best,prior_sec,args)
         step3_info.update(values,**record)
         if args.multicomp_refine:
             step3_planes.extend((
@@ -1454,7 +1454,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
                 ('gas_model_second_seq',second_model.copy()),
             ))
             qa=step3.refine(wl__w,best_input_gas,rss_eflux,bad_pixels,output_model[1],
-                            tab_PT,tab_el,tab_best,tab_PEK,second_tables,prior_best,prior_sec,win,args)
+                            tab_PT,tab_el,tab_best,tab_PEK,second_tables,prior_best,prior_sec,win,capped,args)
             step3_hdus.append(fits.BinTableHDU(qa,name='REFINE_QA'))
             if sec is not None:
                 second_model[rows]=create_best_emission_model(wl__w,sec)

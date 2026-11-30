@@ -64,7 +64,15 @@ def windows(xyz,p,s,args):
     for i,k in enumerate(('primary','secondary')):
         record.update({f'refine_{k}_pairs':counts[i],f'refine_{k}_quantile_kms':qs[i],
                        f'refine_{k}_adopted_kms':adoption[i],f'refine_{k}_window_source':source[i]})
-    return np.column_stack(win), record
+    win = np.column_stack(win)
+    capped = np.zeros(len(xyz), dtype=bool)
+    if args.multicomp_refine_vwin == 'auto':
+        separation = np.abs(p[0] - s[0])
+        valid = np.isfinite(separation)
+        cap = separation[valid, None] / 2
+        capped[valid] = np.any(win[valid] > cap, axis=1)
+        win[valid] = np.minimum(win[valid], cap)
+    return win, capped, record
 
 
 def profiles(wave,center,sigma):
@@ -85,22 +93,13 @@ def linear(design,y,error):
     return a,covariance,chi
 
 
-def velocity_grid(v,w):
-    if w==0:
+def velocity_grid(v, w, step=.5):
+    if w == 0:
         return np.array([v])
-    return np.linspace(v-w,v+w,2*int(np.ceil(w/.5))+1)
+    return np.linspace(v-w, v+w, 2*int(np.ceil(w/step))+1)
 
 
-def joint_fit(w,y,e,bad,rest,sigma,v,win,padding):
-    """Fixed observed Gaussian widths: no LSF deconvolution or reapplication."""
-    grids=[velocity_grid(a,b) for a,b in zip(v,win)]
-    ends=np.concatenate([lines*(1+speed/C) for lines,g in zip(rest,grids) for speed in (g[0],g[-1])])
-    take=(w>=ends.min()-padding)&(w<=ends.max()+padding)&~bad&np.isfinite(y)&np.isfinite(e)&(e>0)
-    x,y,e=w[take],y[take],e[take]
-    n=sum(map(len,rest))
-    if len(x)<=n+2:
-        return None
-    background=np.column_stack((np.ones(len(x)),(x-np.mean(x))/max(np.ptp(x),1)))
+def _scan_velocity_pairs(x, y, e, rest, sigma, grids, background):
     templates=[profiles(x[None,:],lines[None,None,:]*(1+g[:,None,None]/C),sd)
                for lines,sd,g in zip(rest,sigma,grids)]
     best=None
@@ -126,12 +125,36 @@ def joint_fit(w,y,e,bad,rest,sigma,v,win,padding):
         for j in candidates:
             record=linear(designs[j],y,e)
             if record is not None and (best is None or record[2]<best[2]):
-                best=(*record,i,j)
+                best=(*record, np.array([grids[0][i], grids[1][j]]))
+    return best
+
+
+def joint_fit(w, y, e, bad, rest, sigma, v, win, padding, *, full_grid=False):
+    """Fit fixed-width profiles on a coarse grid, then refine locally."""
+    fine_grids = [velocity_grid(a, b) for a, b in zip(v, win)]
+    ends = np.concatenate([lines*(1+speed/C) for lines, grid in zip(rest, fine_grids)
+                           for speed in (grid[0], grid[-1])])
+    take = (w>=ends.min()-padding)&(w<=ends.max()+padding)&~bad&np.isfinite(y)&np.isfinite(e)&(e>0)
+    x, y, e = w[take], y[take], e[take]
+    n = sum(map(len, rest))
+    if len(x) <= n + 2:
+        return None
+    background = np.column_stack((np.ones(len(x)), (x-np.mean(x))/max(np.ptp(x),1)))
+    grids = fine_grids
+    if not full_grid:
+        coarse_grids = [velocity_grid(a, b, step=2.) for a, b in zip(v, win)]
+        coarse = _scan_velocity_pairs(x, y, e, rest, sigma, coarse_grids, background)
+        if coarse is None:
+            return None
+        grids = [grid[np.abs(grid - center) <= 4.]
+                 for grid, center in zip(fine_grids, coarse[-1])]
+    best = _scan_velocity_pairs(x, y, e, rest, sigma, grids, background)
     if best is None:
         return None
-    flux,cov,chi,i,j=best
-    edge=any(len(g)>1 and k in (0,len(g)-1) for g,k in zip(grids,(i,j)))
-    return flux[:n],cov[:n,:n],chi,np.array([grids[0][i],grids[1][j]]),edge
+    flux, cov, chi, vel = best
+    edge = any(len(grid)>1 and (speed == grid[0] or speed == grid[-1])
+               for grid, speed in zip(fine_grids, vel))
+    return flux[:n], cov[:n,:n], chi, vel, edge
 
 
 def _fit_fixed(w,y,e,bad,centers,width):
@@ -272,9 +295,9 @@ def store_measurement(table,idx,suffix,key,flux,error,velocity,continuum):
         table[name][idx]=value
 
 
-def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,args):
+def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped,args):
     from lvmdap.strong_priority import line_keys
-    from lvmdap.pek_tools import _clusters
+    from lvmdap.pek_tools import _clusters, print_progress_bar
     keys=line_keys(catalog)
     rest=np.asarray(catalog['wl'],float)
     sec=second.get('BEST')
@@ -290,7 +313,9 @@ def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,args):
         inverse={i:j for j,i in enumerate(np.asarray(sec['id_fib'],int))}
         pek_index={} if pek is None else {i:j for j,i in enumerate(np.asarray(pek['id_fib'],int))}
         groups=_clusters(catalog,args.pek_max_cluster_span,args.pek_max_adjacent_distance)
-        for i in np.flatnonzero(eligible):
+        eligible_rows = np.flatnonzero(eligible)
+        for progress, i in enumerate(eligible_rows):
+            print_progress_bar(progress, len(eligible_rows), label='Step 3 joint refinement')
             j=inverse[i]
             results=[]
             flags[i]=-1
@@ -349,6 +374,7 @@ def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,args):
     pt['refine_dv']=dv
     pt['refine_rho_halpha']=rho
     pt['refine_vbound']=edges
+    pt['refine_vcap']=capped
     return (Table(rows=qa,names=('id','cluster','chi2','vbound','p_min','p_max','s_min','s_max'))
             if qa else Table(names=('id','cluster','chi2','vbound','p_min','p_max','s_min','s_max'),
                              dtype=('U32','i4','f8','bool','f8','f8','f8','f8')))

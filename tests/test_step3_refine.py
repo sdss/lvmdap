@@ -56,8 +56,9 @@ class JointRefineTests(unittest.TestCase):
                              pek_max_cluster_span=75.,pek_max_adjacent_distance=25.)
         ref.refine(self.wave,np.zeros((1,len(self.wave))),self.error[None,:],
                    self.bad[None,:],self.error[None,:],pt,cat,b,None,{'BEST':s},
-                   values,values,np.zeros((1,2)),args)
+                   values,values,np.zeros((1,2)),np.array([True]),args)
         self.assertEqual(pt['refined'][0],-1)
+        self.assertTrue(pt['refine_vcap'][0])
         output=BytesIO()
         ref.status_hdu(pt,'PT').writeto(output)
         output.seek(0)
@@ -65,6 +66,25 @@ class JointRefineTests(unittest.TestCase):
             self.assertEqual(hdus['PT'].data['refined'][0],-1)
         self.assertEqual(b['flux_Halpha_6562.85_best'][0],3.)
         self.assertEqual(s['flux_Halpha_6562.85_best'][0],5.)
+
+    def test_auto_window_cap(self):
+        xyz = np.array([[1., 0., 0.], [0., 1., 0.]])
+        p = np.array([[0., 0.], [40., 1.], [3., 3.], [1., 1.], [.6, .6]])
+        sec = p.copy()
+        sec[0] = [100., 200.]
+        args = SimpleNamespace(**ref.DEFAULTS)
+        win, capped, _ = ref.windows(xyz, p, sec, args)
+        np.testing.assert_array_equal(win, [[50., 50.], [10., 10.]])
+        np.testing.assert_array_equal(capped, [True, False])
+
+    def test_coarse_to_fine_matches_full_grid(self):
+        start = self.v + [3., -7.]
+        args = (self.wave, self.signal(self.v), self.error, self.bad, self.rest,
+                ([self.width], [self.width]), start, [18., 25.], 4.)
+        fine = ref.joint_fit(*args)
+        full = ref.joint_fit(*args, full_grid=True)
+        np.testing.assert_array_equal(fine[3], full[3])
+        self.assertFalse(fine[-1])
 
     def test_no_anchors(self):
         pt=Table(dict(id=['f'],second=[False],ra=[0.],dec=[0.]))
