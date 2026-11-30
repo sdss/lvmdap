@@ -248,7 +248,7 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
                 reference_line='Halpha_6562.85', fixed_velocity=None,
                 map_velocity_bounds=None, restart_velocity=None,
                 velocity_start='np_weighted', np_weighted_halfwidth=20.0,
-                strong_members=None, excluded_lines=None):
+                strong_members=None, excluded_lines=None, show_progress=True):
     """Refine the PM Gaussian solution with the common SciPy linked-line fitter.
 
     The default start is the flux-weighted NP cluster velocity. Its bounds
@@ -456,10 +456,11 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
         return True
 
     for i in range(nf):
-        if verbose:
-            print(f"\n### Fitting PEK lines {i+1}/{nf}")
-        else:
-            print_progress_bar(i, nf, label='Fitting PEK lines', bar_width=40)
+        if show_progress:
+            if verbose:
+                print(f"\n### Fitting PEK lines {i+1}/{nf}")
+            else:
+                print_progress_bar(i, nf, label='Fitting PEK lines', bar_width=40)
 
         row_lsf = lsf_row(i)
         if (row_lsf.shape != wave.shape or

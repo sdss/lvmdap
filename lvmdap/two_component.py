@@ -194,7 +194,7 @@ def _fit_sequential_secondary(wave, gas, err, bad, lsf, stellar, catalog,
             map_velocity_bounds=[v-33,v+33],np_weighted_halfwidth=args.pek_np_weighted_halfwidth,
             max_cluster_span=args.pek_max_cluster_span,
             max_adjacent_distance=args.pek_max_adjacent_distance,
-            strong_members=strong[idx])
+            strong_members=strong[idx],show_progress=False)
         for name in out.colnames:
             if name in pek.colnames: pek[name]=out[name]
         for group in _clusters(cat,args.pek_max_cluster_span,args.pek_max_adjacent_distance):
@@ -259,7 +259,7 @@ def _primary_sequential(wave, gas, error, lsf, stellar, bad, catalog, groups, pm
         dispersion_tolerance=args.pek_dispersion_tolerance,velocity_start=args.pek_velocity_start,
         map_velocity_bounds=[lo,hi],np_weighted_halfwidth=args.pek_np_weighted_halfwidth,
         max_cluster_span=args.pek_max_cluster_span,max_adjacent_distance=args.pek_max_adjacent_distance,
-        strong_members=strong,excluded_lines=flag[None])
+        strong_members=strong,excluded_lines=flag[None],show_progress=False)
     for name in fit.colnames:
         if name in pek.colnames: pek[name]=fit[name]
     elapsed['primary_PEK']+=perf_counter()-started
