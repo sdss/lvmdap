@@ -159,9 +159,7 @@ RESIDUAL_CHANNELS = {'res_joint_spec', 'res_pek_spec', 'res_2c_spec', 'res_prima
 def spectrum_style(i, name, two_component=False):
     style = dict(color=chan_color(i, name, two_component), lw=1.+1./(1+i))
     if name == 'org_spec':
-        style.update(lw=1.5, zorder=6 if two_component else 3)
-        if two_component:
-            style.update(drawstyle='steps-mid')
+        style.update(lw=2.0, zorder=6 if two_component else 3)
     elif two_component:
         if name in {'gas_model_best', 'gas_model_second'}:
             style.update(lw=2.2, ls='-', zorder=5)
