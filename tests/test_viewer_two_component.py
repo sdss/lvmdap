@@ -36,7 +36,7 @@ class ViewerComponents(unittest.TestCase):
                 viewer.read_secondary(path,pt)
 
     def test_channels_are_virtual(self):
-        names=['org_spec','mod_joint_spec','gas_spec','gas_model_best','gas_model_second']
+        names=['org_spec','mod_joint_spec','res_joint_spec','gas_model_best','gas_model_second']
         cube=np.arange(5*3*6,dtype='f4').reshape(5,3,6)
         cube[4,1,0]=np.nan
         def get(name,rows=slice(None),wave=slice(None)):
@@ -45,7 +45,7 @@ class ViewerComponents(unittest.TestCase):
         np.testing.assert_array_equal(total-cube[1],cube[4])
         np.testing.assert_array_equal(get('res_2c_spec'),cube[0]-total)
         np.testing.assert_array_equal(get('gas_model_total',wave=slice(1,3)),cube[3,:,1:3]+cube[4,:,1:3])
-        np.testing.assert_array_equal(get('res_primary',2),cube[2,2]-cube[3,2])
+        np.testing.assert_array_equal(get('res_primary',2),cube[2,2])
         np.testing.assert_array_equal(viewer.mean_channel(cube,names,'mod_2c_spec',np.arange(3)),
                                       np.nanmean(total,axis=0))
         self.assertEqual(viewer.channel_group('PEK_model'),'pek')

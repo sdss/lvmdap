@@ -78,8 +78,9 @@ DERIVED = {
     'gas_model_total': ('gas_model_best', 'gas_model_second', np.add),
     'mod_2c_spec': ('mod_joint_spec', 'gas_model_second', np.add),
     'res_2c_spec': ('org_spec', 'mod_2c_spec', np.subtract),
-    'res_primary': ('gas_spec', 'gas_model_best', np.subtract),
+    'res_primary': ('res_joint_spec', None, None),
 }
+CHANNEL_LABELS = {'gas_spec': 'org − SSP (no continuum correction)'}
 HA = 'Halpha_6562.85'
 C_KMS = 299792.458
 MARKER_LINES = np.array([4861.36,5006.84,6548.05,6562.85,6583.45,6716.44,6730.82])
@@ -99,6 +100,8 @@ def channel_data(cube, names, name, fibers=slice(None), wave=slice(None)):
     if name not in DERIVED:
         return cube[names.index(name), fibers, wave]
     left, right, operation = DERIVED[name]
+    if operation is None:
+        return channel_data(cube, names, left, fibers, wave)
     return operation(channel_data(cube,names,left,fibers,wave),
                      channel_data(cube,names,right,fibers,wave), dtype=np.float64)
 
@@ -323,7 +326,7 @@ def read_model(model_file: str) -> tuple[np.ndarray, np.ndarray, list[str], int]
     names = [str(hdr.get(f'NAME{i}', f'chan{i}')) for i in range(nchan)]
 
     virtual = list(DERIVED) if {'gas_model_second','gas_model_best','org_spec',
-                                 'mod_joint_spec','gas_spec'} <= set(names) else []
+                                 'mod_joint_spec','res_joint_spec'} <= set(names) else []
     if pek is None or pek.shape != cube.shape[1:]:
         return wave, cube, names + virtual, 0
     extra, extra_names = [pek], ['PEK_model']
@@ -1181,7 +1184,7 @@ class DAPViewApp(tk.Tk):
 
         if not self._spec_lines:
             ax.clear()
-            self._spec_lines = [ax.plot(self.wave, spec[i], label=name, **spectrum_style(i,name,'gas_model_second' in self.chan_names))[0]
+            self._spec_lines = [ax.plot(self.wave, spec[i], label=CHANNEL_LABELS.get(name, name), **spectrum_style(i,name,'gas_model_second' in self.chan_names))[0]
                                 for i, name in enumerate(self.chan_names)]
             ax.axhline(0, color='grey', lw=0.5, ls=':')
             ax.set_xlabel('Wavelength [Å]')
