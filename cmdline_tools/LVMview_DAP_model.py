@@ -70,8 +70,8 @@ CHANNEL_COLORS = ['black', '#265D2C', '#9113A8', '#934A00', '#315F85',
 PEK_COLORS = {'PEK_model': '#762787', 'mod_pek_spec': '#9A245B', 'res_pek_spec': '#65458A'}
 
 
-PRIMARY_COLOR = '#0072B2'
-SECONDARY_COLOR = '#D55E00'
+PRIMARY_COLOR = '#56B4E9'
+SECONDARY_COLOR = '#F08080'
 TWO_COMPONENT_COLORS = dict(gas_model_second=SECONDARY_COLOR, gas_model_total='#6508A5',
                             mod_2c_spec='#E69F00', res_2c_spec='#666666', res_primary='#666666')
 DERIVED = {
