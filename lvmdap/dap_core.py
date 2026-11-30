@@ -3761,16 +3761,10 @@ def fit_individual_rss_spectrum(
     # 4. Correct low-frequency stellar continuum residuals.
     # ------------------------------------------------------------
     model_uncorr = np.asarray(SPS.spectra['model_ssp_min_uncorr'], dtype=float)
-    res_smooth = median_fit_spectrum(
-        wl,
-        np.where(stellar_emission_mask, np.nan, spec_stellar - model_uncorr),
-        11,
-        method='legendre',
-        degree=11,
-        spline_k=3,
-        spline_s=0.0,
-        min_points_bin=3,
-        return_nodes=False,
+    res_smooth, smooth_scale, smooth_nclip = _residual_continuum(
+        args, wl, spec_stellar - model_uncorr, stellar_emission_mask, eflux, 11,
+        legacy_direct=True, method='legendre', degree=11, spline_k=3,
+        spline_s=0.0, min_points_bin=3,
     )
 
 
@@ -3914,6 +3908,9 @@ def fit_individual_rss_spectrum(
     # ------------------------------------------------------------
     tab_rsp = create_rsp_table(i_fib, SPS)
     tab_coeffs = create_coeffs_table(i_fib, SPS)
+    tab_rsp['res_smooth_scale'] = [smooth_scale] * len(tab_rsp)
+    tab_rsp['res_smooth_scale'].unit = 'Angstrom'
+    tab_rsp['res_smooth_nclip'] = np.full(len(tab_rsp), smooth_nclip, dtype=np.int32)
     tab_elines = create_elines_table(i_fib, SPS)
 
 
@@ -4321,6 +4318,28 @@ def fit_masked_residual_continuum(wl, residual, line_mask, dw, *,
         if np.count_nonzero(good) >= 2:
             trend[mask] = np.interp(wave[mask], wave[good], trend[good])
     return trend
+
+
+
+def _residual_continuum(args, wave, residual, mask, eflux, dw, *,
+                        bad_pixels=None, legacy_direct=False, **legacy_options):
+    """Select the configured correction, preserving the legacy call paths."""
+    from lvmdap.residual_continuum import DEFAULTS, weighted_spline
+
+    if getattr(args, 'res_smooth_method', DEFAULTS['res_smooth_method']) == 'wspline':
+        if bad_pixels is not None:
+            mask = np.asarray(mask, dtype=bool) | bad_pixels
+        settings = [getattr(args, key, DEFAULTS[key]) for key in
+                    ('res_smooth_scales', 'res_smooth_clip', 'res_smooth_niter')]
+        return weighted_spline(wave, residual, mask, eflux, *settings)
+    if getattr(args, 'res_smooth_dw', 11.) != 11.:
+        dw = args.res_smooth_dw
+    if legacy_direct:
+        trend = median_fit_spectrum(wave, np.where(mask, np.nan, residual), dw,
+                                    return_nodes=False, **legacy_options)
+    else:
+        trend = fit_masked_residual_continuum(wave, residual, mask, dw, **legacy_options)
+    return trend, np.nan, 0
 
 
 def estimate_rss_gas_velocity_map(wl, rss_flux, rss_eflux, lsf_rss,
@@ -5767,10 +5786,9 @@ def fit_individual_rss_spectrum_or_adopt_result(
     continuum_reference = (model_uncorr if adopting_stellar_fit else
                            np.asarray(SPS.spectra['model_joint'], dtype=float))
     # wave, spec, dw, method="legendre", degree=11, spline_k=3, spline_s=0.0, min_points_bin=1, return_nodes=False
-    res_smooth = fit_masked_residual_continuum(
-        wl, spec_stellar - continuum_reference,
-        stellar_emission_mask,
-        float(getattr(args, 'n_medium', 11.0)),
+    res_smooth, _, _ = _residual_continuum(
+        args, wl, spec_stellar - continuum_reference, stellar_emission_mask, eflux,
+        float(getattr(args, 'n_medium', 11.0)), bad_pixels=bad_pixel_mask,
         method=str(getattr(args, 'smooth_method', 'spline')),
         degree=int(getattr(args, 'n_leg', 11)),
         spline_k=3, spline_s=0.0, min_points_bin=3,
@@ -5849,9 +5867,9 @@ def fit_individual_rss_spectrum_or_adopt_result(
         wl, tab_PM, dap_fwhm=dap_fwhm, verbose=verbose
     )[0]
     SPS.spectra['res_joint_no_corr'] = SPS.spectra['orig_flux'] - (SPS.spectra['model_ssp_min_uncorr'] + SPS.spectra['raw_model_elines'])
-    res_smooth = fit_masked_residual_continuum(
-        wl, SPS.spectra['res_joint_no_corr'],
-        stellar_emission_mask, 11,
+    res_smooth, smooth_scale, smooth_nclip = _residual_continuum(
+        args, wl, SPS.spectra['res_joint_no_corr'], stellar_emission_mask, eflux,
+        11, bad_pixels=bad_pixel_mask,
         method=str(getattr(args, 'smooth_method', 'spline')),
         degree=11, spline_k=3, spline_s=0.0, min_points_bin=3,
     )
@@ -5880,6 +5898,9 @@ def fit_individual_rss_spectrum_or_adopt_result(
     else:
         tab_rsp = create_rsp_table(i_fib, SPS)
         tab_coeffs = create_coeffs_table(i_fib, SPS)
+    tab_rsp['res_smooth_scale'] = [smooth_scale] * len(tab_rsp)
+    tab_rsp['res_smooth_scale'].unit = 'Angstrom'
+    tab_rsp['res_smooth_nclip'] = np.full(len(tab_rsp), smooth_nclip, dtype=np.int32)
     tab_elines = create_elines_table(i_fib, SPS)
 
 
@@ -5940,11 +5961,10 @@ def fit_individual_rss_spectrum_or_adopt_result(
         fit3d_model = create_elines_model_pm(
             wl, fit3d_bootstrap_strong, dap_fwhm=dap_fwhm, verbose=verbose
         )[0]
-        fit3d_res_smooth = fit_masked_residual_continuum(
-            wl,
-            SPS.spectra['orig_flux'] -
+        fit3d_res_smooth, _, _ = _residual_continuum(
+            args, wl, SPS.spectra['orig_flux'] -
             (SPS.spectra['model_ssp_min_uncorr'] + fit3d_model),
-            stellar_emission_mask, 11,
+            stellar_emission_mask, eflux, 11, bad_pixels=bad_pixel_mask,
             method=str(getattr(args, 'smooth_method', 'spline')),
             degree=11, spline_k=3, spline_s=0.0, min_points_bin=3,
         )

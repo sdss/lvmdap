@@ -244,3 +244,10 @@ These YouTube tutorials cover the workflow and data products. Use the quickstart
 7. [LVM-DAP YAML and configuration files](https://www.youtube.com/watch?v=qoudb9Th7WA)
 8. [Generating a spectral model from DAP outputs](https://www.youtube.com/watch?v=8QoLYO2F0VY)
 9. [RSP template format, use, and construction](https://www.youtube.com/watch?v=d5CtkOs3-qE)
+
+### Residual continuum
+
+The inverse-variance residual smoothing spline (`res_smooth_method: wspline`) requires
+SciPy 1.10 or newer. Check the SciPy version in the node environments, including
+Ofelia's non-conda environment, before installing. Set `res_smooth_method: binned_spline`
+to use the previous continuum correction.
