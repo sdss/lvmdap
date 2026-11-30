@@ -70,10 +70,10 @@ CHANNEL_COLORS = ['black', '#265D2C', '#9113A8', '#934A00', '#315F85',
 PEK_COLORS = {'PEK_model': '#762787', 'mod_pek_spec': '#9A245B', 'res_pek_spec': '#65458A'}
 
 
-PRIMARY_COLOR = '#064FE0'
-SECONDARY_COLOR = '#B24800'
+PRIMARY_COLOR = '#0072B2'
+SECONDARY_COLOR = '#D55E00'
 TWO_COMPONENT_COLORS = dict(gas_model_second=SECONDARY_COLOR, gas_model_total='#6508A5',
-                            mod_2c_spec='#007B60', res_2c_spec='#555555', res_primary='#815000')
+                            mod_2c_spec='#E69F00', res_2c_spec='#666666', res_primary='#666666')
 DERIVED = {
     'gas_model_total': ('gas_model_best', 'gas_model_second', np.add),
     'mod_2c_spec': ('mod_joint_spec', 'gas_model_second', np.add),
@@ -143,27 +143,47 @@ def component_markers(ax, cols, i):
 
 
 def chan_color(i: int, name: str, two_component=False) -> str:
-    if two_component and name == 'gas_model_best':
-        return PRIMARY_COLOR
+    if two_component:
+        if name == 'gas_model_best':
+            return PRIMARY_COLOR
+        if name == 'mod_joint_spec':
+            return '#CC79A7'
+        if name in RESIDUAL_CHANNELS:
+            return '#666666'
     return TWO_COMPONENT_COLORS.get(name, PEK_COLORS.get(name, CHANNEL_COLORS[i % len(CHANNEL_COLORS)]))
 
 
+RESIDUAL_CHANNELS = {'res_joint_spec', 'res_pek_spec', 'res_2c_spec', 'res_primary'}
+
+
 def spectrum_style(i, name, two_component=False):
-    style = dict(color=chan_color(i,name,two_component), lw=1.+1./(1+i))
+    style = dict(color=chan_color(i, name, two_component), lw=1.+1./(1+i))
     if name == 'org_spec':
-        style.update(lw=1.5, zorder=5 if two_component else 3)
+        style.update(lw=1.5, zorder=6 if two_component else 3)
+        if two_component:
+            style.update(drawstyle='steps-mid')
     elif two_component:
-        if name == 'gas_model_best':
-            style.update(lw=2.8, zorder=3)
-        elif name == 'gas_model_second':
-            style.update(lw=2.3, ls='--', zorder=6)
-        elif name in {'mod_2c_spec', 'gas_model_total'}:
-            style.update(lw=2.0, ls='-.', zorder=4)
+        if name in {'gas_model_best', 'gas_model_second'}:
+            style.update(lw=2.2, ls='-', zorder=5)
+        elif name == 'mod_2c_spec':
+            style.update(lw=4., alpha=.5, zorder=2)
+        elif name == 'gas_model_total':
+            style.update(lw=2., ls='-.', zorder=4)
         elif name == 'mod_joint_spec':
-            style.update(lw=2.0, ls=(0, (7, 3)), zorder=4)
-        elif name in {'res_2c_spec', 'res_primary'}:
-            style.update(lw=1.0, ls=':', zorder=2)
+            style.update(lw=2., ls='--', zorder=4)
+        elif name in RESIDUAL_CHANNELS:
+            style.update(lw=1.1, ls='-' if name == 'res_2c_spec' else ':')
     return style
+
+
+def plot_spectrum_channels(ax, residual_ax, wave, spectra, names, two_component):
+    """Create the channel artists on the appropriate axes."""
+    return [
+        (residual_ax if two_component and name in RESIDUAL_CHANNELS else ax).plot(
+            wave, spectrum, label=CHANNEL_LABELS.get(name, name),
+            **spectrum_style(i, name, two_component))[0]
+        for i, (name, spectrum) in enumerate(zip(names, spectra))
+    ]
 
 
 # ------------------------- Data readers -------------------------
@@ -633,7 +653,10 @@ class DAPViewApp(tk.Tk):
         ttk.Button(sb2, text="Reset zoom", command=self.reset_spec_zoom).pack(side="left", padx=4)
 
         self.fig_spec = Figure(figsize=(10, 5), dpi=100)
-        self.ax_spec = self.fig_spec.add_subplot(111)
+        self._spec_grid = self.fig_spec.add_gridspec(2, 1, height_ratios=(3, 1), hspace=.08)
+        self.ax_spec = self.fig_spec.add_subplot(self._spec_grid[:])
+        self.ax_residual = self.fig_spec.add_subplot(self._spec_grid[1], sharex=self.ax_spec)
+        self.ax_residual.set_visible(False)
         self.fig_spec.subplots_adjust(left=0.08, right=0.98, bottom=0.10, top=0.93)
         self.canvas_spec = FigureCanvasTkAgg(self.fig_spec, master=spec_frame)
         NavigationToolbar2Tk(self.canvas_spec, spec_frame).pack(side=tk.BOTTOM, fill=tk.X)
@@ -1192,12 +1215,21 @@ class DAPViewApp(tk.Tk):
             return
 
         if not self._spec_lines:
+            two_component = 'gas_model_second' in self.chan_names
             ax.clear()
-            self._spec_lines = [ax.plot(self.wave, spec[i], label=CHANNEL_LABELS.get(name, name), **spectrum_style(i,name,'gas_model_second' in self.chan_names))[0]
-                                for i, name in enumerate(self.chan_names)]
-            ax.axhline(0, color='grey', lw=0.5, ls=':')
-            ax.set_xlabel('Wavelength [Å]')
+            self.ax_residual.clear()
+            self.ax_residual.set_visible(two_component)
+            ax.set_subplotspec(self._spec_grid[0] if two_component else self._spec_grid[:])
+            ax.tick_params(labelbottom=not two_component)
+            xlabel_ax = self.ax_residual if two_component else ax
+            xlabel_ax.set_xlabel('Wavelength [Å]')
             ax.set_ylabel('Flux')
+            ax.axhline(0, color='grey', lw=0.5, ls=':')
+            if two_component:
+                self.ax_residual.axhline(0, color='grey', lw=.6, alpha=.6)
+                self.ax_residual.set_ylabel('Residual')
+            self._spec_lines = plot_spectrum_channels(
+                ax, self.ax_residual, self.wave, spec, self.chan_names, two_component)
             self._win_patch = Rectangle((0, 0), 1, 1, transform=ax.get_xaxis_transform(),
                                         color='orange', alpha=0.3, zorder=0)
             ax.add_patch(self._win_patch)
@@ -1218,11 +1250,13 @@ class DAPViewApp(tk.Tk):
         if ('gas_model_second' in self.chan_names and self.var_mark_components.get()
                 and self._group_shown('gas_model_second') and not title.startswith('Mean of ')):
             self._component_artists = component_markers(ax,self.cols,self.current_fiber)
-        handles = [ln for ln in self._spec_lines if ln.get_visible()]
-        if handles:
-            ax.legend(handles=handles, loc='upper right', fontsize=8, ncol=min(4, len(handles)))
-        elif ax.get_legend() is not None:
-            ax.get_legend().remove()
+        for panel in (ax, self.ax_residual):
+            handles = [ln for ln in self._spec_lines if ln.axes is panel and ln.get_visible()]
+            if handles:
+                panel.legend(handles=handles, loc='upper right', fontsize=8,
+                             ncol=min(4, len(handles)))
+            elif panel.get_legend() is not None:
+                panel.get_legend().remove()
 
         self._update_window_patch()
         if reset_x:
@@ -1232,6 +1266,8 @@ class DAPViewApp(tk.Tk):
         self.canvas_spec.draw_idle()
 
     def _apply_ylim(self) -> None:
+        if self.ax_residual.get_visible():
+            self._autoscale_panel(self.ax_residual)
         ax = self.ax_spec
         if self.var_fix_y.get():
             try:
@@ -1241,9 +1277,12 @@ class DAPViewApp(tk.Tk):
             if y2 > y1:
                 ax.set_ylim(y1, y2)
             return
+        self._autoscale_panel(ax)
+
+    def _autoscale_panel(self, ax) -> None:
         x0, x1 = sorted(ax.get_xlim())
         m = (self.wave >= x0) & (self.wave <= x1)
-        vals = [ln.get_ydata()[m] for ln in self._spec_lines if ln.get_visible()]
+        vals = [ln.get_ydata()[m] for ln in self._spec_lines if ln.axes is ax and ln.get_visible()]
         vals = np.concatenate(vals) if vals else np.array([])
         vals = vals[np.isfinite(vals)]
         if vals.size < 2:
