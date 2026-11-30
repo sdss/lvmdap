@@ -352,3 +352,17 @@ def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,args):
     return (Table(rows=qa,names=('id','cluster','chi2','vbound','p_min','p_max','s_min','s_max'))
             if qa else Table(names=('id','cluster','chi2','vbound','p_min','p_max','s_min','s_max'),
                              dtype=('U32','i4','f8','bool','f8','f8','f8','f8')))
+
+
+def status_hdu(table,name):
+    """Encode signed byte status via FITS B with TZERO = -128."""
+    from astropy.io import fits
+    signed=[key for key in ('refined','forced_status') if key in table.colnames]
+    copy=table.copy(copy_data=False)
+    for key in signed:
+        copy[key]=(np.asarray(table[key],dtype='i2')+128).astype('u1')
+    hdu=fits.BinTableHDU(copy,name=name)
+    for key in signed:
+        field=hdu.columns.names.index(key)+1
+        hdu.header[f'TZERO{field}']=-128
+    return hdu

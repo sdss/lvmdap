@@ -1468,7 +1468,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
                 wl__w,best_input_gas-latest,rss_eflux,bad_pixels,stage_lsf,
                 tab_PT,tab_el,prior_best,prior_sec,xyz,args)
             step3_info.update(record)
-            forced_hdu=fits.BinTableHDU(forced,name='FORCED_SEC')
+            forced_hdu=step3.status_hdu(forced,'FORCED_SEC')
             step3_hdus.append(forced_hdu)
             step3_planes.append(('gas_model_forced',model))
         # Replace explicitly supplied Step 3 config rows with effective values.
@@ -1573,7 +1573,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         )
         print(f'# Wrote WCS-registered parameter cubes: {out_file_dap}')
     else:
-        hdu_PT = fits.BinTableHDU(tab_PT,name='PT')
+        hdu_PT = (step3.status_hdu(tab_PT,'PT') if step3_info
+                  else fits.BinTableHDU(tab_PT,name='PT'))
         if secondary:
             hdu_PT.header['MWRESULT'] = mw
             hdu_PT.header['MWRULE'] = mw_rule

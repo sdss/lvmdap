@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 import unittest
+from io import BytesIO
+from astropy.io import fits
 
 from astropy.table import Table
 import numpy as np
@@ -56,6 +58,11 @@ class JointRefineTests(unittest.TestCase):
                    self.bad[None,:],self.error[None,:],pt,cat,b,None,{'BEST':s},
                    values,values,np.zeros((1,2)),args)
         self.assertEqual(pt['refined'][0],-1)
+        output=BytesIO()
+        ref.status_hdu(pt,'PT').writeto(output)
+        output.seek(0)
+        with fits.open(output) as hdus:
+            self.assertEqual(hdus['PT'].data['refined'][0],-1)
         self.assertEqual(b['flux_Halpha_6562.85_best'][0],3.)
         self.assertEqual(s['flux_Halpha_6562.85_best'][0],5.)
 
