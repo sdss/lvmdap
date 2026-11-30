@@ -1925,7 +1925,7 @@ def initialize_dap_parameters(args):
     return args
 #------------------------------------------------------------------
 
-def create_dap_info_hdu(args):
+def create_dap_info_hdu(args, *, extra=None):
     """
     Create a FITS binary table containing the DAP configuration.
 
@@ -1943,7 +1943,7 @@ def create_dap_info_hdu(args):
     param_names = []
     param_values = []
 
-    for name, value in vars(args).items():
+    for name, value in {**vars(args), **(extra or {})}.items():
         param_names.append(name)
         param_values.append(str(value))
 
@@ -4324,16 +4324,12 @@ def fit_masked_residual_continuum(wl, residual, line_mask, dw, *,
 def _residual_continuum(args, wave, residual, mask, eflux, dw, *,
                         bad_pixels=None, legacy_direct=False, **legacy_options):
     """Select the configured correction, preserving the legacy call paths."""
-    from lvmdap.residual_continuum import DEFAULTS, weighted_spline
+    if getattr(args, 'smooth_method', 'spline') == 'wspline':
+        from lvmdap.residual_continuum import scale_from_args, weighted_spline
 
-    if getattr(args, 'res_smooth_method', DEFAULTS['res_smooth_method']) == 'wspline':
         if bad_pixels is not None:
             mask = np.asarray(mask, dtype=bool) | bad_pixels
-        settings = [getattr(args, key, DEFAULTS[key]) for key in
-                    ('res_smooth_scales', 'res_smooth_clip', 'res_smooth_niter')]
-        return weighted_spline(wave, residual, mask, eflux, *settings)
-    if getattr(args, 'res_smooth_dw', 11.) != 11.:
-        dw = args.res_smooth_dw
+        return weighted_spline(wave, residual, mask, eflux, scale_from_args(args))
     if legacy_direct:
         trend = median_fit_spectrum(wave, np.where(mask, np.nan, residual), dw,
                                     return_nodes=False, **legacy_options)

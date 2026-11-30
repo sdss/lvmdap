@@ -44,8 +44,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     _mem.report('after_imports')
     args = parse_dap_arguments(cmd_args)
     args = initialize_dap_parameters(args)
-    from lvmdap.residual_continuum import configure, write_header
-    configure(args)
+    from lvmdap.residual_continuum import metadata
+    smooth_metadata = metadata(args)
     from lvmdap.multicomp_continuum import MASK_DEFAULTS
     multicomp_enabled = str_to_bool(vars(args).pop('multicomp_continuum_mask', False))
     two_settings = {key: vars(args).pop(key, default) for key,default in (
@@ -116,7 +116,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     # Keep runtime numerical warnings visible only in verbose runs.
     if not args.verbose:
         warnings.filterwarnings('ignore', category=RuntimeWarning)
-    hdu_info = create_dap_info_hdu(args)
+    hdu_info = create_dap_info_hdu(args, extra=smooth_metadata)
 
     ny_range = args.ny_range
     nx_range = args.nx_range
@@ -712,7 +712,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         float(args.pek_max_adjacent_distance))
     tab_m_fe_B, tab_m_fe_R, tab_m_fe_I = split_fe_table(tab_m_fe, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
     tab_m_PM_B, tab_m_PM_R, tab_m_PM_I = split_fe_table(tab_m_PM, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
-    write_header(hdr_0, args)
+    for key, value in smooth_metadata.items():
+        hdr_0['HIERARCH ' + key.upper()] = value
     hdr_0['SPLITBR'] = (FIT_QUALITY_W_BR, 'B/R table wavelength boundary [A]')
     hdr_0['SPLITRI'] = (FIT_QUALITY_W_RI, 'R/I table wavelength boundary [A]')
     hdr_0['dap_ver']=dap_ver

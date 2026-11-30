@@ -247,7 +247,12 @@ These YouTube tutorials cover the workflow and data products. Use the quickstart
 
 ### Residual continuum
 
-The inverse-variance residual smoothing spline (`res_smooth_method: wspline`) requires
-SciPy 1.10 or newer. Check the SciPy version in the node environments, including
-Ofelia's non-conda environment, before installing. Set `res_smooth_method: binned_spline`
-to use the previous continuum correction.
+Set `smooth_method: wspline` to use an inverse-variance smoothing spline with
+upward 3σ clipping and up to three clipping passes. The fixed scale is
+`n_medium` in Å for all residual-continuum fits. The same `n_medium` also
+sets the emission-line prepass decomposition width in pixels, so changing
+it affects both steps.
+
+The existing `spline` default and `legendre` retain their previous behavior.
+The weighted spline requires SciPy 1.10 or newer. Check the SciPy version in
+the node environments, including Ofelia's non-conda environment, before installing.

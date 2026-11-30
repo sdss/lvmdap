@@ -5,13 +5,11 @@ import unittest
 import numpy as np
 
 from lvmdap.dap_core import _residual_continuum, fit_masked_residual_continuum
-from lvmdap.residual_continuum import configure
 
 
 class WeightedSplineTest(unittest.TestCase):
     def setUp(self):
-        self.args = SimpleNamespace(res_smooth_method='wspline')
-        configure(self.args)
+        self.args = SimpleNamespace(smooth_method='wspline', n_medium=15)
         self.wave = np.linspace(4800, 5400, 1801)
         self.error = np.full(self.wave.shape, 2.)
         self.mask = np.abs(self.wave - 5100) < 6
@@ -27,17 +25,29 @@ class WeightedSplineTest(unittest.TestCase):
         data = self.noisy.copy()
         data[self.mask] += 100
         fit, scale, _ = self.run_fit(data)
-        self.assertIn(scale, self.args.res_smooth_scales)
-        rng = np.random.default_rng(418)
-        biases = []
-        for _ in range(32):
-            sample = self.trend + rng.normal(0, self.error)
-            correction, _, _ = self.run_fit(sample)
-            biases.append(np.mean((correction - self.trend)[self.mask]))
-        # Compare the systematic bias to the uncertainty of one gap mean.
-        sigma_mean = 1. / np.sqrt(np.sum(self.error[self.mask]**-2))
-        self.assertLess(abs(np.mean(biases)), 0.1 * sigma_mean)
+        self.assertEqual(scale, 15)
         np.testing.assert_array_equal(fit, self.run_fit(self.noisy)[0])
+
+    def test_gap_bias(self):
+        sigma_mean = 1. / np.sqrt(np.sum(self.error[self.mask]**-2))
+        for h in (15, 25):
+            self.args.n_medium = h
+            for amplitude, trend_scale in ((1., 90), (1., 200), (.3, 40)):
+                trend = 5 + amplitude * np.sin((self.wave - 4800) / trend_scale)
+                rng = np.random.default_rng(418)
+                biases = []
+                for _ in range(256):
+                    sample = trend + rng.normal(0, self.error)
+                    correction, scale, _ = self.run_fit(sample)
+                    self.assertEqual(scale, h)
+                    biases.append(np.mean((correction - trend)[self.mask]))
+                bias = np.mean(biases)
+                stderr = np.std(biases, ddof=1) / np.sqrt(len(biases))
+                print(f'h={h} A={amplitude} trend={trend_scale} bias={bias:.6f} '
+                      f'stderr={stderr:.6f} limit={0.1 * sigma_mean:.6f}', flush=True)
+                if amplitude == 1:
+                    with self.subTest(h=h, trend_scale=trend_scale):
+                        self.assertLess(abs(bias), 0.1 * sigma_mean)
 
     def test_clip_line_at_mask_edge(self):
         data = self.noisy.copy()
@@ -58,9 +68,14 @@ class WeightedSplineTest(unittest.TestCase):
                 np.testing.assert_array_equal(trend, 0)
 
     def test_legacy(self):
-        self.args.res_smooth_method = 'binned_spline'
-        baseline = fit_masked_residual_continuum(self.wave, self.noisy, self.mask, 11)
-        np.testing.assert_array_equal(self.run_fit(self.noisy)[0], baseline)
+        for method in ('spline', 'legendre'):
+            self.args.smooth_method = method
+            baseline = fit_masked_residual_continuum(
+                self.wave, self.noisy, self.mask, 11, method=method)
+            correction, _, _ = _residual_continuum(
+                self.args, self.wave, self.noisy, self.mask, self.error, 11,
+                method=method)
+            np.testing.assert_array_equal(correction, baseline)
 
 
 if __name__ == '__main__':

@@ -60,6 +60,8 @@ dump_model: true
 use_gaia_vel: true
 gaia_vel_map: ../_legacy/gaia_rv_map.fits
 n_narrow: 5
+# With smooth_method: wspline, n_medium also sets the residual spline scale in Å.
+# Changing it also changes the emission-line prepass decomposition width in pixels.
 n_medium: 15
 n_broad: 21
 n_iter: 5
