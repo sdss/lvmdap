@@ -70,7 +70,9 @@ CHANNEL_COLORS = ['black', 'forestgreen', 'red', 'darkorange', 'steelblue',
 PEK_COLORS = {'PEK_model': 'magenta', 'mod_pek_spec': 'deeppink', 'res_pek_spec': 'mediumpurple'}
 
 
-TWO_COMPONENT_COLORS = dict(gas_model_second='red', gas_model_total='purple',
+PRIMARY_COLOR = '#007f86'
+SECONDARY_COLOR = '#db7800'
+TWO_COMPONENT_COLORS = dict(gas_model_second=SECONDARY_COLOR, gas_model_total='purple',
                             mod_2c_spec='darkgreen', res_2c_spec='grey', res_primary='orange')
 DERIVED = {
     'gas_model_total': ('gas_model_best', 'gas_model_second', np.add),
@@ -123,24 +125,33 @@ def component_markers(ax, cols, i):
         arr = cols.get(name)
         return np.nan if arr is None else arr[i]
     for v,color,style,y0,y1 in (
-        (value(f'vel_{HA}_best'),'blue','-',0.,1.),
-        (value(f'vel_{HA}_best_sec'),'red','--',0.,1.),
+        (value(f'vel_{HA}_best'),PRIMARY_COLOR,'-',0.,1.),
+        (value(f'vel_{HA}_best_sec'),SECONDARY_COLOR,'--',0.,1.),
         *((value(f'vcomp_scan_{j}'),'grey','-',.96,1.) for j in (1,2,3))):
-        if color=='red':
+        if color==SECONDARY_COLOR:
             if not secondary:
                 continue
             if not np.isfinite(v):
                 v = value('second_vel_det')
         if np.isfinite(v):
             for center in MARKER_LINES*(1+v/C_KMS):
-                artists.append(ax.axvline(center,ymin=y0,ymax=y1,color=color,ls=style,lw=.8,alpha=.65))
+                artists.append(ax.axvline(center,ymin=y0,ymax=y1,color=color,ls=style,lw=.8,alpha=.5,zorder=1))
     return artists
 
 
 def chan_color(i: int, name: str, two_component=False) -> str:
     if two_component and name == 'gas_model_best':
-        return 'blue'
+        return PRIMARY_COLOR
     return TWO_COMPONENT_COLORS.get(name, PEK_COLORS.get(name, CHANNEL_COLORS[i % len(CHANNEL_COLORS)]))
+
+
+def spectrum_style(i, name, two_component=False):
+    style = dict(color=chan_color(i,name,two_component), lw=1.+1./(1+i))
+    if name == 'org_spec':
+        style.update(lw=1.5,zorder=3)
+    elif two_component and name in {'gas_model_best','gas_model_second'}:
+        style.update(lw=2.4,zorder=4)
+    return style
 
 
 # ------------------------- Data readers -------------------------
@@ -1170,8 +1181,7 @@ class DAPViewApp(tk.Tk):
 
         if not self._spec_lines:
             ax.clear()
-            self._spec_lines = [ax.plot(self.wave, spec[i], lw=1.0+1.0/(1+i), color=chan_color(i,name,'gas_model_second' in self.chan_names),
-                                        label=name)[0]
+            self._spec_lines = [ax.plot(self.wave, spec[i], label=name, **spectrum_style(i,name,'gas_model_second' in self.chan_names))[0]
                                 for i, name in enumerate(self.chan_names)]
             ax.axhline(0, color='grey', lw=0.5, ls=':')
             ax.set_xlabel('Wavelength [Å]')
