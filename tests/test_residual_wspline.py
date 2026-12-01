@@ -21,6 +21,18 @@ class WeightedSplineTest(unittest.TestCase):
             self.args, self.wave, data, self.mask if mask is None else mask,
             self.error if error is None else error, 11)
 
+    def test_default_matches_explicit_25_angstrom_scale(self):
+        from lvmdap.residual_continuum import metadata
+
+        self.args = SimpleNamespace(smooth_method='wspline', n_medium=25)
+        expected, _, expected_clipped = self.run_fit(self.noisy)
+        self.args = SimpleNamespace(n_medium=15)
+        actual, scale, clipped = self.run_fit(self.noisy)
+        np.testing.assert_array_equal(actual, expected)
+        self.assertEqual(scale, 25.)
+        self.assertEqual(clipped, expected_clipped)
+        self.assertEqual(metadata(self.args)['res_smooth_scale'], scale)
+
     def test_holdout_and_masked_line(self):
         data = self.noisy.copy()
         data[self.mask] += 100

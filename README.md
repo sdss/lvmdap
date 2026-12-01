@@ -247,12 +247,13 @@ These YouTube tutorials cover the workflow and data products. Use the quickstart
 
 ### Residual continuum
 
-Set `smooth_method: wspline` to use an inverse-variance smoothing spline with
-upward 3σ clipping and up to three clipping passes. The fixed scale is
-`n_medium` in Å for all residual-continuum fits. The same `n_medium` also
-sets the emission-line prepass decomposition width in pixels, so changing
-it affects both steps.
+The residual continuum uses a 25 Å inverse-variance weighted spline by
+default, with upward 3σ clipping and up to three clipping passes. Omit
+`smooth_method` to use this default. In that case, `n_medium` still controls
+the emission-line prepass decomposition width in pixels.
 
-The existing `spline` default and `legendre` retain their previous behavior.
+An explicit `smooth_method: wspline` uses `n_medium` as the residual spline
+scale in Å when supplied. Explicit `smooth_method: spline` and
+`smooth_method: legendre` select the previous residual-continuum methods.
 The weighted spline requires SciPy 1.10 or newer. Check the SciPy version in
 the node environments, including Ofelia's non-conda environment, before installing.

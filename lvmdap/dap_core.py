@@ -4324,8 +4324,9 @@ def fit_masked_residual_continuum(wl, residual, line_mask, dw, *,
 def _residual_continuum(args, wave, residual, mask, eflux, dw, *,
                         bad_pixels=None, legacy_direct=False, **legacy_options):
     """Select the configured correction, preserving the legacy call paths."""
-    if getattr(args, 'smooth_method', 'spline') == 'wspline':
-        from lvmdap.residual_continuum import scale_from_args, weighted_spline
+    from lvmdap.residual_continuum import scale_from_args, uses_weighted_spline, weighted_spline
+
+    if uses_weighted_spline(args):
 
         if bad_pixels is not None:
             mask = np.asarray(mask, dtype=bool) | bad_pixels

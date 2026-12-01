@@ -6,18 +6,25 @@ from scipy.interpolate import make_smoothing_spline
 
 CLIP_SIGMA = 3.
 CLIP_PASSES = 3
+DEFAULT_SCALE = 25.
+
+
+def uses_weighted_spline(args):
+    return getattr(args, 'smooth_method', 'wspline') == 'wspline'
 
 
 def scale_from_args(args):
-    """Use the existing decomposition width as a spline scale in Å."""
-    scale = float(getattr(args, 'n_medium', 11.))
+    """Use 25 Å by default and honor explicit wspline configurations."""
+    if not hasattr(args, 'smooth_method'):
+        return DEFAULT_SCALE
+    scale = float(getattr(args, 'n_medium', DEFAULT_SCALE))
     if not np.isfinite(scale) or scale <= 0:
         raise ValueError('n_medium must be finite and positive for smooth_method: wspline')
     return scale
 
 
 def metadata(args):
-    if getattr(args, 'smooth_method', 'spline') != 'wspline':
+    if not uses_weighted_spline(args):
         return {}
     return {'res_smooth_scale': scale_from_args(args),
             'res_smooth_clip': CLIP_SIGMA, 'res_smooth_niter': CLIP_PASSES}
