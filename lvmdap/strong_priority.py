@@ -125,7 +125,7 @@ def measure_np(wave_header, gas, errors, stellar, bad, catalog, groups, strong,
 
 
 def fixed_group_amplitudes(wave, gas, errors, lsf, bad, stellar, group, anchor,
-                           row, suffix):
+                           row, suffix, *, flux_lower_nsigma=None):
     """Use existing PM conditional-amplitude solver at group-local kinematics."""
     from lvmdap.dap_core import reconstruct_pm_from_strong
 
@@ -139,7 +139,8 @@ def fixed_group_amplitudes(wave, gas, errors, lsf, bad, stellar, group, anchor,
         for name in first.colnames:
             first.rename_column(name, name.removesuffix(suffix) + '_pm')
     result = reconstruct_pm_from_strong(
-        wave, gas, errors, lsf, bad, group, [group], first, stellar)
+        wave, gas, errors, lsf, bad, group, [group], first, stellar,
+        flux_lower_nsigma=flux_lower_nsigma)
     for name in result.colnames:
         target = name.removesuffix('_pm') + suffix
         if name not in first.colnames:
@@ -168,7 +169,8 @@ def fit_primary_pm(wave, gas, errors, lsf, stellar, bad, catalog, groups,
         for name in first.colnames:
             row[name] = first[name]
         fixed_group_amplitudes(wave, gas, errors, lsf, bad, stellar,
-                               group[use], anchors, row, '_pm')
+                               group[use], anchors, row, '_pm',
+                               flux_lower_nsigma=getattr(args, 'pek_flux_lower_nsigma', None))
     clear_lines(row, line_keys(catalog), flags[None], '_pm')
     return row
 

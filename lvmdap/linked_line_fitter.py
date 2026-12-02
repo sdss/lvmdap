@@ -8,6 +8,10 @@ Noise weights and masked samples are always those provided by the caller.
 import numpy as np
 from scipy.optimize import least_squares
 
+from lvmdap.flux_lower_bound import (
+    bounded_coefficients, coefficient_covariance, flags_for_flux, line_limits,
+)
+
 _C = 299792.458
 _ROOT2PI = np.sqrt(2.0 * np.pi)
 
@@ -65,7 +69,8 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
                      flux_links=None, fixed_fluxes=None,
                      background_degree=0, fit_padding=30.0,
                      bad_pixel_mask=None, max_nfev=150, fit_window_velocity=None,
-                     component_velocity_starts=None, component_velocity_bounds=None):
+                     component_velocity_starts=None, component_velocity_bounds=None,
+                     flux_lower_nsigma=None):
     """Fit one blend/cluster using separable weighted least squares.
 
     Emission lines have Gaussian profiles normalized to integrated flux.
@@ -155,6 +160,12 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
                   model=np.zeros_like(wave), model_full=np.zeros_like(wave),
                   success=False, chi2=np.nan, chi2_red=np.nan,
                   dof=0, n_pixels=len(x), message='')
+    if flux_lower_nsigma is not None:
+        result['fbound'] = np.full(n, -1, dtype=np.int8)
+        linked = {} if flux_links is None else flux_links
+        roots = np.array([i for i in range(n) if i not in linked and np.any(mapping[i])])
+        pixel_step = np.median(np.diff(wave))
+
     npar = len(vfree) + len(sfree) + nf + nb
     if len(x) <= npar:
         result['message'] = 'Insufficient valid pixels'
@@ -218,7 +229,7 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
         wA = A / ey[:, None]
         rhs = (y - constant) / ey
         if not A.shape[1]:
-            return np.empty(0), (constant - y) / ey, 0
+            return np.empty(0), (constant - y) / ey, 0, None
         # Normalize every weighted design column and the right-hand side.
         # This does NOT alter the least-squares objective or the signed flux
         # solution, but prevents a mix of tiny Gaussian basis functions and
@@ -232,12 +243,22 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
         normalized = wA / col_scale[None, :]
         coeff_norm, _, rank, _ = np.linalg.lstsq(
             normalized, rhs / rhs_scale, rcond=None)
+        bound_info = None
+        if flux_lower_nsigma is not None and nf:
+            vel, _ = kinematics(pars)
+            _, widths = profiles(x, pars)
+            lower_flux, upper_flag = line_limits(
+                x, y, ey, rest * (1 + vel / _C), widths, pixel_step, flux_lower_nsigma)
+            lower_coeff = np.r_[lower_flux[roots], np.full(nb, -np.inf)]
+            coeff_norm, active = bounded_coefficients(
+                normalized, rhs / rhs_scale, lower_coeff * col_scale / rhs_scale)
+            bound_info = lower_flux, upper_flag, active
         with np.errstate(over='raise', invalid='raise'):
             coefs = (coeff_norm * rhs_scale) / col_scale
             resid = (A @ coefs + constant - y) / ey
         if not np.all(np.isfinite(resid)):
             raise FloatingPointError('Nonfinite weighted model residual')
-        return coefs, resid, rank
+        return coefs, resid, rank, bound_info
 
     def objective(pars):
         return linear_solution(pars)[1]
@@ -254,7 +275,7 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
             solution = start
             result['success'] = True
             result['message'] = 'All kinematics fixed'
-        coeffs, residuals, rank = linear_solution(solution)
+        coeffs, residuals, rank, bound_info = linear_solution(solution)
         if rank != (nf + nb):
             result['success'] = False
             result['message'] = 'Linearly dependent flux/background columns'
@@ -273,6 +294,13 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
                       model=gas_model, model_full=gas_model + background,
                       chi2=float(np.dot(residuals, residuals)),
                       dof=int(len(x) - npar))
+        if flux_lower_nsigma is not None:
+            result['fbound'].fill(0)
+            if bound_info is not None:
+                lower_flux, upper_flag, active = bound_info
+                line_active = np.any(mapping[:, active[:nf]] != 0, axis=1)
+                result['fbound'] = flags_for_flux(f, lower_flux, upper_flag, line_active)
+                result['fbound'][~np.any(mapping != 0, axis=1)] = 0
         if result['dof'] > 0:
             result['chi2_red'] = result['chi2'] / result['dof']
 
@@ -335,6 +363,19 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
                 result['e_disp'] = np.full(n, np.nan)
         else:
             result['message'] += '; joint covariance rank deficient'
+        if bound_info is not None and np.any(bound_info[2]):
+            active = bound_info[2]
+            free = np.r_[~active, np.ones(len(solution), dtype=bool)]
+            conditional = coefficient_covariance(J[:, free])
+            line_active = np.any(mapping[:, active[:nf]] != 0, axis=1)
+            variable = np.any(mapping != 0, axis=1) & ~line_active
+            result['e_flux'][variable] = np.nan
+            if conditional is not None:
+                free_flux = np.count_nonzero(~active[:nf])
+                mapped = mapping[variable][:, ~active[:nf]]
+                var = np.einsum('ik,kl,il->i', mapped,
+                                conditional[:free_flux, :free_flux], mapped)
+                result['e_flux'][variable] = np.sqrt(np.maximum(var, 0))
         return result
     except (ValueError, np.linalg.LinAlgError, FloatingPointError) as exc:
         result['message'] = f'Fit failed: {exc}'

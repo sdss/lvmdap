@@ -295,13 +295,16 @@ def select_tab_el_strong(tab_el, tab_m_PM, sn_min=10.0,
 
 def select_best_emission_lines(tab_el, tab_fe, tab_PM, tab_PEK=None, *,
                                wl, gas_spectrum, error_spectrum,
-                               bad_pixel_mask=None, el_clusters=None, excluded_lines=None, method_limits=None):
+                               bad_pixel_mask=None, el_clusters=None, excluded_lines=None, method_limits=None,
+                               retain_partial=False):
     """Select NP/PM/PEK on common pixels, choosing whole clusters together.
 
     BEST is selected with a method-independent *cluster* reduced chi-square:
     every candidate for a given cluster is evaluated on exactly the same
     spectral pixels, with the same gas spectrum, original errors and mask.
-    Multi-line ``el_clusters`` are selected as indivisible units.
+    Multi-line clusters use the complete-cluster winner when available.
+    With retain_partial, a group without a winner can retain lines scored
+    locally against each method's available neighboring profiles.
 
     The public per-line ``X_sq_<line>`` columns remain genuinely local line
     diagnostics.  For each line, all methods are evaluated on the same union
@@ -411,7 +414,11 @@ def select_best_emission_lines(tab_el, tab_fe, tab_PM, tab_PEK=None, *,
 
     copied_fields = ('flux', 'e_flux', 'vel', 'e_vel', 'disp', 'e_disp',
                      'EW', 'e_EW', 'sigma_kms')
+    has_flux_flags = any(any(c.startswith('fbound_') for c in table.colnames)
+                         for _, table, _ in available)
     for key in keys:
+        if has_flux_flags:
+            best[f'fbound_{key}_best'] = np.full(nf, -1, dtype=np.int8)
         for field in copied_fields + ('X_sq', 'RMS', 'fr'):
             best[f'{field}_{key}_best'] = np.full(nf, np.nan, dtype=float)
         best[f'best_method_{key}_best'] = np.full(nf, '', dtype='U3')
@@ -584,12 +591,69 @@ def select_best_emission_lines(tab_el, tab_fe, tab_PM, tab_PEK=None, *,
                 for field in copied_fields:
                     values = fetch(tab, field, key, suffix)
                     best[f'{field}_{key}_best'][choose] = values[choose]
+                flag_column = f'fbound_{key}{suffix}'
+                if has_flux_flags and flag_column in tab.colnames:
+                    best[f'fbound_{key}_best'][choose] = tab[flag_column][choose]
                 line_xsq = fetch(tab, 'X_sq', key, suffix)
                 best[f'X_sq_{key}_best'][choose] = line_xsq[choose]
                 best[f'best_method_{key}_best'][choose] = method
             good = (selected >= 0) & ~np.asarray(excluded.get(key, False))
             best[f'RMS_{key}_best'][good] = selected_rms[good]
             best[f'fr_{key}_best'][good] = selected_fr[good]
+
+        if retain_partial:
+            for i in np.flatnonzero(selected < 0):
+                active = [key for key in group if not np.asarray(
+                    excluded.get(key, np.zeros(nf, dtype=bool)))[i]]
+                candidates = {}
+                for method, tab, suffix in available:
+                    model = np.zeros(len(wave), dtype=float)
+                    profiles = {}
+                    for key in active:
+                        limited = limits.get((method, key))
+                        if limited is not None and limited[i]:
+                            continue
+                        values = score_source[method][key]
+                        f, v, d = (values[field][i] for field in ('flux', 'vel', 'disp'))
+                        if not np.isfinite([f, v, d]).all() or d <= 0:
+                            continue
+                        rest = float(key.rsplit('_', 1)[-1])
+                        model += eline(wave, rest, f, d, v, dap_fwhm=1.0)
+                        center = rest * (1 + v / c_kms)
+                        profiles[key] = (center - 3 * d, center + 3 * d)
+                    candidates[method] = (tab, suffix, model, profiles)
+
+                for key in active:
+                    valid_methods = [method for method, values in candidates.items()
+                                     if key in values[3]]
+                    if not valid_methods:
+                        continue
+                    bounds = [candidates[method][3][key] for method in valid_methods]
+                    pixels = (base_valid[i] & (wave >= min(lo for lo, _ in bounds))
+                              & (wave <= max(hi for _, hi in bounds)))
+                    dof = np.count_nonzero(pixels) - 3
+                    if dof <= 0:
+                        continue
+                    score = np.inf
+                    for method in valid_methods:
+                        tab, suffix, model, _ = candidates[method]
+                        residual = gas[i, pixels] - model[pixels]
+                        q = np.sum((residual / errors[i, pixels])**2) / dof
+                        if not np.isfinite(q) or q >= score:
+                            continue
+                        score = q
+                        for field in copied_fields:
+                            best[f'{field}_{key}_best'][i] = fetch(tab, field, key, suffix)[i]
+                        flag_column = f'fbound_{key}{suffix}'
+                        if has_flux_flags:
+                            best[f'fbound_{key}_best'][i] = (tab[flag_column][i]
+                                                             if flag_column in tab.colnames else -1)
+                        best[f'X_sq_{key}_best'][i] = q
+                        best[f'best_method_{key}_best'][i] = method
+                        best[f'RMS_{key}_best'][i] = np.sqrt(np.mean(residual**2))
+                        denominator = np.sum(np.abs(gas[i, pixels]))
+                        best[f'fr_{key}_best'][i] = (np.sum(np.abs(residual)) / denominator
+                                                    if denominator > 0 else np.nan)
 
     return best
 
@@ -4945,7 +5009,7 @@ def select_pm_strong_clusters(tab_el, tab_el_strong, max_cluster_span,
 
 def reconstruct_pm_from_strong(wl, gas_spec, eflux, lsf, bad_pixel_mask,
                                tab_el, el_clusters, tab_PM_strong,
-                               stellar_model, fit_padding=30.0):
+                               stellar_model, fit_padding=30.0, *, flux_lower_nsigma=None):
     """Complete PM using fixed strong-line kinematics and linear weak-line fits.
 
     FIT3D fluxes/kinematics/errors for strong lines are retained unchanged.
@@ -4974,6 +5038,16 @@ def reconstruct_pm_from_strong(wl, gas_spec, eflux, lsf, bad_pixel_mask,
         raise ValueError('PM reconstruction requires increasing wavelength')
 
     result = tab_PM_strong.copy()
+    if flux_lower_nsigma is not None:
+        from lvmdap.flux_lower_bound import (
+            bounded_coefficients, coefficient_covariance, flags_for_flux, line_limits,
+        )
+        pixel_step = np.median(np.diff(wl))
+        for line in tab_el:
+            key = f"{line['id']}_{float(line['wl']):.2f}"
+            flag = f'fbound_{key}_pm'
+            if flag not in result.colnames:
+                result[flag] = np.full(len(result), -1, dtype=np.int8)
     strong_anchors = []
     for line in tab_el:
         key = f"{line['id']}_{float(line['wl']):.2f}"
@@ -5093,6 +5167,20 @@ def reconstruct_pm_from_strong(wl, gas_spec, eflux, lsf, bad_pixel_mask,
             continue
         fluxes = vt.T @ ((u.T @ b) / sval)
         errors = np.sqrt(np.sum((vt.T / sval[None, :])**2, axis=1))
+        if flux_lower_nsigma is not None:
+            centers, widths = np.asarray([weak[key] for key in pending]).T
+            lower, upper_flag = line_limits(x, residual, eflux[indices], centers, widths,
+                                             pixel_step, flux_lower_nsigma)
+            try:
+                fluxes, active = bounded_coefficients(a, b, lower)
+                conditional = coefficient_covariance(a[:, ~active])
+            except (FloatingPointError, np.linalg.LinAlgError):
+                continue
+            errors[~active] = (np.nan if conditional is None
+                               else np.sqrt(np.diag(conditional)))
+            flags = flags_for_flux(fluxes, lower, upper_flag, active)
+            for key, flag in zip(pending, flags):
+                result[f'fbound_{key}_pm'][0] = flag
         for key, f, e_f in zip(pending, fluxes, errors):
             result[f'flux_{key}_pm'][0] = float(f)
             result[f'e_flux_{key}_pm'][0] = float(e_f)
@@ -6135,7 +6223,7 @@ def split_fe_table(tab_fe, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI):
 
         # Extract wavelength before optional '_pm' or '_pek' suffix.
         match = re.search(
-            r'_(\d+(?:\.\d+)?)(?:_pm|_pek|_best)?$',
+            r'_(\d+(?:\.\d+)?)(?:_pm|_pek|_best)?(?:_seq)?$',
             colname
         )
 
@@ -6191,7 +6279,12 @@ def split_fits_emission_hdus(table, ext_name, max_columns=999):
     result = []
     for idx, value_columns in enumerate(parts, 1):
         name = ext_name if idx == 1 else f'{ext_name}{idx}'
-        hdu = fits.BinTableHDU(table[identifiers + value_columns], name=name)
+        chunk = table[identifiers + value_columns]
+        for col in value_columns:
+            if col.startswith('fbound_') and chunk[col].dtype == np.dtype('int8'):
+                # Astropy interprets signed int8 as FITS logical by default.
+                chunk[col] = chunk[col].astype(np.int16)
+        hdu = fits.BinTableHDU(chunk, name=name)
         hdu.header['NCHUNKS'] = (len(parts), 'Number of chunks for this emission table')
         hdu.header['CHUNK'] = (idx, 'One-based emission-table chunk index')
         result.append(hdu)

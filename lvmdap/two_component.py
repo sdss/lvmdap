@@ -57,7 +57,7 @@ def _np_measure(wave, gas, err, bad, lsf, catalog, velocity, stellar, hdr, args,
     return Table(data.T,names=names)
 
 
-def _linfit(wave, gas, err, bad, lsf, rest, starts, labels, fixed=None, primary_bounds=None):
+def _linfit(wave, gas, err, bad, lsf, rest, starts, labels, fixed=None, primary_bounds=None, *, flux_lower_nsigma=None):
     start=dict(enumerate(starts))
     bounds={k:(v-33,v+33) for k,v in start.items()}
     if primary_bounds is not None:
@@ -66,6 +66,7 @@ def _linfit(wave, gas, err, bad, lsf, rest, starts, labels, fixed=None, primary_
     return fit_linked_lines(
         wave,gas,err,np.asarray(rest),lsf,initial_velocity=starts[0],
         velocity_groups=labels,dispersion_groups=labels,bad_pixel_mask=bad,
+        flux_lower_nsigma=flux_lower_nsigma,
         component_velocity_starts=start,
         component_velocity_bounds=bounds,
         fixed_velocities={k:v[0] for k,v in (fixed or {}).items()},
@@ -85,6 +86,8 @@ def _kinematics(wave, lsf, fitted, index, rest):
 def _store(row, suffix, keys, data, columns, continuum, wave):
     for i,j in enumerate(columns):
         key=keys[j]
+        if 'fbound' in data:
+            row[f'fbound_{key}{suffix}'] = np.array([data['fbound'][i]], dtype=np.int8)
         for field in ('flux','e_flux','vel','e_vel','disp','e_disp'):
             row[f'{field}_{key}{suffix}'][0]=data[field][i]
         if np.isfinite(data['vel'][i]):
@@ -166,12 +169,14 @@ def _fit_sequential_secondary(wave, gas, err, bad, lsf, stellar, catalog,
     row=blank_row(pt,i,keys,'')
     pek=blank_row(pt,i,keys,'_pek')
     if not len(idx): return row,pek
+    flux_lower_nsigma = getattr(args, 'pek_flux_lower_nsigma', None)
     cat=catalog[idx]
     if only:
         rest=np.asarray(catalog['wl'],float)
         ha=np.flatnonzero(abs(rest-HALPHA)<.05)
         if not len(ha): return row,pek
-        h=_linfit(wave,gas,err,bad,lsf,rest[ha],[v],[0])
+        h=_linfit(wave,gas,err,bad,lsf,rest[ha],[v],[0],
+                  flux_lower_nsigma=flux_lower_nsigma)
         anchor=_kinematics(wave,lsf,h,0,rest[ha[0]])
         if anchor is None: return row,pek
         _store(pek,'_pek',keys,h,ha,stellar,wave)
@@ -181,7 +186,8 @@ def _fit_sequential_secondary(wave, gas, err, bad, lsf, stellar, catalog,
             subset=np.intersect1d(other,group)
             if len(subset):
                 f=_linfit(wave,gas-h['model'],err,bad,lsf,rest[subset],[v],
-                          np.zeros(len(subset),int),{0:anchor})
+                          np.zeros(len(subset),int),{0:anchor},
+                          flux_lower_nsigma=flux_lower_nsigma)
                 _store(pek,'_pek',keys,f,subset,stellar,wave)
         active=_np_measure(wave,gas,err,bad,lsf,cat,anchor[0],stellar,hdr,args,33.)
     else:
@@ -194,14 +200,16 @@ def _fit_sequential_secondary(wave, gas, err, bad, lsf, stellar, catalog,
             map_velocity_bounds=[v-33,v+33],np_weighted_halfwidth=args.pek_np_weighted_halfwidth,
             max_cluster_span=args.pek_max_cluster_span,
             max_adjacent_distance=args.pek_max_adjacent_distance,
-            strong_members=strong[idx],show_progress=False)
+            strong_members=strong[idx],
+            show_progress=False, flux_lower_nsigma=getattr(args, 'pek_flux_lower_nsigma', None))
         for name in out.colnames:
-            if name in pek.colnames: pek[name]=out[name]
+            if name in pek.colnames or name.startswith('fbound_'): pek[name]=out[name]
         for group in _clusters(cat,args.pek_max_cluster_span,args.pek_max_adjacent_distance):
             member=idx[group]
             if strong[member].any() and not strong[member].all():
                 fixed_group_amplitudes(wave,gas,err,lsf,bad,stellar,catalog[member],
-                                       catalog[member[strong[member]]],pek,'_pek')
+                                       catalog[member[strong[member]]],pek,'_pek',
+                                       flux_lower_nsigma=getattr(args, 'pek_flux_lower_nsigma', None))
     for name in active.colnames:
         if name in row.colnames: row[name]=active[name]
     if only:
@@ -259,21 +267,23 @@ def _primary_sequential(wave, gas, error, lsf, stellar, bad, catalog, groups, pm
         dispersion_tolerance=args.pek_dispersion_tolerance,velocity_start=args.pek_velocity_start,
         map_velocity_bounds=[lo,hi],np_weighted_halfwidth=args.pek_np_weighted_halfwidth,
         max_cluster_span=args.pek_max_cluster_span,max_adjacent_distance=args.pek_max_adjacent_distance,
-        strong_members=strong,excluded_lines=flag[None],show_progress=False)
+        strong_members=strong,excluded_lines=flag[None],
+        show_progress=False, flux_lower_nsigma=getattr(args, 'pek_flux_lower_nsigma', None))
     for name in fit.colnames:
-        if name in pek.colnames: pek[name]=fit[name]
+        if name in pek.colnames or name.startswith('fbound_'): pek[name]=fit[name]
     elapsed['primary_PEK']+=perf_counter()-started
     started=perf_counter()
     for group in groups:
         g=np.asarray(group)
         if strong[g].any() and not strong[g].all():
             fixed_group_amplitudes(wave,gas,error,lsf,bad,stellar,catalog[g[eligible[g]]],
-                                   catalog[g[strong[g]]],pek,'_pek')
+                                   catalog[g[strong[g]]],pek,'_pek',
+                                   flux_lower_nsigma=getattr(args, 'pek_flux_lower_nsigma', None))
     elapsed['primary_B3']+=perf_counter()-started
     return row,pm,pek
 
 
-def _best(wave, gas, error, bad, catalog, groups, flag, rows, ratio, priority):
+def _best(wave, gas, error, bad, catalog, groups, flag, rows, ratio, priority, *, retain_partial=False):
     from lvmdap.dap_core import select_best_emission_lines
 
     keys=line_keys(catalog)
@@ -286,7 +296,7 @@ def _best(wave, gas, error, bad, catalog, groups, flag, rows, ratio, priority):
     best=select_best_emission_lines(
         catalog,*rows,wl=wave,gas_spectrum=gas,error_spectrum=error,bad_pixel_mask=bad,
         el_clusters=[catalog[g] for g in groups],excluded_lines=flag[None],
-        method_limits=limits)
+        method_limits=limits, retain_partial=retain_partial)
     return best
 
 
@@ -318,6 +328,7 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
     index={k:i for i,k in enumerate(keys)}
     pm_groups=[[index[k] for k in line_keys(g)] for g in el_clusters]
     joint=args.multicomp_fit_mode=='joint'
+    retain_partial = str(getattr(args, 'multicomp_refine', False)).lower() == 'true'
     ratio=float(args.heii6560_max_ratio)
     priority=args.strong_priority or args.secondary
     detected=np.zeros(len(pt),bool)
@@ -430,7 +441,8 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
         started=perf_counter()
         for table,suffix in zip(rows0,suffixes):
             _remove_outside_prior(table,keys,suffix,bounds)
-        best0=_best(wave,best0_input,error[i],p_bad,catalog,pm_groups,flags[0],rows0,ratio,priority)
+        best0=_best(wave,best0_input,error[i],p_bad,catalog,pm_groups,flags[0],rows0,ratio,priority,
+                    retain_partial=pair and retain_partial)
         elapsed['primary_BEST']+=perf_counter()-started
         primary_best[i]=best0
         for name,suffix,dst,src in zip(('NP','PM','PEK'),suffixes,primary_tables,rows0):
@@ -449,7 +461,8 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
             pm_second=blank_row(pt,i,keys,'_pm') if joint else None
             rows1=np_second,pm_second,pek_second
         suppressed=flags[1] | (~strong if only else False)
-        best1=_best(wave,best1_input,error[i],s_bad,catalog,pm_groups,suppressed,rows1,ratio,priority)
+        best1=_best(wave,best1_input,error[i],s_bad,catalog,pm_groups,suppressed,rows1,ratio,priority,
+                    retain_partial=retain_partial)
         if only and 'flux_Halpha_6562.85_best' in best1.colnames and not np.isfinite(
                 best1['flux_Halpha_6562.85_best'][0]):
             # A sparse Halpha-only pass must not fail because a neighboring
