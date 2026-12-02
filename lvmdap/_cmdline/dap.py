@@ -37,7 +37,18 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     # LVM DAP version and date
     #####################################################################
     dap_ver = __version__
-    dap_date = '2026-11-14'
+    dap_date = '2026-12-02'
+    from pathlib import Path
+    from subprocess import CalledProcessError, check_output
+
+    source_root = Path(__file__).resolve().parents[2]
+    dap_sha = 'unknown'
+    if (source_root / '.git').exists():
+        try:
+            dap_sha = check_output(['git', 'rev-parse', '--short', 'HEAD'],
+                                   cwd=source_root, text=True).strip()
+        except (OSError, CalledProcessError):
+            pass
 
 
     #####################################################################
@@ -49,7 +60,9 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     args.output_float_precision = resolve_output_precision(
         getattr(args, 'output_float_precision', 64))
     from lvmdap.residual_continuum import metadata
+    args.retain_partial = str_to_bool(getattr(args, 'retain_partial', True))
     smooth_metadata = metadata(args)
+    smooth_metadata['dap_git_sha'] = dap_sha
     from lvmdap.multicomp_continuum import MASK_DEFAULTS
     multicomp_enabled = str_to_bool(vars(args).pop('multicomp_continuum_mask', False))
     two_settings = {key: vars(args).pop(key, default) for key,default in (
@@ -652,7 +665,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         integrated_lines, tab_m_fe, tab_m_PM, tab_m_PEK,
         wl=wl__w, gas_spectrum=m_best_input_gas, error_spectrum=int_eflux,
         bad_pixel_mask=bad_m_best,
-        el_clusters=integrated_line_clusters)
+        el_clusters=integrated_line_clusters, retain_partial=args.retain_partial)
     m_best_gas = create_best_emission_model(wl__w, tab_m_best)
     # The integrated spectrum is 1D while the BEST model builder returns
     # (n_spectra, n_wave).  Select its only row for this single-spectrum QA;
@@ -734,6 +747,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         hdr_0['HIERARCH ' + key.upper()] = value
     hdr_0['SPLITBR'] = (FIT_QUALITY_W_BR, 'B/R table wavelength boundary [A]')
     hdr_0['SPLITRI'] = (FIT_QUALITY_W_RI, 'R/I table wavelength boundary [A]')
+    hdr_0['RETPART'] = (args.retain_partial, 'BEST allows partial groups')
+    hdr_0['DAP_SHA'] = dap_sha
     hdr_0['dap_ver']=dap_ver
     hdr_0['dap_date']=dap_date   
     hdu_m_hdr_0 = fits.PrimaryHDU(header=hdr_0) 
@@ -766,6 +781,9 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         out_file_m_model = os.path.join(args.output_path, f"m_{args.label}.model{fits_suffix}")
         integrated_model_header = hdu_m_sps[0].header.copy()
         integrated_model_header['DAP_VER'] = dap_ver
+        integrated_model_header['DAP_SHA'] = dap_sha
+        integrated_model_header['DAP_DATE'] = dap_date
+        integrated_model_header['RETPART'] = args.retain_partial
         fits.PrimaryHDU(
             data=hdu_m_sps[0].data,
             header=integrated_model_header,
@@ -1366,7 +1384,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     tab_best = select_best_emission_lines(
         tab_el, tab_fe, tab_PM, tab_PEK,
         wl=wl__w, gas_spectrum=best_input_gas, error_spectrum=rss_eflux,
-        bad_pixel_mask=bad_pixels, el_clusters=el_clusters)
+        bad_pixel_mask=bad_pixels, el_clusters=el_clusters,
+        retain_partial=args.retain_partial)
     second_tables = {}
     second_model = None
     if stage1:
@@ -1539,6 +1558,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         hdr_0['PEKFSIG'] = args.pek_flux_sigma_definition
     hdr_0['SPLITBR'] = (FIT_QUALITY_W_BR, 'B/R table wavelength boundary [A]')
     hdr_0['SPLITRI'] = (FIT_QUALITY_W_RI, 'R/I table wavelength boundary [A]')
+    hdr_0['RETPART'] = (args.retain_partial, 'BEST allows partial groups')
+    hdr_0['DAP_SHA'] = dap_sha
     hdr_0['dap_ver']=dap_ver
     hdr_0['dap_date']=dap_date   
     if secondary:
@@ -1782,6 +1803,9 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         raise ValueError('Average MODEL has an unexpected spectral shape')
     avg_model_header = hdu_i_sps[0].header.copy()
     avg_model_header['DAP_VER'] = dap_ver
+    avg_model_header['DAP_SHA'] = dap_sha
+    avg_model_header['DAP_DATE'] = dap_date
+    avg_model_header['RETPART'] = args.retain_partial
     avg_model_header['NFIBERS'] = (len(tab_PT), 'Number of averaged RSS fibers')
 
     # The integrated plot uses the pre-flux-scaled model, so draw the
@@ -1835,6 +1859,9 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         out_file_model = os.path.join(args.output_path, f"{args.label}.model{fits_suffix}")
         model_header = hdu_i_sps[0].header.copy()
         model_header['DAP_VER'] = dap_ver
+        model_header['DAP_SHA'] = dap_sha
+        model_header['DAP_DATE'] = dap_date
+        model_header['RETPART'] = args.retain_partial
         if getattr(args, 'in_cube', False):
             # Avoid an extra multi-GiB allocation for a dense 4-D image.
             # (plane,RSS row,wavelength) is indexed via SPAXEL_INDEX in

@@ -56,7 +56,6 @@ SN_CUT_INT: 0.1
 kin_fixed: 0
 N_MC: 30
 n_loops: 5
-dump_model: true
 use_gaia_vel: true
 gaia_vel_map: ../_legacy/gaia_rv_map.fits
 n_narrow: 5
@@ -98,3 +97,19 @@ gas_map_spatial_flux_n_sigma: 4
 gas_map_spatial_iterations: 3
 gas_map_halpha_weighted_seed: true
 gzip: True
+
+
+# LVM-DAP 2.1.0
+# Omit smooth_method for the 25 Å residual spline. n_medium remains the
+# prepass width. Set smooth_method: spline for the legacy continuum.
+retain_partial: true
+output_float_precision: 64
+multicomp_continuum_mask: false
+secondary: false
+multicomp_fit_mode: sequential
+multicomp_refine: false
+multicomp_scipy_experiment: true
+multicomp_forced: false
+# Step 3 defaults to a 1-sigma flux floor. Leaving this key unset keeps the
+# preliminary PEK fits at their existing settings.
+# pek_flux_lower_nsigma: 1

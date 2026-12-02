@@ -257,3 +257,17 @@ scale in Å when supplied. Explicit `smooth_method: spline` and
 `smooth_method: legendre` select the previous residual-continuum methods.
 The weighted spline requires SciPy 1.10 or newer. Check the SciPy version in
 the node environments, including Ofelia's non-conda environment, before installing.
+
+### Two-component RSS fitting in 2.1.0
+
+For a two-component run, enable `multicomp_continuum_mask`, `secondary`,
+and `multicomp_refine` and use `multicomp_fit_mode: sequential`.
+The last step uses bounded SciPy joint refinement by default for eligible
+pairs. The flux floor is −1 times the local noise-based line-flux scale.
+Set `multicomp_scipy_experiment: false` to select the grid optimizer.
+Sequential measurements remain available in the `_seq` fields.
+
+BEST keeps the complete-group winner when available. `retain_partial: true`
+allows local scoring of measurements when the group has no winner. This
+setting is independent of joint refinement. Set it to false for legacy BEST
+selection. The effective value is in INFO and the FITS `RETPART` header.

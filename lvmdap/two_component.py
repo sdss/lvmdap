@@ -328,7 +328,7 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
     index={k:i for i,k in enumerate(keys)}
     pm_groups=[[index[k] for k in line_keys(g)] for g in el_clusters]
     joint=args.multicomp_fit_mode=='joint'
-    retain_partial = str(getattr(args, 'multicomp_refine', False)).lower() == 'true'
+    retain_partial = str(getattr(args, 'retain_partial', True)).lower() == 'true'
     ratio=float(args.heii6560_max_ratio)
     priority=args.strong_priority or args.secondary
     detected=np.zeros(len(pt),bool)
@@ -361,7 +361,7 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
                 changed |= _remove_outside_prior(row,keys,suffix,bounds)
             if changed:
                 primary_best[i]=_best(wave,gas[i],error[i],bad[i],catalog,pm_groups,
-                                      flag,rows,ratio,priority)
+                                      flag,rows,ratio,priority,retain_partial=retain_partial)
                 for dst,src in zip(primary_tables,rows):
                     for key in src.colnames:
                         if key not in dst.colnames: dst[key]=np.zeros(len(pt),dtype=src[key].dtype)
@@ -442,7 +442,7 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
         for table,suffix in zip(rows0,suffixes):
             _remove_outside_prior(table,keys,suffix,bounds)
         best0=_best(wave,best0_input,error[i],p_bad,catalog,pm_groups,flags[0],rows0,ratio,priority,
-                    retain_partial=pair and retain_partial)
+                    retain_partial=retain_partial)
         elapsed['primary_BEST']+=perf_counter()-started
         primary_best[i]=best0
         for name,suffix,dst,src in zip(('NP','PM','PEK'),suffixes,primary_tables,rows0):
