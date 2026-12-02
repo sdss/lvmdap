@@ -295,13 +295,16 @@ def select_tab_el_strong(tab_el, tab_m_PM, sn_min=10.0,
 
 def select_best_emission_lines(tab_el, tab_fe, tab_PM, tab_PEK=None, *,
                                wl, gas_spectrum, error_spectrum,
-                               bad_pixel_mask=None, el_clusters=None, excluded_lines=None, method_limits=None):
+                               bad_pixel_mask=None, el_clusters=None, excluded_lines=None, method_limits=None,
+                               retain_partial=False):
     """Select NP/PM/PEK on common pixels, choosing whole clusters together.
 
     BEST is selected with a method-independent *cluster* reduced chi-square:
     every candidate for a given cluster is evaluated on exactly the same
     spectral pixels, with the same gas spectrum, original errors and mask.
-    Multi-line ``el_clusters`` are selected as indivisible units.
+    Multi-line clusters use the complete-cluster winner when available.
+    With retain_partial, a group without a winner can retain lines scored
+    locally against each method's available neighboring profiles.
 
     The public per-line ``X_sq_<line>`` columns remain genuinely local line
     diagnostics.  For each line, all methods are evaluated on the same union
@@ -597,6 +600,60 @@ def select_best_emission_lines(tab_el, tab_fe, tab_PM, tab_PEK=None, *,
             good = (selected >= 0) & ~np.asarray(excluded.get(key, False))
             best[f'RMS_{key}_best'][good] = selected_rms[good]
             best[f'fr_{key}_best'][good] = selected_fr[good]
+
+        if retain_partial:
+            for i in np.flatnonzero(selected < 0):
+                active = [key for key in group if not np.asarray(
+                    excluded.get(key, np.zeros(nf, dtype=bool)))[i]]
+                candidates = {}
+                for method, tab, suffix in available:
+                    model = np.zeros(len(wave), dtype=float)
+                    profiles = {}
+                    for key in active:
+                        limited = limits.get((method, key))
+                        if limited is not None and limited[i]:
+                            continue
+                        values = score_source[method][key]
+                        f, v, d = (values[field][i] for field in ('flux', 'vel', 'disp'))
+                        if not np.isfinite([f, v, d]).all() or d <= 0:
+                            continue
+                        rest = float(key.rsplit('_', 1)[-1])
+                        model += eline(wave, rest, f, d, v, dap_fwhm=1.0)
+                        center = rest * (1 + v / c_kms)
+                        profiles[key] = (center - 3 * d, center + 3 * d)
+                    candidates[method] = (tab, suffix, model, profiles)
+
+                for key in active:
+                    valid_methods = [method for method, values in candidates.items()
+                                     if key in values[3]]
+                    if not valid_methods:
+                        continue
+                    bounds = [candidates[method][3][key] for method in valid_methods]
+                    pixels = (base_valid[i] & (wave >= min(lo for lo, _ in bounds))
+                              & (wave <= max(hi for _, hi in bounds)))
+                    dof = np.count_nonzero(pixels) - 3
+                    if dof <= 0:
+                        continue
+                    score = np.inf
+                    for method in valid_methods:
+                        tab, suffix, model, _ = candidates[method]
+                        residual = gas[i, pixels] - model[pixels]
+                        q = np.sum((residual / errors[i, pixels])**2) / dof
+                        if not np.isfinite(q) or q >= score:
+                            continue
+                        score = q
+                        for field in copied_fields:
+                            best[f'{field}_{key}_best'][i] = fetch(tab, field, key, suffix)[i]
+                        flag_column = f'fbound_{key}{suffix}'
+                        if has_flux_flags:
+                            best[f'fbound_{key}_best'][i] = (tab[flag_column][i]
+                                                             if flag_column in tab.colnames else -1)
+                        best[f'X_sq_{key}_best'][i] = q
+                        best[f'best_method_{key}_best'][i] = method
+                        best[f'RMS_{key}_best'][i] = np.sqrt(np.mean(residual**2))
+                        denominator = np.sum(np.abs(gas[i, pixels]))
+                        best[f'fr_{key}_best'][i] = (np.sum(np.abs(residual)) / denominator
+                                                    if denominator > 0 else np.nan)
 
     return best
 

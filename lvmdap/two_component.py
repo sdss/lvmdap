@@ -283,7 +283,7 @@ def _primary_sequential(wave, gas, error, lsf, stellar, bad, catalog, groups, pm
     return row,pm,pek
 
 
-def _best(wave, gas, error, bad, catalog, groups, flag, rows, ratio, priority):
+def _best(wave, gas, error, bad, catalog, groups, flag, rows, ratio, priority, *, retain_partial=False):
     from lvmdap.dap_core import select_best_emission_lines
 
     keys=line_keys(catalog)
@@ -296,7 +296,7 @@ def _best(wave, gas, error, bad, catalog, groups, flag, rows, ratio, priority):
     best=select_best_emission_lines(
         catalog,*rows,wl=wave,gas_spectrum=gas,error_spectrum=error,bad_pixel_mask=bad,
         el_clusters=[catalog[g] for g in groups],excluded_lines=flag[None],
-        method_limits=limits)
+        method_limits=limits, retain_partial=retain_partial)
     return best
 
 
@@ -328,6 +328,7 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
     index={k:i for i,k in enumerate(keys)}
     pm_groups=[[index[k] for k in line_keys(g)] for g in el_clusters]
     joint=args.multicomp_fit_mode=='joint'
+    retain_partial = str(getattr(args, 'multicomp_refine', False)).lower() == 'true'
     ratio=float(args.heii6560_max_ratio)
     priority=args.strong_priority or args.secondary
     detected=np.zeros(len(pt),bool)
@@ -440,7 +441,8 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
         started=perf_counter()
         for table,suffix in zip(rows0,suffixes):
             _remove_outside_prior(table,keys,suffix,bounds)
-        best0=_best(wave,best0_input,error[i],p_bad,catalog,pm_groups,flags[0],rows0,ratio,priority)
+        best0=_best(wave,best0_input,error[i],p_bad,catalog,pm_groups,flags[0],rows0,ratio,priority,
+                    retain_partial=pair and retain_partial)
         elapsed['primary_BEST']+=perf_counter()-started
         primary_best[i]=best0
         for name,suffix,dst,src in zip(('NP','PM','PEK'),suffixes,primary_tables,rows0):
@@ -459,7 +461,8 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
             pm_second=blank_row(pt,i,keys,'_pm') if joint else None
             rows1=np_second,pm_second,pek_second
         suppressed=flags[1] | (~strong if only else False)
-        best1=_best(wave,best1_input,error[i],s_bad,catalog,pm_groups,suppressed,rows1,ratio,priority)
+        best1=_best(wave,best1_input,error[i],s_bad,catalog,pm_groups,suppressed,rows1,ratio,priority,
+                    retain_partial=retain_partial)
         if only and 'flux_Halpha_6562.85_best' in best1.colnames and not np.isfinite(
                 best1['flux_Halpha_6562.85_best'][0]):
             # A sparse Halpha-only pass must not fail because a neighboring

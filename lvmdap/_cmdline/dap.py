@@ -1463,6 +1463,18 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         win,capped,record = step3.windows(xyz,prior_best,prior_sec,args)
         step3_info.update(values,**record)
         if args.multicomp_refine:
+            args.pek_flux_lower_nsigma = getattr(args, 'pek_flux_lower_nsigma', None)
+            if args.pek_flux_lower_nsigma is None:
+                args.pek_flux_lower_nsigma = 1.
+            args.multicomp_scipy_experiment = str_to_bool(
+                getattr(args, 'multicomp_scipy_experiment', True))
+            step3_info.update(
+                multicomp_optimizer='scipy' if args.multicomp_scipy_experiment else 'grid',
+                multicomp_method='bounded_joint', pek_flux_lower_nsigma=args.pek_flux_lower_nsigma)
+            from lvmdap.flux_lower_bound import DEFINITION
+
+            args.pek_flux_sigma_definition = DEFINITION
+        if args.multicomp_refine:
             step3_planes.extend((
                 ('gas_model_best_seq',create_best_emission_model(wl__w,tab_best)),
                 ('gas_model_second_seq',second_model.copy()),
@@ -1490,6 +1502,9 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         keep=np.array([k not in step3_info for k in prior['param']])
         rows=Table(rows=[(k,str(v)) for k,v in step3_info.items()],names=('param','value'))
         hdu_info=fits.BinTableHDU(tab_vstack([prior[keep],rows]),name='INFO')
+        if args.multicomp_refine and 'pek_flux_sigma_definition' not in prior['param']:
+            extra = Table(rows=[('pek_flux_sigma_definition', DEFINITION)], names=('param','value'))
+            hdu_info = fits.BinTableHDU(tab_vstack([Table(hdu_info.data), extra]), name='INFO')
         for k,value in step3_info.items():
             hdr_0['HIERARCH '+k]=str(value) if isinstance(value,float) and not np.isfinite(value) else value
         stage_times['step3_total'] = perf_counter()-step3_start
