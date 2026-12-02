@@ -60,6 +60,8 @@ dump_model: true
 use_gaia_vel: true
 gaia_vel_map: ../_legacy/gaia_rv_map.fits
 n_narrow: 5
+# Prepass decomposition width in pixels. The residual continuum defaults to 25 Å.
+# An explicit smooth_method: wspline also uses n_medium as its scale in Å.
 n_medium: 15
 n_broad: 21
 n_iter: 5

@@ -244,3 +244,16 @@ These YouTube tutorials cover the workflow and data products. Use the quickstart
 7. [LVM-DAP YAML and configuration files](https://www.youtube.com/watch?v=qoudb9Th7WA)
 8. [Generating a spectral model from DAP outputs](https://www.youtube.com/watch?v=8QoLYO2F0VY)
 9. [RSP template format, use, and construction](https://www.youtube.com/watch?v=d5CtkOs3-qE)
+
+### Residual continuum
+
+The residual continuum uses a 25 Å inverse-variance weighted spline by
+default, with upward 3σ clipping and up to three clipping passes. Omit
+`smooth_method` to use this default. In that case, `n_medium` still controls
+the emission-line prepass decomposition width in pixels.
+
+An explicit `smooth_method: wspline` uses `n_medium` as the residual spline
+scale in Å when supplied. Explicit `smooth_method: spline` and
+`smooth_method: legendre` select the previous residual-continuum methods.
+The weighted spline requires SciPy 1.10 or newer. Check the SciPy version in
+the node environments, including Ofelia's non-conda environment, before installing.
