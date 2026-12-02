@@ -271,3 +271,26 @@ BEST keeps the complete-group winner when available. `retain_partial: true`
 allows local scoring of measurements when the group has no winner. This
 setting is independent of joint refinement. Set it to false for legacy BEST
 selection. The effective value is in INFO and the FITS `RETPART` header.
+
+### 2.1.0rc1 installation and joint-fit errors
+
+Before installing, check SciPy and NumPy on every node, including Ofelia's
+non-conda environment.
+
+```bash
+python -c "import scipy, numpy; print(scipy.__version__, numpy.__version__)"
+```
+
+The weighted residual spline requires SciPy ≥ 1.10. A normal `pip install .`
+resolves package dependencies. An install using `--no-deps` uses the versions
+already installed. Use Conda to update the binary dependencies in a Conda
+environment. The Poetry lock declares the resolved versions.
+
+For refined lines, the reported joint errors use the analytic Gaussian
+expressions with noise scaled by the measured cluster residual. For
+overlapping lines they also account for the free-width joint linearisation.
+The `_raw` flux error is the original conditional covariance error.
+The `_raw` velocity and width errors are the unscaled free-width linearised
+values when identifiable. The `_analytic_seq` columns are diagnostics for
+the sequential inputs of refined groups. The sequential values and
+errors remain in `_seq` fields.

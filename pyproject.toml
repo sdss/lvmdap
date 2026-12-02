@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "lvmdap"
-version = "2.1.0"
+version = "2.1.0rc1"
 #version = "1.2.0.260421"
 description = "LVM Data Analisys Pipeline"
 license = "MIT"
@@ -11,7 +11,7 @@ repository = "https://github.com/sdss/lvmdap.git"
 keywords = ["galaxies", "stellar contents", "statistics"]
 classifiers = [
      "Development Status :: 3 - Alpha",
-     "License OSID approved :: MIT License",
+     "License :: OSI Approved :: MIT License",
      "Programming Language :: Python :: 3.7"
 ]
 packages = [
@@ -21,7 +21,7 @@ include = ["lvmdap/etc"]
 
 [tool.poetry.dependencies]
 python = ">=3.8,<4.0"
-numpy = "^1.18.5"
+numpy = "^1.19.5"
 scipy = "^1.10"
 matplotlib = "=3.7.3"
 seaborn = "^0.11.2"
@@ -33,7 +33,7 @@ pyPipe3D = "^1.1.5"
 emcee = "^3.1.2"
 PyAstronomy = "^0.18.0"
 lmfit = "^1.0.3"
-sphinx = "^8.2.3"
+sphinx = {version = "^8.2.3", python = ">=3.11"}
 
 [tool.poetry.dev-dependencies]
 jupyterlab = "*"
@@ -65,5 +65,5 @@ from = {format = "poetry", path = "pyproject.toml"}
 to = {format = "setuppy", path = "setup.py"}
 
 [build-system]
-requires = ["poetry>=0.12"]
-build-backend = "poetry.masonry.api"
+requires = ["poetry-core>=2.0"]
+build-backend = "poetry.core.masonry.api"

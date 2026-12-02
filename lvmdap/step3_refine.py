@@ -188,12 +188,18 @@ def _bounded_joint(x, y, e, rest, sigma, grids, background, scale, pixel_step,
             flags_for_flux(coeff[:n], lower, upper_flag, active[:n]))
 
 
+def joint_pixels(w, y, e, bad, rest, grids, padding):
+    """Select the original fit window and usable input samples."""
+    ends = np.concatenate([lines*(1+speed/C) for lines, grid in zip(rest, grids)
+                           for speed in (grid[0], grid[-1])])
+    return ((w >= ends.min() - padding) & (w <= ends.max() + padding)
+            & ~bad & np.isfinite(y) & np.isfinite(e) & (e > 0))
+
+
 def joint_fit(w, y, e, bad, rest, sigma, v, win, padding, *, full_grid=False, flux_lower_nsigma=None, scipy_velocity=False):
     """Fit fixed-width profiles on a coarse grid, then refine locally."""
     fine_grids = [velocity_grid(a, b) for a, b in zip(v, win)]
-    ends = np.concatenate([lines*(1+speed/C) for lines, grid in zip(rest, fine_grids)
-                           for speed in (grid[0], grid[-1])])
-    take = (w>=ends.min()-padding)&(w<=ends.max()+padding)&~bad&np.isfinite(y)&np.isfinite(e)&(e>0)
+    take = joint_pixels(w, y, e, bad, rest, fine_grids, padding)
     x, y, e = w[take], y[take], e[take]
     n = sum(map(len, rest))
     if len(x) <= n + 2:
@@ -375,6 +381,47 @@ def store_measurement(table,idx,suffix,key,flux,error,velocity,continuum):
         table[name][idx]=value
 
 
+def refinement_errors(w, gas, error, bad, rest, widths, starts, windows,
+                      padding, flux, velocity, at_floor, chi, sequential):
+    """Apply the error model on the same pixels as the joint fit."""
+    from lvmdap.joint_uncertainty import analytic_errors, joint_errors
+
+    grids = [velocity_grid(v, win) for v, win in zip(starts, windows)]
+    use = joint_pixels(w, gas, error, bad, rest, grids, padding)
+    x, e = w[use], error[use]
+    labels = np.repeat([0, 1], [len(g) for g in rest])
+    wavelengths = np.concatenate(rest)
+    widths = np.concatenate(widths)
+    dx = np.median(np.diff(w))
+    e_new, e_linear, dof = joint_errors(
+        x, e, wavelengths, widths, flux, velocity, labels, windows > 0, at_floor, dx, chi)
+    seq_flux, seq_velocity = sequential
+    seq_centers = wavelengths * (1 + seq_velocity / C)
+    seq_model = profiles(x, seq_centers, widths) @ seq_flux
+    seq_chi = np.sum(((gas[use] - seq_model) / e)**2)
+    e_seq = analytic_errors(x, e, seq_centers, widths, seq_flux, dx, seq_chi,
+                            len(x) - 3 * len(wavelengths))
+    return e_new, e_linear, e_seq, dof
+
+
+def store_refinement_errors(table, row, suffix, key, values, raw, sequential):
+    for field, value, original, seq in zip(('e_flux','e_vel','e_disp'), values, raw, sequential):
+        name = f'{field}_{key}{suffix}'
+        for column, entry in ((name+'_raw', original), (name+'_analytic_seq', seq)):
+            if column not in table.colnames:
+                table[column] = np.full(len(table), np.nan)
+            table[column][row] = entry
+        if field == 'e_flux':
+            continue
+        if name not in table.colnames:
+            table[name] = np.full(len(table), np.nan)
+        backup = name + '_seq'
+        if backup not in table.colnames:
+            table[backup] = np.full(len(table), np.nan)
+        table[backup][row] = table[name][row]
+        table[name][row] = value
+
+
 def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped,args):
     from lvmdap.strong_priority import line_keys
     from lvmdap.pek_tools import _clusters, print_progress_bar
@@ -432,6 +479,20 @@ def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped
             for gi,subset,widths,result in results:
                 flux,cov,chi,vel,edge=result[:5]
                 errors=np.sqrt(np.maximum(0,np.diag(cov)))
+                error_model = None
+                if getattr(args, 'multicomp_analytic_errors', False):
+                    fits = [(table, row, k) for (table, row), group in
+                            zip(((tab_best, i), (sec, j)), subset) for k in group]
+                    sequential = [np.array([table[f'{field}_{keys[k]}_best'][row]
+                                            for table, row, k in fits])
+                                  for field in ('flux', 'vel')]
+                    at_floor = result[5] == 1 if len(result) > 5 else np.zeros(len(flux), bool)
+                    e_new, e_raw, e_seq, _ = refinement_errors(
+                        w, gas[i], e[i], bad[i], tuple(rest[k] for k in subset),
+                        widths, v[i], win[i], args.pek_fit_padding, flux, vel,
+                        at_floor, chi, sequential)
+                    e_raw[0] = errors
+                    error_model = e_new, e_raw, e_seq
                 edges[i]|=edge
                 qa.append((str(pt['id'][i]),gi,chi,edge,
                            v[i,0]-win[i,0],v[i,0]+win[i,0],v[i,1]-win[i,1],v[i,1]+win[i,1]))
@@ -447,7 +508,11 @@ def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped
                     p,prow=(tab_pek,i) if c==0 else (pek,pek_index.get(i))
                     for k in group:
                         key=keys[k]
-                        store_measurement(b,srow,'_best',key,flux[offset],errors[offset],vel[c],cont)
+                        reported = errors[offset] if error_model is None else e_new[0, offset]
+                        store_measurement(b,srow,'_best',key,flux[offset],reported,vel[c],cont)
+                        if error_model is not None:
+                            store_refinement_errors(b,srow,'_best',key,
+                                                    e_new[:,offset],e_raw[:,offset],e_seq[:,offset])
                         if len(result) > 5:
                             flag = f'fbound_{key}_best'
                             if flag not in b.colnames:
@@ -465,7 +530,10 @@ def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped
                                     p[bk]=np.full(len(p),np.nan)
                                 p[bk][prow]=p[name][prow]
                                 p[name][prow]=b[f'disp_{key}_best'][srow]
-                            store_measurement(p,prow,'_pek',key,flux[offset],errors[offset],vel[c],cont)
+                            store_measurement(p,prow,'_pek',key,flux[offset],reported,vel[c],cont)
+                            if error_model is not None:
+                                store_refinement_errors(p,prow,'_pek',key,
+                                                        e_new[:,offset],e_raw[:,offset],e_seq[:,offset])
                             if len(result) > 5:
                                 flag = f'fbound_{key}_pek'
                                 if flag not in p.colnames:

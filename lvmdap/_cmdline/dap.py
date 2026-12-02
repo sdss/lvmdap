@@ -1498,7 +1498,9 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
                 args.pek_flux_lower_nsigma = 1.
             args.multicomp_scipy_experiment = str_to_bool(
                 getattr(args, 'multicomp_scipy_experiment', True))
+            args.multicomp_analytic_errors = True
             step3_info.update(
+                joint_error_model='analytic_residual_scaled',
                 multicomp_optimizer='scipy' if args.multicomp_scipy_experiment else 'grid',
                 multicomp_method='bounded_joint', pek_flux_lower_nsigma=args.pek_flux_lower_nsigma)
             from lvmdap.flux_lower_bound import DEFINITION
