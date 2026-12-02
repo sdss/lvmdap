@@ -722,7 +722,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     tab_m_PM_B, tab_m_PM_R, tab_m_PM_I = split_fe_table(tab_m_PM, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
     if getattr(args, 'pek_flux_lower_nsigma', None) is not None:
         hdr_0['HIERARCH pek_flux_lower_nsigma'] = args.pek_flux_lower_nsigma
-        hdr_0['HIERARCH pek_flux_sigma_definition'] = args.pek_flux_sigma_definition
+        hdr_0['PEKFSIG'] = args.pek_flux_sigma_definition
     hdr_0['SPLITBR'] = (FIT_QUALITY_W_BR, 'B/R table wavelength boundary [A]')
     hdr_0['SPLITRI'] = (FIT_QUALITY_W_RI, 'R/I table wavelength boundary [A]')
     hdr_0['dap_ver']=dap_ver
@@ -1510,7 +1510,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     tab_PM_B, tab_PM_R, tab_PM_I = split_fe_table(tab_PM, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
     if getattr(args, 'pek_flux_lower_nsigma', None) is not None:
         hdr_0['HIERARCH pek_flux_lower_nsigma'] = args.pek_flux_lower_nsigma
-        hdr_0['HIERARCH pek_flux_sigma_definition'] = args.pek_flux_sigma_definition
+        hdr_0['PEKFSIG'] = args.pek_flux_sigma_definition
     hdr_0['SPLITBR'] = (FIT_QUALITY_W_BR, 'B/R table wavelength boundary [A]')
     hdr_0['SPLITRI'] = (FIT_QUALITY_W_RI, 'R/I table wavelength boundary [A]')
     hdr_0['dap_ver']=dap_ver
