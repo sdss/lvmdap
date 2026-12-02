@@ -411,7 +411,11 @@ def select_best_emission_lines(tab_el, tab_fe, tab_PM, tab_PEK=None, *,
 
     copied_fields = ('flux', 'e_flux', 'vel', 'e_vel', 'disp', 'e_disp',
                      'EW', 'e_EW', 'sigma_kms')
+    has_flux_flags = any(any(c.startswith('fbound_') for c in table.colnames)
+                         for _, table, _ in available)
     for key in keys:
+        if has_flux_flags:
+            best[f'fbound_{key}_best'] = np.full(nf, -1, dtype=np.int8)
         for field in copied_fields + ('X_sq', 'RMS', 'fr'):
             best[f'{field}_{key}_best'] = np.full(nf, np.nan, dtype=float)
         best[f'best_method_{key}_best'] = np.full(nf, '', dtype='U3')
@@ -584,6 +588,9 @@ def select_best_emission_lines(tab_el, tab_fe, tab_PM, tab_PEK=None, *,
                 for field in copied_fields:
                     values = fetch(tab, field, key, suffix)
                     best[f'{field}_{key}_best'][choose] = values[choose]
+                flag_column = f'fbound_{key}{suffix}'
+                if has_flux_flags and flag_column in tab.colnames:
+                    best[f'fbound_{key}_best'][choose] = tab[flag_column][choose]
                 line_xsq = fetch(tab, 'X_sq', key, suffix)
                 best[f'X_sq_{key}_best'][choose] = line_xsq[choose]
                 best[f'best_method_{key}_best'][choose] = method
@@ -4945,7 +4952,7 @@ def select_pm_strong_clusters(tab_el, tab_el_strong, max_cluster_span,
 
 def reconstruct_pm_from_strong(wl, gas_spec, eflux, lsf, bad_pixel_mask,
                                tab_el, el_clusters, tab_PM_strong,
-                               stellar_model, fit_padding=30.0):
+                               stellar_model, fit_padding=30.0, *, flux_lower_nsigma=None):
     """Complete PM using fixed strong-line kinematics and linear weak-line fits.
 
     FIT3D fluxes/kinematics/errors for strong lines are retained unchanged.
@@ -4974,6 +4981,16 @@ def reconstruct_pm_from_strong(wl, gas_spec, eflux, lsf, bad_pixel_mask,
         raise ValueError('PM reconstruction requires increasing wavelength')
 
     result = tab_PM_strong.copy()
+    if flux_lower_nsigma is not None:
+        from lvmdap.flux_lower_bound import (
+            bounded_coefficients, coefficient_covariance, flags_for_flux, line_limits,
+        )
+        pixel_step = np.median(np.diff(wl))
+        for line in tab_el:
+            key = f"{line['id']}_{float(line['wl']):.2f}"
+            flag = f'fbound_{key}_pm'
+            if flag not in result.colnames:
+                result[flag] = np.full(len(result), -1, dtype=np.int8)
     strong_anchors = []
     for line in tab_el:
         key = f"{line['id']}_{float(line['wl']):.2f}"
@@ -5093,6 +5110,20 @@ def reconstruct_pm_from_strong(wl, gas_spec, eflux, lsf, bad_pixel_mask,
             continue
         fluxes = vt.T @ ((u.T @ b) / sval)
         errors = np.sqrt(np.sum((vt.T / sval[None, :])**2, axis=1))
+        if flux_lower_nsigma is not None:
+            centers, widths = np.asarray([weak[key] for key in pending]).T
+            lower, upper_flag = line_limits(x, residual, eflux[indices], centers, widths,
+                                             pixel_step, flux_lower_nsigma)
+            try:
+                fluxes, active = bounded_coefficients(a, b, lower)
+                conditional = coefficient_covariance(a[:, ~active])
+            except (FloatingPointError, np.linalg.LinAlgError):
+                continue
+            errors[~active] = (np.nan if conditional is None
+                               else np.sqrt(np.diag(conditional)))
+            flags = flags_for_flux(fluxes, lower, upper_flag, active)
+            for key, flag in zip(pending, flags):
+                result[f'fbound_{key}_pm'][0] = flag
         for key, f, e_f in zip(pending, fluxes, errors):
             result[f'flux_{key}_pm'][0] = float(f)
             result[f'e_flux_{key}_pm'][0] = float(e_f)
@@ -6191,7 +6222,12 @@ def split_fits_emission_hdus(table, ext_name, max_columns=999):
     result = []
     for idx, value_columns in enumerate(parts, 1):
         name = ext_name if idx == 1 else f'{ext_name}{idx}'
-        hdu = fits.BinTableHDU(table[identifiers + value_columns], name=name)
+        chunk = table[identifiers + value_columns]
+        for col in value_columns:
+            if col.startswith('fbound_') and chunk[col].dtype == np.dtype('int8'):
+                # Astropy interprets signed int8 as FITS logical by default.
+                chunk[col] = chunk[col].astype(np.int16)
+        hdu = fits.BinTableHDU(chunk, name=name)
         hdu.header['NCHUNKS'] = (len(parts), 'Number of chunks for this emission table')
         hdu.header['CHUNK'] = (idx, 'One-based emission-table chunk index')
         result.append(hdu)

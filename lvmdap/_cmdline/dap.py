@@ -114,6 +114,15 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     # Keep runtime numerical warnings visible only in verbose runs.
     if not args.verbose:
         warnings.filterwarnings('ignore', category=RuntimeWarning)
+    flux_lower_nsigma = getattr(args, 'pek_flux_lower_nsigma', None)
+    if flux_lower_nsigma is not None:
+        from lvmdap.flux_lower_bound import DEFINITION
+
+        flux_lower_nsigma = float(flux_lower_nsigma)
+        if not np.isfinite(flux_lower_nsigma) or flux_lower_nsigma <= 0:
+            raise ValueError('pek_flux_lower_nsigma must be finite and positive or null')
+        args.pek_flux_lower_nsigma = flux_lower_nsigma
+        args.pek_flux_sigma_definition = DEFINITION
     hdu_info = create_dap_info_hdu(args)
 
     ny_range = args.ny_range
@@ -579,6 +588,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
                 # Integrated BEST can supply weights to the gas prepass.
                 # Preserve that upstream input when changing fiber PEK.
                 velocity_start='pm',
+                flux_lower_nsigma=getattr(args, 'pek_flux_lower_nsigma', None),
                 fit_padding=float(getattr(args, 'pek_fit_padding', 20.0)),
                 max_cluster_span=float(getattr(args, 'pek_max_cluster_span', 75.0)),
                 max_adjacent_distance=float(getattr(args, 'pek_max_adjacent_distance', 25.0)),
@@ -710,6 +720,9 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         float(args.pek_max_adjacent_distance))
     tab_m_fe_B, tab_m_fe_R, tab_m_fe_I = split_fe_table(tab_m_fe, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
     tab_m_PM_B, tab_m_PM_R, tab_m_PM_I = split_fe_table(tab_m_PM, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
+    if getattr(args, 'pek_flux_lower_nsigma', None) is not None:
+        hdr_0['HIERARCH pek_flux_lower_nsigma'] = args.pek_flux_lower_nsigma
+        hdr_0['HIERARCH pek_flux_sigma_definition'] = args.pek_flux_sigma_definition
     hdr_0['SPLITBR'] = (FIT_QUALITY_W_BR, 'B/R table wavelength boundary [A]')
     hdr_0['SPLITRI'] = (FIT_QUALITY_W_RI, 'R/I table wavelength boundary [A]')
     hdr_0['dap_ver']=dap_ver
@@ -1297,6 +1310,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             dispersion_tolerance=getattr(args, 'pek_dispersion_tolerance', None),
             velocity_start=args.pek_velocity_start,
             np_weighted_halfwidth=args.pek_np_weighted_halfwidth,
+            flux_lower_nsigma=getattr(args, 'pek_flux_lower_nsigma', None),
             fit_padding=float(getattr(args, 'pek_fit_padding', 20.0)),
             max_cluster_span=float(getattr(args, 'pek_max_cluster_span', 75.0)),
             max_adjacent_distance=float(getattr(args, 'pek_max_adjacent_distance', 25.0)),
@@ -1494,6 +1508,9 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         float(args.pek_max_adjacent_distance))
     tab_fe_B, tab_fe_R, tab_fe_I = split_fe_table(tab_fe, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
     tab_PM_B, tab_PM_R, tab_PM_I = split_fe_table(tab_PM, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
+    if getattr(args, 'pek_flux_lower_nsigma', None) is not None:
+        hdr_0['HIERARCH pek_flux_lower_nsigma'] = args.pek_flux_lower_nsigma
+        hdr_0['HIERARCH pek_flux_sigma_definition'] = args.pek_flux_sigma_definition
     hdr_0['SPLITBR'] = (FIT_QUALITY_W_BR, 'B/R table wavelength boundary [A]')
     hdr_0['SPLITRI'] = (FIT_QUALITY_W_RI, 'R/I table wavelength boundary [A]')
     hdr_0['dap_ver']=dap_ver

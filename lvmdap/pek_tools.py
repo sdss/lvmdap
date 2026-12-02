@@ -248,7 +248,7 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
                 reference_line='Halpha_6562.85', fixed_velocity=None,
                 map_velocity_bounds=None, restart_velocity=None,
                 velocity_start='np_weighted', np_weighted_halfwidth=20.0,
-                strong_members=None, excluded_lines=None):
+                strong_members=None, excluded_lines=None, flux_lower_nsigma=None):
     """Refine the PM Gaussian solution with the common SciPy linked-line fitter.
 
     The default start is the flux-weighted NP cluster velocity. Its bounds
@@ -369,6 +369,8 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
     if 'id_fib' not in result.colnames:
         result['id_fib'] = np.arange(nf, dtype=int)
     for line_key in line_names:
+        if flux_lower_nsigma is not None:
+            result[f'fbound_{line_key}_pek'] = np.full(nf, -1, dtype=np.int8)
         for field in _FIELDS:
             result[f'{field}_{line_key}_pek'] = np.full(nf, np.nan)
     weighted = {}
@@ -673,6 +675,7 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
                 fit_padding=fit_padding,
                 max_nfev=max_nfev,
                 background_degree=-1,
+                flux_lower_nsigma=flux_lower_nsigma,
             )
             candidate = fit_linked_lines(
                 wave, flux[i], err[i], rest, row_lsf,
@@ -799,6 +802,8 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
 
             for j, key in enumerate(names):
                 pref = lambda field: f'{field}_{key}_pek'
+                if flux_lower_nsigma is not None:
+                    result[pref('fbound')][i] = candidate['fbound'][j]
                 result[pref('flux')][i] = candidate['flux'][j]
                 result[pref('e_flux')][i] = candidate['e_flux'][j]
                 result[pref('vel')][i] = candidate['vel'][j]

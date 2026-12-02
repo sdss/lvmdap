@@ -129,7 +129,66 @@ def _scan_velocity_pairs(x, y, e, rest, sigma, grids, background):
     return best
 
 
-def joint_fit(w, y, e, bad, rest, sigma, v, win, padding, *, full_grid=False):
+def _bounded_joint(x, y, e, rest, sigma, grids, background, scale, pixel_step,
+                   *, scipy_velocity=False):
+    from scipy.optimize import least_squares
+    from lvmdap.flux_lower_bound import (
+        bounded_coefficients, coefficient_covariance, flags_for_flux, line_limits,
+    )
+
+    widths = np.concatenate(sigma)
+    rest = np.concatenate(rest)
+    n = len(rest)
+    labels = np.repeat([0, 1], [len(g) for g in sigma])
+
+    def evaluate(velocity):
+        centers = rest * (1 + velocity[labels] / C)
+        matrix = np.column_stack((profiles(x, centers, widths), background))
+        weighted = matrix / e[:, None]
+        lower, upper_flag = line_limits(x, y, e, centers, widths, pixel_step, scale)
+        coefficient, active = bounded_coefficients(
+            weighted, y / e, np.r_[lower, [-np.inf] * background.shape[1]])
+        return weighted @ coefficient - y / e, weighted, coefficient, active, lower, upper_flag
+
+    if scipy_velocity:
+        lo, hi = np.array([g[0] for g in grids]), np.array([g[-1] for g in grids])
+        free = hi > lo
+        velocity = (lo + hi) / 2
+        if free.any():
+            def objective(trial):
+                candidate = velocity.copy()
+                candidate[free] = trial
+                return evaluate(candidate)[0]
+            opt = least_squares(objective, velocity[free], bounds=(lo[free], hi[free]))
+            if not opt.success:
+                return None
+            velocity[free] = opt.x
+        candidates = [velocity]
+    else:
+        candidates = (np.array([a, b]) for a in grids[0] for b in grids[1])
+    best = None
+    for velocity in candidates:
+        residual, design, coeff, active, lower, upper_flag = evaluate(velocity)
+        chi = float(residual @ residual)
+        if best is None or chi < best[0]:
+            best = chi, velocity, design, coeff, active, lower, upper_flag
+    if best is None:
+        return None
+    chi, velocity, design, coeff, active, lower, upper_flag = best
+    covariance = np.full((len(coeff), len(coeff)), np.nan)
+    conditional = coefficient_covariance(design[:, ~active])
+    if conditional is not None:
+        covariance[np.ix_(~active, ~active)] = conditional
+    if active.any():
+        unconstrained = coefficient_covariance(design)
+        if unconstrained is not None:
+            diagonal = np.flatnonzero(active)
+            covariance[diagonal, diagonal] = unconstrained[diagonal, diagonal]
+    return (coeff[:n], covariance[:n, :n], chi, velocity,
+            flags_for_flux(coeff[:n], lower, upper_flag, active[:n]))
+
+
+def joint_fit(w, y, e, bad, rest, sigma, v, win, padding, *, full_grid=False, flux_lower_nsigma=None, scipy_velocity=False):
     """Fit fixed-width profiles on a coarse grid, then refine locally."""
     fine_grids = [velocity_grid(a, b) for a, b in zip(v, win)]
     ends = np.concatenate([lines*(1+speed/C) for lines, grid in zip(rest, fine_grids)
@@ -140,6 +199,27 @@ def joint_fit(w, y, e, bad, rest, sigma, v, win, padding, *, full_grid=False):
     if len(x) <= n + 2:
         return None
     background = np.column_stack((np.ones(len(x)), (x-np.mean(x))/max(np.ptp(x),1)))
+    if flux_lower_nsigma is not None:
+        dx = np.median(np.diff(w))
+        if not (full_grid or scipy_velocity):
+            coarse_grids = [velocity_grid(a, b, step=2.) for a, b in zip(v, win)]
+            coarse = _bounded_joint(x, y, e, rest, sigma, coarse_grids, background,
+                                    flux_lower_nsigma, dx)
+            if coarse is None:
+                return None
+            grids = [grid[np.abs(grid - center) <= 4.]
+                     for grid, center in zip(fine_grids, coarse[3])]
+        else:
+            grids = fine_grids
+        best = _bounded_joint(x, y, e, rest, sigma, grids, background,
+                              flux_lower_nsigma, dx, scipy_velocity=scipy_velocity)
+        if best is None:
+            return None
+        flux, cov, chi, vel, fbound = best
+        edge = any(len(grid) > 1 and np.any(np.isclose(
+            speed, grid[[0, -1]], rtol=0, atol=1e-5))
+                   for grid, speed in zip(fine_grids, vel))
+        return flux, cov, chi, vel, edge, fbound
     grids = fine_grids
     if not full_grid:
         coarse_grids = [velocity_grid(a, b, step=2.) for a, b in zip(v, win)]
@@ -330,8 +410,18 @@ def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped
                     widths.append(np.array([table[f'disp_{keys[k]}_best'][row] for k in index]))
                 if not all(map(len,subset)):
                     continue
-                result=joint_fit(w,gas[i],e[i],bad[i],tuple(rest[k] for k in subset),
-                                 widths,v[i],win[i],args.pek_fit_padding)
+                options = {}
+                flux_lower_nsigma = getattr(args, 'pek_flux_lower_nsigma', None)
+                if flux_lower_nsigma is not None:
+                    options['flux_lower_nsigma'] = flux_lower_nsigma
+                    options['scipy_velocity'] = getattr(args, 'multicomp_scipy_experiment', False)
+                try:
+                    result=joint_fit(w,gas[i],e[i],bad[i],tuple(rest[k] for k in subset),
+                                     widths,v[i],win[i],args.pek_fit_padding,**options)
+                except (FloatingPointError, np.linalg.LinAlgError):
+                    if not options:
+                        raise
+                    result = None
                 if result is None:
                     results=[]
                     break
@@ -340,7 +430,7 @@ def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped
                 continue
             flags[i]=1
             for gi,subset,widths,result in results:
-                flux,cov,chi,vel,edge=result
+                flux,cov,chi,vel,edge=result[:5]
                 errors=np.sqrt(np.maximum(0,np.diag(cov)))
                 edges[i]|=edge
                 qa.append((str(pt['id'][i]),gi,chi,edge,
@@ -358,6 +448,14 @@ def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped
                     for k in group:
                         key=keys[k]
                         store_measurement(b,srow,'_best',key,flux[offset],errors[offset],vel[c],cont)
+                        if len(result) > 5:
+                            flag = f'fbound_{key}_best'
+                            if flag not in b.colnames:
+                                b[flag] = np.full(len(b), -1, dtype=np.int8)
+                            saved = flag + '_seq'
+                            if saved not in b.colnames:
+                                b[saved] = b[flag].copy()
+                            b[flag][srow] = result[5][offset]
                         if p is not None and prow is not None:
                             # Serialize the width used in the joint profile.
                             name=f'disp_{key}_pek'
@@ -368,6 +466,14 @@ def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped
                                 p[bk][prow]=p[name][prow]
                                 p[name][prow]=b[f'disp_{key}_best'][srow]
                             store_measurement(p,prow,'_pek',key,flux[offset],errors[offset],vel[c],cont)
+                            if len(result) > 5:
+                                flag = f'fbound_{key}_pek'
+                                if flag not in p.colnames:
+                                    p[flag] = np.full(len(p), -1, dtype=np.int8)
+                                saved = flag + '_seq'
+                                if saved not in p.colnames:
+                                    p[saved] = p[flag].copy()
+                                p[flag][prow] = result[5][offset]
                         offset+=1
     pt['refined']=flags
     pt['refine_vwin']=win
