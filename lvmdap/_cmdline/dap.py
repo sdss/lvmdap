@@ -16,6 +16,10 @@ from lvmdap.cube_io import write_dap_parameter_cubes
 from lvmdap.pek_tools import add_weighted_np_velocities
 from lvmdap.output_precision import resolve_output_precision, write_dap_tables
 
+from lvmdap.production_products import (
+    dap_product_hdus, model_product_hdus, resolve_output_profile,
+)
+
 def _main(cmd_args=sys.argv[1:]):
     print("########################################")
     print("### Do nothing")
@@ -57,6 +61,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     _mem.report('after_imports')
     args = parse_dap_arguments(cmd_args)
     args = initialize_dap_parameters(args)
+    args.output_profile = resolve_output_profile(args.output_profile, args.debug)
+    output_profile = args.output_profile
     args.output_float_precision = resolve_output_precision(
         getattr(args, 'output_float_precision', 64))
     from lvmdap.residual_continuum import metadata
@@ -757,6 +763,11 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     hdu_m_RSP = fits.BinTableHDU(tab_m_rsp,name='RSP')
     hdu_m_COEFFS = fits.BinTableHDU(tab_m_coeffs,name='COEFFS')
     hdu_m_dap = fits.HDUList([hdu_m_hdr_0, hdu_m_RSP, hdu_m_COEFFS])
+    if output_profile == 'compact':
+        identifiers = tab_m_rsp['id']
+        integrated_pt = Table({'id': identifiers, 'ra': np.full(len(identifiers), np.nan),
+                               'dec': np.full(len(identifiers), np.nan)})
+        hdu_m_dap.insert(1, fits.BinTableHDU(integrated_pt, name='PT'))
     for method, bands in (
         ('NP', (tab_m_fe_B, tab_m_fe_R, tab_m_fe_I)),
         ('PM', (tab_m_PM_B, tab_m_PM_R, tab_m_PM_I)),
@@ -775,7 +786,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             hdu_m_dap.extend(split_fits_emission_hdus(
                 table, f'PEK_ELINES_{band}'))
     out_file_m_dap = os.path.join(args.output_path, f"m_{args.label}.dap{fits_suffix}")
-    write_dap_tables(hdu_m_dap, out_file_m_dap, args.output_float_precision)
+    write_dap_tables(dap_product_hdus(hdu_m_dap, output_profile),
+                     out_file_m_dap, args.output_float_precision)
 
     if args.dump_model == True:
         out_file_m_model = os.path.join(args.output_path, f"m_{args.label}.model{fits_suffix}")
@@ -784,9 +796,17 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         integrated_model_header['DAP_SHA'] = dap_sha
         integrated_model_header['DAP_DATE'] = dap_date
         integrated_model_header['RETPART'] = args.retain_partial
-        fits.PrimaryHDU(
-            data=hdu_m_sps[0].data,
-            header=integrated_model_header,
+        integrated_data = hdu_m_sps[0].data
+        if output_profile == 'full':
+            describe_model_gas_subtraction(integrated_model_header)
+            integrated_data = append_primary_model(integrated_data, integrated_model_header)
+        else:
+            integrated_data = integrated_data.copy()
+            integrated_data[:, bad_m_best] = np.nan
+        model_product_hdus(
+            integrated_data, integrated_model_header,
+            np.where(bad_m_best, np.nan, int_eflux).astype(np.float32),
+            bad_m_best, output_profile, secondary_accepted=False,
         ).writeto(out_file_m_model, overwrite=True)
 
     if (only_integrated == True):
@@ -1628,6 +1648,10 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             'BEST_ELINES_R': tab_best_R,
             'BEST_ELINES_I': tab_best_I,
         })
+        if output_profile == 'compact' and second_tables:
+            for method, table in second_tables.items():
+                for band, band_table in zip(('B', 'R', 'I'), split_fe_table(table)):
+                    parameter_tables[f'{method}_ELINES_{band}_SEC'] = band_table
         out_file_dap = os.path.join(
             args.output_path, f'{args.label}.cube.dap{fits_suffix}')
         write_dap_parameter_cubes(
@@ -1636,6 +1660,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             avg_param_stats=tab_avg_param_stats,
             avg_el_fit_qa=tab_avg_el_fit_qa,
             bad_pixel_mask=bad_pixels, output_precision=args.output_float_precision,
+            output_profile=output_profile,
         )
         print(f'# Wrote WCS-registered parameter cubes: {out_file_dap}')
     else:
@@ -1692,7 +1717,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
                     value=step3_info[key]
                     hdu_PT.header['HIERARCH '+key]=value if np.isfinite(value) else 'NaN'
         hdu_dap.append(hdu_info)
-        write_dap_tables(hdu_dap, out_file_dap, args.output_float_precision)
+        write_dap_tables(dap_product_hdus(hdu_dap, output_profile),
+                         out_file_dap, args.output_float_precision)
 
     if stage1: stage_times['DAP_assembly_and_write'] += perf_counter()-write_start
 
@@ -1708,7 +1734,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         fits.BinTableHDU(tab_avg_el_fit_qa, name='AVG_EL_FIT_QA'),
         hdu_info.copy(),
     ])
-    write_dap_tables(hdu_avg_dap, out_file_avg_dap, args.output_float_precision)
+    write_dap_tables(dap_product_hdus(hdu_avg_dap, output_profile),
+                         out_file_avg_dap, args.output_float_precision)
 
     # Restored final spatial maps. Keep independent of --dump_model and avoid
     # executing the legacy RSS analysis that remains below exit(0).
@@ -1778,7 +1805,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     if pek_model is not None:
         output_model[7, :, :] = pek_model
         hdu_i_sps[0].header['NAME7'] = 'gas_model_PEK'
-    output_model = adopt_best_model_planes(output_model, gas_model_best)
+    output_model = adopt_best_model_planes(output_model, gas_model_best, secondary=second_model)
     hdu_i_sps[0].header['NAME8'] = 'gas_model_best'
     # Both gas-model arrays have been consumed by the final MODEL planes.
     # PEK/BEST quality statistics and optional plots were completed above.
@@ -1792,18 +1819,30 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     # The original bad-pixel mask has already been applied to output_model.
     _mem.report('before_average_model', arrays={'output_model': output_model, 'bad_pixels': bad_pixels})
     if stage1: model_write_start = perf_counter()
+    model_extra_planes = list(step3_planes)
     if second_model is not None:
-        output_model = np.concatenate((output_model,second_model[None]),axis=0)
-        hdu_i_sps[0].header['NAME9']='gas_model_second'
-    if step3_planes:
-        for i,(name,arr) in enumerate(step3_planes,start=output_model.shape[0]):
-            arr[bad_pixels]=np.nan
-            hdu_i_sps[0].header[f'NAME{i}']=name
-        output_model=np.concatenate((output_model,np.stack([arr for _,arr in step3_planes])),axis=0)
-    avg_output_model = average_model_channels(output_model)
-    if avg_output_model.shape != (output_model.shape[0], len(wl__w)):
+        model_extra_planes.insert(0, ('gas_model_second', second_model))
+    model_header = hdu_i_sps[0].header
+    n_base_planes = output_model.shape[0]
+    n_mean_planes = n_base_planes + len(model_extra_planes)
+    write_rss_model = dump_model == True
+    reserve_primary = write_rss_model and output_profile == 'full'
+    if model_extra_planes or reserve_primary:
+        # Allocate the RSS write buffer once, including the primary-only plane
+        # when requested. Its values are filled from the scaled planes below.
+        model_data = np.empty(
+            (n_mean_planes + int(reserve_primary), *output_model.shape[1:]),
+            dtype=np.result_type(output_model, *(plane for _, plane in model_extra_planes)))
+        model_data[:n_base_planes] = output_model
+        output_model = model_data
+        for index, (name, plane) in enumerate(model_extra_planes, start=n_base_planes):
+            output_model[index] = plane
+            output_model[index, bad_pixels] = np.nan
+            model_header[f'NAME{index}'] = name
+    avg_output_model = average_model_channels(output_model[:n_mean_planes])
+    if avg_output_model.shape != (n_mean_planes, len(wl__w)):
         raise ValueError('Average MODEL has an unexpected spectral shape')
-    avg_model_header = hdu_i_sps[0].header.copy()
+    avg_model_header = model_header.copy()
     avg_model_header['DAP_VER'] = dap_ver
     avg_model_header['DAP_SHA'] = dap_sha
     avg_model_header['DAP_DATE'] = dap_date
@@ -1847,15 +1886,40 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
 
     # Scale both products in place.  Neither operation creates a float64
     # copy of the full MODEL cube.
-    output_model /= flux_scaling
+    output_model[:n_mean_planes] /= flux_scaling
     avg_output_model /= flux_scaling
+    # Close the stored totals using the independently rounded component
+    # planes. Keep the existing arithmetic for samples without secondary gas.
+    secondary_plane = next(
+        (index for index in range(n_mean_planes)
+         if model_header.get(f'NAME{index}') == 'gas_model_second'), None)
+    if secondary_plane is not None:
+        include_secondary_model(output_model, output_model[secondary_plane])
+        include_secondary_model(avg_output_model, avg_output_model[secondary_plane])
     out_file_avg_model = os.path.join(
         args.output_path, f"avg_{args.label}.model{fits_suffix}")
-    fits.PrimaryHDU(
-        header=avg_model_header, data=avg_output_model).writeto(
-            out_file_avg_model, overwrite=True)
+    model_error = np.empty(rss_eflux.shape, dtype=np.float32)
+    np.divide(rss_eflux, flux_scaling, out=model_error)
+    model_error[bad_pixels] = np.nan
+    counts = np.zeros(len(wl__w), dtype=np.int32)
+    variance = np.zeros(len(wl__w), dtype=np.float64)
+    for observed, error in zip(output_model[0], model_error):
+        finite = np.isfinite(observed)
+        counts += finite
+        variance[finite] += error[finite].astype(np.float64)**2
+    avg_error = np.divide(np.sqrt(variance), counts,
+                          out=np.full(counts.shape, np.nan, dtype=np.float32), where=counts > 0)
+    avg_mask = counts == 0
+    secondary_accepted = 'second' in tab_PT.colnames and np.any(tab_PT['second'] == 1)
+    if output_profile == 'full':
+        describe_model_gas_subtraction(avg_model_header)
+        avg_output_model = append_primary_model(avg_output_model, avg_model_header)
+    model_product_hdus(
+        avg_output_model, avg_model_header, avg_error, avg_mask, output_profile,
+        secondary_accepted=secondary_accepted,
+    ).writeto(out_file_avg_model, overwrite=True)
 
-    if args.dump_model == True:
+    if write_rss_model:
         if args.verbose == True:
             print("# Writing output model to FITS file")
         out_file_model = os.path.join(args.output_path, f"{args.label}.model{fits_suffix}")
@@ -1864,6 +1928,10 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         model_header['DAP_SHA'] = dap_sha
         model_header['DAP_DATE'] = dap_date
         model_header['RETPART'] = args.retain_partial
+        if reserve_primary:
+            model_header[f'NAME{n_mean_planes}'] = 'mod_primary_best'
+            np.add(output_model[1], output_model[8], out=output_model[n_mean_planes])
+            describe_model_gas_subtraction(model_header)
         if getattr(args, 'in_cube', False):
             # Avoid an extra multi-GiB allocation for a dense 4-D image.
             # (plane,RSS row,wavelength) is indexed via SPAXEL_INDEX in
@@ -1872,8 +1940,10 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             model_header['MAPFILE'] = os.path.basename(out_file_dap)
             model_header['COMMENT'] = ('MODEL is plane/RSS-row/wave; '
                                        'SPAXEL_INDEX provides xpix/ypix mapping')
-        hdu_model = fits.PrimaryHDU(
-            header=model_header, data=output_model)
+        hdu_model = model_product_hdus(
+            output_model, model_header, model_error, bad_pixels, output_profile,
+            secondary_accepted=secondary_accepted,
+        )
         hdu_model.writeto(out_file_model, overwrite=True)
 
     if stage1:

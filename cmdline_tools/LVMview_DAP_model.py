@@ -46,6 +46,10 @@ from tkinter import filedialog, messagebox, ttk
 
 import numpy as np
 from astropy.io import fits
+from lvmdap.production_products import (
+    COMPACT_DERIVED, compact_model_derived, legacy_component_column,
+)
+
 from astropy.table import Table
 
 import matplotlib as mpl
@@ -71,21 +75,34 @@ PEK_COLORS = {'PEK_model': '#762787', 'mod_pek_spec': '#9A245B', 'res_pek_spec':
 
 
 PRIMARY_COLOR = '#56B4E9'
-SECONDARY_COLOR = '#F08080'
+SECONDARY_COLOR = '#17549B'
 TWO_COMPONENT_COLORS = dict(gas_model_second=SECONDARY_COLOR, gas_model_total='#6508A5',
-                            mod_2c_spec='#E69F00', res_2c_spec='#666666', res_primary='#666666')
+                            model_spec='#C62828', mod_primary_best='#56B4E9',
+                            mod_secondary_best='#17549B', mod_2c_spec='#E7B400', res_2c_spec='#666666', res_primary='#666666')
 DERIVED = {
-    'gas_model_total': ('gas_model_best', 'gas_model_second', np.add),
-    'mod_2c_spec': ('mod_joint_spec', 'gas_model_second', np.add),
+    'gas_model_total': ('gas_model_best', 'gas_model_secondary_selected', np.add),
+    'gas_model_secondary_selected': ('gas_model_second', None, None),
+    'mod_primary_best': ('model_spec', 'gas_model_best', np.add),
+    'mod_secondary_best': ('model_spec', 'gas_model_second', np.add),
+    'mod_2c_spec': ('model_spec', 'gas_model_total', np.add),
     'res_2c_spec': ('org_spec', 'mod_2c_spec', np.subtract),
-    'res_primary': ('res_joint_spec', None, None),
+    'res_primary': ('org_spec', 'mod_primary_best', np.subtract),
 }
-CHANNEL_LABELS = {'gas_spec': 'org − SSP (no continuum correction)'}
+CHANNEL_LABELS = {
+    'gas_spec': 'org − SSP (no continuum correction)',
+    'org_spec': 'Observed spectrum',
+    'model_spec': 'RSP stellar model',
+    'mod_primary_best': 'RSP + primary BEST',
+    'mod_secondary_best': 'RSP + secondary BEST',
+    'mod_2c_spec': 'RSP + primary BEST + secondary (direct or forced)',
+    'gas_model_forced': 'Forced secondary gas model',
+}
 HA = 'Halpha_6562.85'
 C_KMS = 299792.458
 MARKER_LINES = np.array([4861.36,5006.84,6548.05,6562.85,6583.45,6716.44,6730.82])
-SEC_EXT = re.compile(r'(?:NP|PM|PEK|BEST)_ELINES_[BRI]_SEC\d*$')
-QUICK_2C = ('flux_Halpha_6562.85_best_sec', 'dv_Halpha_2c', 'flux_Halpha_total_2c',
+SEC_EXT = re.compile(r'(?:NP|PM|PEK|BEST)_ELINES_[BRI]_(?:SEC|C02)\d*$')
+QUICK_2C = ('flux_Halpha_6562.85_best_sec', 'flux_Halpha_6562.85_forced',
+            'flux_Halpha_6562.85_direct_or_forced_sec', 'dv_Halpha_2c', 'flux_Halpha_total_2c',
             'frac_Halpha_sec', 'flux_[NII]_6583.45_total_2c', 'flux_[SII]_6716.44_total_2c')
 
 
@@ -95,25 +112,39 @@ def channel_group(name):
     return '2c' if name in TWO_COMPONENT_COLORS else 'base'
 
 
-def channel_data(cube, names, name, fibers=slice(None), wave=slice(None)):
+def channel_data(cube, names, name, fibers=slice(None), wave=slice(None), *, cols=None):
     """Evaluate only the requested rows and wavelength interval."""
-    if name not in DERIVED:
+    if name in names and names.index(name) < cube.shape[0]:
         return cube[names.index(name), fibers, wave]
+    if name in COMPACT_DERIVED:
+        selected = cube[:, fibers, wave]
+        return compact_model_derived(selected, names)[COMPACT_DERIVED.index(name)]
+    if name == 'gas_model_secondary_selected':
+        direct = channel_data(cube, names, 'gas_model_second', fibers, wave)
+        if cols is None or 'gas_model_forced' not in names:
+            return direct
+        second = cols.get('second')
+        status = cols.get('forced_status')
+        if second is None or status is None or len(second) != cube.shape[1] or len(status) != cube.shape[1]:
+            return direct
+        use_forced = (np.asarray(second)[fibers] == 0) & np.isin(np.asarray(status)[fibers], (2, 3))
+        forced = channel_data(cube, names, 'gas_model_forced', fibers, wave)
+        return np.where(np.asarray(use_forced)[..., None], forced, direct)
     left, right, operation = DERIVED[name]
     if operation is None:
-        return channel_data(cube, names, left, fibers, wave)
-    return operation(channel_data(cube,names,left,fibers,wave),
-                     channel_data(cube,names,right,fibers,wave), dtype=np.float64)
+        return channel_data(cube, names, left, fibers, wave, cols=cols)
+    return operation(channel_data(cube,names,left,fibers,wave,cols=cols),
+                     channel_data(cube,names,right,fibers,wave,cols=cols), dtype=np.float64)
 
 
-def mean_channel(cube, names, name, rows):
+def mean_channel(cube, names, name, rows, *, cols=None):
     """Mean paired finite samples in bounded row batches."""
-    if name not in DERIVED:
+    if name in names and names.index(name) < cube.shape[0]:
         return np.nanmean(channel_data(cube,names,name,rows), axis=0)
     total = np.zeros(cube.shape[-1])
     count = np.zeros(cube.shape[-1], dtype=np.intp)
     for start in range(0,len(rows),32):
-        data = channel_data(cube,names,name,rows[start:start+32])
+        data = channel_data(cube,names,name,rows[start:start+32],cols=cols)
         total += np.nansum(data,axis=0)
         count += np.count_nonzero(~np.isnan(data),axis=0)
     return np.divide(total,count,out=np.full_like(total,np.nan),where=count>0)
@@ -159,12 +190,16 @@ RESIDUAL_CHANNELS = {'res_joint_spec', 'res_pek_spec', 'res_2c_spec', 'res_prima
 def spectrum_style(i, name, two_component=False):
     style = dict(color=chan_color(i, name, two_component), lw=1.+1./(1+i))
     if name == 'org_spec':
-        style.update(lw=2.0, zorder=6 if two_component else 3)
+        style.update(lw=3.0 if two_component else 2.0, zorder=2)
+    elif name == 'model_spec':
+        style.update(lw=1.5 if two_component else 1.0, zorder=8)
     elif two_component:
-        if name in {'gas_model_best', 'gas_model_second'}:
-            style.update(lw=2.2, ls='-', zorder=5)
+        if name in {'mod_primary_best', 'mod_secondary_best'}:
+            style.update(lw=1.3, zorder=7)
+        elif name in {'gas_model_best', 'gas_model_second'}:
+            style.update(lw=1.5, ls='-', zorder=5)
         elif name == 'mod_2c_spec':
-            style.update(lw=4., alpha=.5, zorder=2)
+            style.update(lw=1.8, zorder=4)
         elif name == 'gas_model_total':
             style.update(lw=2., ls='-.', zorder=4)
         elif name == 'mod_joint_spec':
@@ -172,6 +207,19 @@ def spectrum_style(i, name, two_component=False):
         elif name in RESIDUAL_CHANNELS:
             style.update(lw=1.1, ls='-' if name == 'res_2c_spec' else ':')
     return style
+
+
+def residual_noise(residual, window=31):
+    """Estimate local scatter from finite, centered residual samples."""
+    residual = np.asarray(residual, dtype=float)
+    padded = np.pad(residual, window // 2, constant_values=np.nan)
+    samples = np.lib.stride_tricks.sliding_window_view(padded, window)
+    valid = np.isfinite(residual) & (np.count_nonzero(np.isfinite(samples), axis=1) >= 5)
+    error = np.full(residual.shape, np.nan)
+    use = np.where(np.isfinite(samples[valid]), samples[valid], np.nan)
+    center = np.nanmedian(use, axis=1, keepdims=True)
+    error[valid] = 1.4826 * np.nanmedian(np.abs(use - center), axis=1)
+    return error
 
 
 def plot_spectrum_channels(ax, residual_ax, wave, spectra, names, two_component):
@@ -193,7 +241,7 @@ def _text(col) -> np.ndarray:
     return np.char.strip(arr.astype(str))
 
 
-def _aligned_numeric(dap_file, pt, patterns, wanted=None):
+def _aligned_numeric(dap_file, pt, patterns, wanted=None, *, methods=False):
     """Expand matching FITS extensions by PT ID."""
 
     ids = _text(pt['id'])
@@ -214,10 +262,17 @@ def _aligned_numeric(dap_file, pt, patterns, wanted=None):
                 order=[lookup[k] for k in keys]
             except KeyError as err:
                 raise ValueError(f'Unknown PT ID in {ext.name}: {err.args[0]}') from err
-            for key in ext.columns.names:
+            for raw_key in ext.columns.names:
+                key = legacy_component_column(raw_key)
                 if wanted is not None and key not in wanted:
                     continue
-                a=data[key]
+                if methods:
+                    if key.startswith('best_method_'):
+                        value = np.full(len(ids), '', dtype='U3')
+                        value[order] = _text(data[raw_key])
+                        result[key] = value
+                    continue
+                a=data[raw_key]
                 if a.ndim!=1 or a.dtype.kind not in 'fiub' or key in ('id_fib','fiberid'):
                     continue
                 if key in result:
@@ -265,7 +320,11 @@ def _read_dap_simple(dap_file: str) -> Table:
         extensions = ('RSP', 'NP_ELINES_B', 'NP_ELINES_R', 'NP_ELINES_I',
                     'PM_ELINES_B', 'PM_ELINES_R', 'PM_ELINES_I',
                     'PEK_ELINES_B', 'PEK_ELINES_R', 'PEK_ELINES_I', 'ELINES_SIGMA_CHI')
-        if any(SEC_EXT.fullmatch(h.name) for h in hdul):
+        compact = hdul[0].header.get('OUTPROF') == 'compact'
+        if compact:
+            extensions += tuple(h.name for h in hdul if re.fullmatch(
+                r'(?:NP|PEK|BEST)_ELINES_[BRI]_C01\d*', h.name))
+        elif any(SEC_EXT.fullmatch(h.name) for h in hdul):
             extensions += tuple(h.name for h in hdul if h.name.startswith('BEST_ELINES_') and '_SEC' not in h.name)
         for ext in extensions:
             if ext not in hdul:
@@ -282,6 +341,10 @@ def _read_dap_simple(dap_file: str) -> Table:
                 ok = rows >= 0
                 v[ok] = np.asarray(t[c], dtype=float)[rows[ok]]
                 name = f'{c}_st' if ext == 'RSP' else c
+                if compact:
+                    name = legacy_component_column(name)
+                    if name in tab.colnames:
+                        continue
                 tab[name if name not in tab.colnames else c] = v
     return tab
 
@@ -309,6 +372,14 @@ def read_dap(dap_file: str) -> tuple[Table, dict[str, np.ndarray]]:
         out = np.full(len(pt), np.nan)
         out[ok] = v[order[ok]]
         cols[c] = out
+    primary_best = re.compile(r'BEST_ELINES_[BRI](?:_C01)?\d*')
+    secondary_best = re.compile(r'BEST_ELINES_[BRI]_(?:SEC|C02)\d*')
+    pt.meta['best_methods'] = {
+        **_aligned_numeric(dap_file, pt, primary_best, methods=True),
+        **_aligned_numeric(dap_file, pt, secondary_best, methods=True),
+    }
+    forced = _aligned_numeric(dap_file, pt, re.compile(r'FORCED_SEC'))
+    cols.update(forced)
     secondary=read_secondary(dap_file,pt)
     if secondary:
         # read_DAP_file normalizes several primary BEST names for legacy clients.
@@ -317,12 +388,33 @@ def read_dap(dap_file: str) -> tuple[Table, dict[str, np.ndarray]]:
                   for name in (HA,'[NII]_6583.45','[SII]_6716.44')
                   for field in ('flux','e_flux','vel') if f'{field}_{name}_best' not in cols}
         if wanted:
-            cols.update(_aligned_numeric(dap_file,pt,re.compile(r'BEST_ELINES_[BRI]\d*'),wanted))
+            cols.update(_aligned_numeric(dap_file,pt,re.compile(r'BEST_ELINES_[BRI](?:_C01)?\d*'),wanted))
         for key,value in secondary.items():
             if key in cols:
                 warnings.warn(f'Secondary column {key} collides with existing column')
             else:
                 cols[key]=value
+        # Older files kept backups only where Step 3 replaced a line.
+        # For unchanged lines the final value is also the sequential value.
+        for key, value in secondary.items():
+            if key.endswith('_best_sec') and key.startswith(('flux_', 'vel_', 'disp_')):
+                backup = key.removesuffix('_sec') + '_seq_sec'
+                if backup in cols:
+                    keep = np.isfinite(cols[backup])
+                    line = key.split('_', 1)[1]
+                    method = pt.meta['best_methods'].get('best_method_' + line)
+                    if method is not None:
+                        keep |= np.asarray(method) == 'JNT'
+                    if '_[OII]_3726.03_' in key and 'refined_oii' in pt.colnames:
+                        keep |= np.asarray(pt['refined_oii']) == 2
+                    cols[backup] = np.where(keep, cols[backup], value)
+        for key, value in forced.items():
+            if not key.startswith(('flux_', 'e_flux_')) or not key.endswith('_forced'):
+                continue
+            best = cols.get(key.removesuffix('_forced') + '_best_sec')
+            if best is not None:
+                cols[key.removesuffix('_forced') + '_direct_or_forced_sec'] = np.where(
+                    np.isfinite(best), best, value)
         derived = derived_columns(cols)
         for key in derived.keys() & cols.keys():
             warnings.warn(f'Derived column {key} collides with existing column')
@@ -330,9 +422,10 @@ def read_dap(dap_file: str) -> tuple[Table, dict[str, np.ndarray]]:
     return pt, cols
 
 
-def read_model(model_file: str) -> tuple[np.ndarray, np.ndarray, list[str], int]:
+def read_model(model_file: str, *, with_error=False):
     """
     Return (wave, cube[nchan, nfiber, nwave] float32, channel names, n_pek).
+    With with_error=True, append the optional measured 1σ error image.
 
     If the file has a PEK_MODEL extension (PEK Gaussian emission lines only),
     n_pek channels are appended after the primary ones, built in the same way
@@ -345,17 +438,32 @@ def read_model(model_file: str) -> tuple[np.ndarray, np.ndarray, list[str], int]
         hdr = hdul[0].header
         cube = np.asarray(hdul[0].data, dtype=np.float32)
         pek = np.asarray(hdul['PEK_MODEL'].data, dtype=np.float32) if 'PEK_MODEL' in hdul else None
+        error = None
+        if with_error and 'ERROR' in hdul:
+            error = np.asarray(hdul['ERROR'].data, dtype=np.float32)
     if cube.ndim == 2:
-        cube = cube[np.newaxis]
+        if ('INTWGT' in hdr or 'NFIBERS' in hdr) and hdr.get('NAME0') == 'org_spec':
+            cube = cube[:, np.newaxis, :]
+        else:
+            cube = cube[np.newaxis]
+    if error is not None:
+        error = np.atleast_2d(error)
+        if error.shape != cube.shape[1:]:
+            raise ValueError(f'MODEL ERROR shape {error.shape} does not match {cube.shape[1:]}')
+    optional_error = (error,) if with_error else ()
     nchan, _, nwave = cube.shape
     crpix = hdr.get('CRPIX1', 1.0)
     wave = hdr['CRVAL1'] + hdr['CDELT1'] * (np.arange(nwave) - (crpix - 1))
     names = [str(hdr.get(f'NAME{i}', f'chan{i}')) for i in range(nchan)]
 
-    virtual = list(DERIVED) if {'gas_model_second','gas_model_best','org_spec',
-                                 'mod_joint_spec','res_joint_spec'} <= set(names) else []
+    virtual = []
+    if hdr.get('OUTPROF') == 'compact':
+        virtual.extend(COMPACT_DERIVED)
+        virtual.extend(('mod_primary_best', 'res_primary'))
+    if {'gas_model_second', 'gas_model_best', 'org_spec', 'model_spec'} <= set(names):
+        virtual.extend(name for name in DERIVED if name not in names and name not in virtual)
     if pek is None or pek.shape != cube.shape[1:]:
-        return wave, cube, names + virtual, 0
+        return (wave, cube, names + virtual, 0) + optional_error
     extra, extra_names = [pek], ['PEK_model']
     if 'model_spec' in names:
         mod_pek = cube[names.index('model_spec')] + pek
@@ -365,7 +473,7 @@ def read_model(model_file: str) -> tuple[np.ndarray, np.ndarray, list[str], int]
             extra.append(cube[names.index('org_spec')] - mod_pek)
             extra_names.append('res_pek_spec')
     cube = np.concatenate([cube, np.stack(extra)], axis=0)
-    return wave, cube, names + extra_names + virtual, len(extra)
+    return (wave, cube, names + extra_names + virtual, len(extra)) + optional_error
 
 
 def dap_has_pek(dap_file: str) -> bool:
@@ -404,6 +512,7 @@ class DAPViewApp(tk.Tk):
         self.good: Optional[np.ndarray] = None  # PT mask
         self.wave: Optional[np.ndarray] = None
         self.cube: Optional[np.ndarray] = None
+        self.spectrum_error: Optional[np.ndarray] = None
         self.chan_names: list[str] = []
 
         self.map_vals: Optional[np.ndarray] = None
@@ -430,7 +539,7 @@ class DAPViewApp(tk.Tk):
         self.var_phi = tk.DoubleVar(value=98.0)
         self.var_gamma = tk.DoubleVar(value=1.0)
         self.var_lock = tk.BooleanVar(value=False)
-        self.var_cmap = tk.StringVar(value='Spectral_r')
+        self.var_cmap = tk.StringVar(value='gist_earth_r')
         self.var_only_good = tk.BooleanVar(value=True)
         self.var_rectsel = tk.BooleanVar(value=False)
 
@@ -450,6 +559,7 @@ class DAPViewApp(tk.Tk):
         self._cur_line = None
         self._rect_selector: Optional[RectangleSelector] = None
         self._spec_lines: list = []
+        self._error_band = None
         self._win_patch: Optional[Rectangle] = None
         self._span: Optional[SpanSelector] = None
         self._browse = False
@@ -691,7 +801,8 @@ class DAPViewApp(tk.Tk):
         row.pack(side=tk.TOP, fill=tk.X)
         ttk.Label(row, text="Channels:").pack(side="left")
         two_component = 'gas_model_second' in self.chan_names
-        default_on = ({'org_spec','mod_2c_spec','res_2c_spec','gas_model_best','gas_model_second'}
+        default_on = ({'org_spec','model_spec','mod_primary_best',
+                       'mod_2c_spec','res_2c_spec'}
                       if two_component else {'org_spec','mod_joint_spec','model_spec','res_joint_spec',
                                              'mod_pek_spec','res_pek_spec'})
         self.chan_vars = []
@@ -801,7 +912,8 @@ class DAPViewApp(tk.Tk):
                 self._set_status(f"Reading {os.path.basename(model_file)} …")
                 self.update()
                 had_2c = 'gas_model_second' in self.chan_names
-                self.wave, self.cube, self.chan_names, self.n_pek = read_model(model_file)
+                (self.wave, self.cube, self.chan_names, self.n_pek,
+                 self.spectrum_error) = read_model(model_file, with_error=True)
                 if had_2c != ('gas_model_second' in self.chan_names):
                     self._chan_var_names = []
                 self._component_artists = []
@@ -809,6 +921,7 @@ class DAPViewApp(tk.Tk):
                 self.var_slice_chan.set(self.chan_names[0])
                 self._spec_lines = []
                 self.ax_spec.clear()
+                self._error_band = None
                 self._win_patch = None
                 self._span = None
             if self.cube is not None:
@@ -868,9 +981,21 @@ class DAPViewApp(tk.Tk):
                 lines.append(f"  Scan ({display('ncomp_scan')}): {scan} km/s")
                 pv, sv, dv = (display(k) for k in (f'vel_{HA}_best',f'vel_{HA}_best_sec','dv_Halpha_2c'))
                 lines.append(f"  Hα v₁ / v₂ / Δv: {pv} / {sv} / {dv} km/s")
+                methods = self.pt.meta.get('best_methods', {})
+                if 'refined_oii' in self.cols and self.cols['refined_oii'][i] == 2:
+                    lines.append('  [O II] secondary: 3726 rescued; 3729 unresolved')
+                if 'forced_vel' in self.cols:
+                    lines.append(f"  Forced v₂: {display('forced_vel')} km/s · "
+                                 f"Hα: {display(f'flux_{HA}_forced')} ± {display(f'e_flux_{HA}_forced')}")
                 for label,suffix in (('Primary','_best'),('Secondary','_best_sec')):
                     flux, error = (display(f'{k}_{HA}{suffix}') for k in ('flux','e_flux'))
-                    lines.append(f"  {label} Hα: {flux} ± {error}" if flux!='—' else f"  {label} Hα: —")
+                    names = {key.removeprefix('best_method_').removesuffix(suffix): values[i]
+                             for key, values in methods.items() if key.endswith(suffix) and values[i]}
+                    lines.append(f"  {label} Hα [{names.get(HA, '—')}]: {flux} ± {error}")
+                    counts = ', '.join(f'{method} {sum(v == method for v in names.values())}'
+                                       for method in ('NP', 'PM', 'PEK', 'JNT') if method in names.values())
+                    if counts:
+                        lines.append(f"  {label} BEST sources: {counts}")
         if self.selected is not None and self.selected.any():
             lines.append(f"Selection: {int(self.selected.sum())} fibers")
         self._set_status("\n".join(lines))
@@ -936,13 +1061,13 @@ class DAPViewApp(tk.Tk):
         window = slice(idx[0],idx[-1]+1)
         stat = self.var_slice_stat.get()
         def reduce_rows(rows):
-            data = channel_data(self.cube,self.chan_names,name,rows,window)
+            data = channel_data(self.cube,self.chan_names,name,rows,window,cols=self.cols)
             if stat == 'sum':
                 return np.nansum(data,axis=1)*float(np.median(np.diff(self.wave)))
             return (np.nanmedian if stat=='median' else np.nanmean)(data,axis=1)
         with warnings.catch_warnings():
             warnings.simplefilter('ignore', RuntimeWarning)
-            if name not in DERIVED:
+            if name not in DERIVED and name not in COMPACT_DERIVED:
                 return reduce_rows(slice(None))
             return np.concatenate([reduce_rows(slice(i,i+32)) for i in range(0,self.cube.shape[1],32)])
 
@@ -1024,7 +1149,7 @@ class DAPViewApp(tk.Tk):
         try:
             cmap = mpl.colormaps[self.var_cmap.get()].copy()
         except KeyError:
-            cmap = mpl.colormaps['Spectral_r'].copy()
+            cmap = mpl.colormaps['gist_earth_r'].copy()
         cmap.set_bad('lightgrey')
         return cmap
 
@@ -1189,17 +1314,52 @@ class DAPViewApp(tk.Tk):
             idx = np.flatnonzero(self.selected)
             with warnings.catch_warnings():
                 warnings.simplefilter('ignore', RuntimeWarning)
-                if not any(n in DERIVED for n in self.chan_names):
+                if not any(n in DERIVED or n in COMPACT_DERIVED for n in self.chan_names):
                     return np.nanmean(self.cube[:, idx, :], axis=1), f"Mean of {idx.size} fibers"
-                return np.stack([mean_channel(self.cube,self.chan_names,n,idx)
+                return np.stack([mean_channel(self.cube,self.chan_names,n,idx,cols=self.cols)
                                  for n in self.chan_names]), f"Mean of {idx.size} fibers"
         if self.current_fiber is None:
             return None, ''
         i = self.current_fiber
-        spec = (np.stack([channel_data(self.cube,self.chan_names,n,i) for n in self.chan_names])
-                if any(n in DERIVED for n in self.chan_names) else self.cube[:,i,:])
+        spec = (np.stack([channel_data(self.cube,self.chan_names,n,i,cols=self.cols) for n in self.chan_names])
+                if any(n in DERIVED or n in COMPACT_DERIVED for n in self.chan_names) else self.cube[:,i,:])
         title = f"Fiber #{i}  id={_text(self.pt['id'][i:i + 1])[0]}" if self.pt is not None else f"Fiber #{i}"
         return spec, title
+
+    def _draw_error_band(self, spectra):
+        if self._error_band is not None:
+            self._error_band.remove()
+            self._error_band = None
+        if 'org_spec' not in self.chan_names:
+            return
+        index = self.chan_names.index('org_spec')
+        observed = self._spec_lines[index]
+        if not observed.get_visible():
+            return
+        label = 'Measured ±1σ'
+        if self.spectrum_error is None:
+            residual_name = next((name for name in ('res_2c_spec', 'res_joint_spec')
+                                  if name in self.chan_names), None)
+            if residual_name is None:
+                return
+            error = residual_noise(spectra[self.chan_names.index(residual_name)])
+            label = 'Residual scatter (estimated ±1σ)'
+        else:
+            error = self.spectrum_error[self.current_fiber]
+            if self.var_spec_mode.get() == 'mean' and self.selected is not None and self.selected.any():
+                counts = np.zeros(self.wave.shape, dtype=np.int32)
+                variance = np.zeros(self.wave.shape)
+                for fiber in np.flatnonzero(self.selected):
+                    valid = np.isfinite(self.cube[index, fiber])
+                    counts += valid
+                    variance[valid] += self.spectrum_error[fiber, valid].astype(float)**2
+                error = np.divide(np.sqrt(variance), counts, out=np.full(variance.shape, np.nan),
+                                  where=counts > 0)
+        flux = observed.get_ydata()
+        self._error_band = self.ax_spec.fill_between(
+            self.wave, flux - error, flux + error,
+            where=np.isfinite(flux) & np.isfinite(error) & (error > 0),
+            color='gray', alpha=0.3, zorder=1, label=label)
 
     def draw_spectrum(self, reset_x: bool = False) -> None:
         ax = self.ax_spec
@@ -1242,6 +1402,7 @@ class DAPViewApp(tk.Tk):
         for i, line in enumerate(self._spec_lines):
             on = self.chan_vars[i].get() if i < len(self.chan_vars) else True
             line.set_visible(on and self._group_shown(self.chan_names[i]))
+        self._draw_error_band(spec)
         for artist in self._component_artists:
             artist.remove()
         self._component_artists = []
@@ -1250,6 +1411,8 @@ class DAPViewApp(tk.Tk):
             self._component_artists = component_markers(ax,self.cols,self.current_fiber)
         for panel in (ax, self.ax_residual):
             handles = [ln for ln in self._spec_lines if ln.axes is panel and ln.get_visible()]
+            if panel is ax and self._error_band is not None:
+                handles.append(self._error_band)
             if handles:
                 panel.legend(handles=handles, loc='upper right', fontsize=8,
                              ncol=min(4, len(handles)))

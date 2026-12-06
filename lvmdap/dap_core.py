@@ -725,12 +725,12 @@ def add_best_global_quality(tab_best, wl, gas, model, errors, bad_pixels):
     return tab_best
 
 
-def adopt_best_model_planes(planes, model):
-    """Replace joint, residual and gas-subtracted planes using BEST gas.
+def adopt_best_model_planes(planes, model, *, secondary=None):
+    """Build the total and residual from the adopted BEST gas components.
 
     MODEL order: 0=observed, 1=stellar, 2=joint, 3=gas input,
     4=joint residual, 5=gas-subtracted, 6=NP gas, 7=PEK/PM gas,
-    8=BEST gas. Preserve every other original plane unchanged.
+    8=primary BEST gas. Preserve every other original plane unchanged.
     """
     data = np.asarray(planes)
     if data.ndim not in (2, 3) or data.shape[0] not in (8, 9):
@@ -741,13 +741,41 @@ def adopt_best_model_planes(planes, model):
         gas_best = np.asarray(model)
     if gas_best.shape != data.shape[1:]:
         raise ValueError(f'BEST gas shape {gas_best.shape} != MODEL {data.shape[1:]}')
+    secondary_gas = None
+    if secondary is not None:
+        secondary_gas = np.asarray(secondary)
+        if data.ndim == 2:
+            secondary_gas = secondary_gas.reshape(-1)
+        if secondary_gas.shape != gas_best.shape:
+            raise ValueError(f'Secondary gas shape {secondary_gas.shape} != MODEL {gas_best.shape}')
     if data.shape[0] == 8:
         data = np.concatenate((data, np.empty_like(data[2:3])), axis=0)
     data[8] = gas_best
     data[2] = data[1] + data[8]
-    data[4] = data[0] - data[2]
     data[5] = data[0] - data[8]
+    data[4] = data[0] - data[2]
+    if secondary_gas is not None:
+        include_secondary_model(data, secondary_gas)
     return data
+
+
+def include_secondary_model(data, secondary):
+    """Update MODEL planes where secondary gas contributes, in current units."""
+    affected = (secondary != 0) & ~np.isnan(data[0])
+    stellar = data[1][affected]
+    primary = data[8][affected]
+    second = secondary[affected]
+    observed = data[0][affected]
+    total = stellar + primary + second
+    data[2][affected] = total
+    data[4][affected] = observed - total
+    data[5][affected] = observed - primary - second
+
+
+def append_primary_model(data, header):
+    """Append the primary-only total to a full MODEL product."""
+    header[f'NAME{data.shape[0]}'] = 'mod_primary_best'
+    return np.concatenate((data, (data[1] + data[8])[None]), axis=0)
 
 
 # Output-only diagnostics.  These routines never change fitted parameters,
@@ -1793,6 +1821,11 @@ def parse_dap_arguments(cmd_args=None):
         const=True,
         default=False,
         help="Enable full verbose output (True/False)"
+    )
+
+    parser.add_argument(
+        '--output-profile', '--output_profile', choices=('full', 'compact'),
+        help='FITS output profile (default: full with debug, otherwise compact)',
     )
 
     # ---------------------------------------------------------

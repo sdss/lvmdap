@@ -51,6 +51,10 @@ from tkinter import filedialog, messagebox, ttk
 
 import numpy as np
 from astropy.io import fits
+from lvmdap.production_products import (
+    COMPACT_DERIVED, compact_model_derived, legacy_component_column,
+)
+
 from astropy.table import Table
 from astropy.wcs import WCS
 
@@ -92,9 +96,13 @@ def _read_dap_simple(dap_file: str) -> Table:
     with fits.open(dap_file, memmap=True) as hdul:
         tab = Table(hdul['PT'].data)
         ids = _text(tab['id'])
-        for ext in ('RSP', 'NP_ELINES_B', 'NP_ELINES_R', 'NP_ELINES_I',
-                    'PM_ELINES_B', 'PM_ELINES_R', 'PM_ELINES_I',
-                    'PEK_ELINES_B', 'PEK_ELINES_R', 'PEK_ELINES_I', 'ELINES_SIGMA_CHI'):
+        extensions = ('RSP', 'NP_ELINES_B', 'NP_ELINES_R', 'NP_ELINES_I',
+                      'PM_ELINES_B', 'PM_ELINES_R', 'PM_ELINES_I',
+                      'PEK_ELINES_B', 'PEK_ELINES_R', 'PEK_ELINES_I', 'ELINES_SIGMA_CHI')
+        compact = hdul[0].header.get('OUTPROF') == 'compact'
+        if compact:
+            extensions += tuple(h.name for h in hdul if '_ELINES_' in h.name)
+        for ext in extensions:
             if ext not in hdul:
                 continue
             t = Table(hdul[ext].data)
@@ -109,6 +117,10 @@ def _read_dap_simple(dap_file: str) -> Table:
                 ok = rows >= 0
                 v[ok] = np.asarray(t[c], dtype=float)[rows[ok]]
                 name = f'{c}_st' if ext == 'RSP' else c
+                if compact:
+                    name = legacy_component_column(name)
+                    if name in tab.colnames:
+                        continue
                 tab[name if name not in tab.colnames else c] = v
     return tab
 
@@ -155,11 +167,16 @@ def read_model(model_file: str) -> tuple[np.ndarray, np.ndarray, list[str], int]
         cube = np.asarray(hdul[0].data, dtype=np.float32)
         pek = np.asarray(hdul['PEK_MODEL'].data, dtype=np.float32) if 'PEK_MODEL' in hdul else None
     if cube.ndim == 2:
-        cube = cube[np.newaxis]
+        cube = (cube[:, np.newaxis, :] if hdr.get('NAME0') == 'org_spec'
+                and ('INTWGT' in hdr or 'NFIBERS' in hdr) else cube[np.newaxis])
     nchan, _, nwave = cube.shape
     crpix = hdr.get('CRPIX1', 1.0)
     wave = hdr['CRVAL1'] + hdr['CDELT1'] * (np.arange(nwave) - (crpix - 1))
     names = [str(hdr.get(f'NAME{i}', f'chan{i}')) for i in range(nchan)]
+
+    if hdr.get('OUTPROF') == 'compact':
+        cube = np.concatenate((cube, np.stack(compact_model_derived(cube, names))))
+        names.extend(COMPACT_DERIVED)
 
     if pek is None or pek.shape != cube.shape[1:]:
         return wave, cube, names, 0
@@ -1272,6 +1289,9 @@ class LazyModel:
                         self.extra_names.append('mod_pek_spec')
                         if 'org_spec' in self.names:
                             self.extra_names.append('res_pek_spec')
+            self.compact = hdr.get('OUTPROF') == 'compact'
+            if self.compact:
+                self.names.extend(COMPACT_DERIVED)
             self.names += self.extra_names
             self.n_pek = len(self.extra_names)
             self.shape = (len(self.names), *self.base.shape[1:])
@@ -1295,7 +1315,11 @@ class LazyModel:
     def _channels(self, rows, wstart=None, wstop=None) -> np.ndarray:
         """Build the requested small chunk, including optional derived PEK planes."""
         wave = slice(None) if wstart is None else slice(wstart, wstop)
-        base = np.asarray(self.base[:, rows, wave], dtype=np.float64)
+        samples = self.base[:, rows, wave]
+        base = np.asarray(samples, dtype=np.float64)
+        if self.compact:
+            derived = compact_model_derived(samples, self.names)
+            base = np.concatenate((base, np.stack(derived)), axis=0)
         # Integer row selections return (n_chan, n_wave); vector row selections
         # return (n_chan, n_rows, n_wave).
         if self.pek is None:

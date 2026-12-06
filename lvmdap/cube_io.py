@@ -355,13 +355,28 @@ def _make_parameter_hdu(name, table, xpix, ypix, full_nx, full_ny, celestial,
 def write_dap_parameter_cubes(path, source_cube, pt, tables, *,
                               primary_header=None, info=None,
                               avg_param_stats=None, avg_el_fit_qa=None,
-                              bad_pixel_mask=None, output_precision=64):
+                              bad_pixel_mask=None, output_precision=64,
+                              output_profile='full', gaia_hdus=()):
     """Write spatial parameter cubes and an explicit catalogue of every plane.
 
     `tables` maps FITS extension names (RSP, COEFFS, NP_ELINES_B, ...)
     to DAP Tables. Spatial pixel addresses come exclusively from the PT.
     The source 3D cube WCS is copied as 2D celestial WCS per parameter HDU.
     """
+    from lvmdap.production_products import (
+        compact_average_rows, compact_parameter_tables, stamp_product,
+    )
+
+    if output_profile == 'compact':
+        tables = compact_parameter_tables(tables)
+        by_id = {fiber: i for i, fiber in enumerate(np.char.strip(np.asarray(pt['id'], dtype=str)))}
+        if len(by_id) != len(pt):
+            raise ValueError('PT contains duplicate fiber IDs')
+        avg_el_fit_qa = None
+        if avg_param_stats is not None:
+            keep = compact_average_rows(avg_param_stats['source'], avg_param_stats['parameter'])
+            avg_param_stats = avg_param_stats[keep]
+
     original = fits.getheader(source_cube, 0)
     source_wcs = WCS(original)
     celestial = source_wcs.celestial.to_header(relax=True)
@@ -374,6 +389,7 @@ def write_dap_parameter_cubes(path, source_cube, pt, tables, *,
     if len(np.unique(ypix * nx + xpix)) != len(pt):
         raise ValueError('PT contains duplicate cube spaxel coordinates')
     hdr = fits.Header() if primary_header is None else primary_header.copy()
+    stamp_product(hdr, output_profile)
     hdr['CUBEMODE'] = True
     hdr['CUBENX'] = nx
     hdr['CUBENY'] = ny
@@ -393,10 +409,20 @@ def write_dap_parameter_cubes(path, source_cube, pt, tables, *,
     try:
         fits.PrimaryHDU(header=hdr).writeto(tempfile_path, overwrite=True)
         for name, tab in tables.items():
+            plane_x, plane_y = xpix, ypix
+            if output_profile == 'compact' and name.endswith('_C02'):
+                # Accepted secondary tables are sparse and carry their own IDs.
+                identifiers = np.char.strip(np.asarray(tab['id'], dtype=str))
+                rows = np.array([by_id[fiber] for fiber in identifiers], dtype=np.intp)
+                if len(np.unique(rows)) != len(rows):
+                    raise ValueError(f'{name}: duplicate secondary fiber IDs')
+                plane_x, plane_y = xpix[rows], ypix[rows]
             hdu, fields, encodings = _make_parameter_hdu(
-                name, tab, xpix, ypix, nx, ny, celestial,
+                name, tab, plane_x, plane_y, nx, ny, celestial,
                 coeffs=(name == 'COEFFS'))
             if hdu is not None:
+                if output_profile == 'compact' and '_ELINES_' in name and 'MWRESULT' in hdr:
+                    hdu.header['MW'] = int(hdr['MWRESULT']) == int(name[-2:])
                 fits.append(tempfile_path, hdu.data, header=hdu.header)
                 index.extend(fields)
                 cats.extend(encodings)
@@ -429,6 +455,11 @@ def write_dap_parameter_cubes(path, source_cube, pt, tables, *,
             append_table(avg_el_fit_qa, 'AVG_EL_FIT_QA')
         if info is not None:
             fits.append(tempfile_path, info.data, header=info.header)
+        if output_profile == 'compact':
+            for hdu in gaia_hdus:
+                if hdu.name in {'GAIA_FIBER', 'GAIA_PT'}:
+                    hdu = cast_output_table(hdu, output_precision)
+                    fits.append(tempfile_path, hdu.data, header=hdu.header)
         if destination.endswith('.gz'):
             # An atomic rename avoids an incomplete final .gz on failure.
             temp_gz = tempfile_path + '.gz'
