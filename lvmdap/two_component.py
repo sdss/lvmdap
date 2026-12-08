@@ -317,6 +317,7 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
                       hdr, args, primary_tables, velocities, kinds, scores, seeds, el_clusters, bounds=(-np.inf,np.inf), elapsed=None):
     """Replace qualifying primary fibers and create sparse secondary tables."""
     from lvmdap.dap_core import create_best_emission_model
+    from lvmdap import memory_diagnostics as _mem
 
     from collections import defaultdict
     if elapsed is None:
@@ -452,6 +453,15 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
         for j in np.flatnonzero(~strong):
             best0[f'blend_{keys[j]}']=[flags[0][j]]
         if not pair: continue
+        trace_secondary = _mem.enabled() and (
+            not secondary_tables or len(secondary_tables.get('BEST', ())) % _mem.every() == 0)
+        if trace_secondary:
+            _mem.report(f'before_secondary_fiber_{i+1}', arrays={
+                'gas': gas, 'error': error, 'lsf': lsf, 'stellar': stellar, 'bad': bad,
+                'secondary_model': model, 'current_primary_BEST': best0,
+                'primary_NP': primary_tables[0], 'primary_PM': primary_tables[1],
+                'primary_PEK': primary_tables[2],
+            }, lists={'primary_BEST_rows': list(primary_best.values()), **secondary_tables})
         started=perf_counter()
         if not joint_pair:
             best1_input=gas[i]-create_best_emission_model(wave,best0)[0]
@@ -481,6 +491,9 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
                 if 'fiberid' in pt.colnames and 'fiberid' not in row.colnames:
                     row['fiberid']=[pt['fiberid'][i]]
                 secondary_tables.setdefault(name,[]).append(row)
+        if trace_secondary:
+            _mem.report(f'after_secondary_fiber_{i+1}', arrays={'secondary_model': model},
+                        lists=secondary_tables)
         elapsed['secondary_loop']+=perf_counter()-started
     pt['primary_seed_fallback']=fallback_rows
     if args.secondary:

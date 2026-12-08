@@ -1429,12 +1429,24 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             multicomp_velocities = np.full((len(tab_PT),3),np.nan)
             multicomp_kinds = np.zeros(multicomp_velocities.shape,bool)
             multicomp_scores = multicomp_velocities.copy()
+        _mem.report('before_component_loop', arrays={
+            'rss_flux': rss_flux, 'rss_eflux': rss_eflux, 'LSF_rss': LSF_rss,
+            'bad_pixels': bad_pixels, 'output_model': output_model,
+            'best_input_gas': best_input_gas, 'pek_model': pek_model,
+            'tab_rsp': tab_rsp, 'tab_coeffs': tab_coeffs,
+            'tab_fe': tab_fe, 'tab_PM': tab_PM, 'tab_PEK': tab_PEK, 'tab_best': tab_best,
+        })
         component_start = perf_counter()
         changed,second_tables,second_model,tallies,keys = run_two_component(
             wl__w,best_input_gas,rss_eflux,stage_lsf,output_model[1],bad_pixels,
             tab_el,configured_strong_lines,tab_PT,hdr_flux,args,(tab_fe,tab_PM,tab_PEK),
             multicomp_velocities,multicomp_kinds,multicomp_scores,seeds,el_clusters,
             bounds=primary_bounds,elapsed=stage_times)
+        _mem.report('after_component_loop', arrays={
+            'output_model': output_model, 'best_input_gas': best_input_gas,
+            'second_model': second_model, 'tab_best': tab_best,
+            'secondary_BEST': second_tables.get('BEST'),
+        }, lists={'changed_primary_rows': list(changed.values())} if _mem.enabled() else None)
         stage_times['component_loop_total'] += perf_counter()-component_start
         args.primary_seed_fallback_n = int(np.count_nonzero(tab_PT['primary_seed_fallback']))
         output_start = perf_counter()
@@ -1531,6 +1543,10 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
                 ('gas_model_best_seq',create_best_emission_model(wl__w,tab_best)),
                 ('gas_model_second_seq',second_model.copy()),
             ))
+            _mem.report('before_joint_refine', arrays={
+                'output_model': output_model, 'best_input_gas': best_input_gas,
+                'second_model': second_model, 'tab_best': tab_best, 'secondary_BEST': sec,
+            })
             qa=step3.refine(wl__w,best_input_gas,rss_eflux,bad_pixels,output_model[1],
                             tab_PT,tab_el,tab_best,tab_PEK,second_tables,prior_best,prior_sec,win,capped,args)
             step3_hdus.append(fits.BinTableHDU(qa,name='REFINE_QA'))
@@ -1559,6 +1575,10 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             hdu_info = fits.BinTableHDU(tab_vstack([Table(hdu_info.data), extra]), name='INFO')
         for k,value in step3_info.items():
             hdr_0['HIERARCH '+k]=str(value) if isinstance(value,float) and not np.isfinite(value) else value
+        _mem.report('after_step3', arrays={
+            'output_model': output_model, 'best_input_gas': best_input_gas,
+            'second_model': second_model, 'tab_best': tab_best, 'secondary_BEST': sec,
+        })
         stage_times['step3_total'] = perf_counter()-step3_start
     gas_model_best = create_best_emission_model(wl__w, tab_best)
     add_best_global_quality(
