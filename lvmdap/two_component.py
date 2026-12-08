@@ -3,8 +3,9 @@
 from time import perf_counter
 
 import numpy as np
-from astropy.table import Table, vstack
+from astropy.table import Table
 
+from lvmdap.table_accumulator import TableAccumulator
 from lvmdap.component_scan import C_KMS, HALPHA
 from lvmdap.linked_line_fitter import fit_linked_lines
 from lvmdap.multicomp_continuum import line_windows
@@ -313,9 +314,20 @@ def _remove_outside_prior(table, keys, suffix, bounds):
 
 
 
+def _copy_primary_best(target, index, row):
+    for name in row.colnames:
+        if name not in target.colnames:
+            target[name] = np.zeros(len(target), dtype=row[name].dtype)
+        target[name][index] = row[name][0]
+
+
 def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, pt,
-                      hdr, args, primary_tables, velocities, kinds, scores, seeds, el_clusters, bounds=(-np.inf,np.inf), elapsed=None):
-    """Replace qualifying primary fibers and create sparse secondary tables."""
+                      hdr, args, primary_tables, velocities, kinds, scores, seeds, el_clusters, bounds=(-np.inf,np.inf), elapsed=None, *, best_table=None):
+    """Replace qualifying primary fibers and create sparse secondary tables.
+
+    With best_table, update it in place and return the changed-row count.
+    Callers without a destination receive the historical mapping of BEST rows.
+    """
     from lvmdap.dap_core import create_best_emission_model
     from lvmdap import memory_diagnostics as _mem
 
@@ -337,8 +349,18 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
     second_only=detected.copy()
     nlines=np.zeros(len(pt),int)
     fallback_rows=np.zeros(len(pt),bool)
-    primary_best={}
-    secondary_tables={}
+    primary_best = {} if best_table is None else None
+    n_changed = 0
+
+    def save_primary(index, row):
+        nonlocal n_changed
+        if best_table is None:
+            primary_best[index] = row
+        else:
+            _copy_primary_best(best_table, index, row)
+        n_changed += 1
+
+    secondary_tables = {}
     model=np.zeros_like(gas,dtype=np.float32) if args.secondary else None
     totals=np.zeros(len(catalog),int)
     suffixes=('','_pm','_pek')
@@ -361,8 +383,9 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
                 changed |= bool(np.any(heii_ratio_limit(row,suffix,ratio)))
                 changed |= _remove_outside_prior(row,keys,suffix,bounds)
             if changed:
-                primary_best[i]=_best(wave,gas[i],error[i],bad[i],catalog,pm_groups,
-                                      flag,rows,ratio,priority,retain_partial=retain_partial)
+                best0 = _best(wave,gas[i],error[i],bad[i],catalog,pm_groups,
+                              flag,rows,ratio,priority,retain_partial=retain_partial)
+                save_primary(i, best0)
                 for dst,src in zip(primary_tables,rows):
                     for key in src.colnames:
                         if key not in dst.colnames: dst[key]=np.zeros(len(pt),dtype=src[key].dtype)
@@ -445,23 +468,23 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
         best0=_best(wave,best0_input,error[i],p_bad,catalog,pm_groups,flags[0],rows0,ratio,priority,
                     retain_partial=retain_partial)
         elapsed['primary_BEST']+=perf_counter()-started
-        primary_best[i]=best0
         for name,suffix,dst,src in zip(('NP','PM','PEK'),suffixes,primary_tables,rows0):
             for key in src.colnames:
                 if key not in dst.colnames: dst[key]=np.zeros(len(pt),dtype=src[key].dtype)
                 dst[key][i]=src[key][0]
         for j in np.flatnonzero(~strong):
             best0[f'blend_{keys[j]}']=[flags[0][j]]
+        save_primary(i, best0)
         if not pair: continue
         trace_secondary = _mem.enabled() and (
-            not secondary_tables or len(secondary_tables.get('BEST', ())) % _mem.every() == 0)
+            not secondary_tables or secondary_tables['BEST'].memory_summary()['rows'] % _mem.every() == 0)
         if trace_secondary:
             _mem.report(f'before_secondary_fiber_{i+1}', arrays={
                 'gas': gas, 'error': error, 'lsf': lsf, 'stellar': stellar, 'bad': bad,
                 'secondary_model': model, 'current_primary_BEST': best0,
                 'primary_NP': primary_tables[0], 'primary_PM': primary_tables[1],
                 'primary_PEK': primary_tables[2],
-            }, lists={'primary_BEST_rows': list(primary_best.values()), **secondary_tables})
+            }, lists=secondary_tables)
         started=perf_counter()
         if not joint_pair:
             best1_input=gas[i]-create_best_emission_model(wave,best0)[0]
@@ -490,7 +513,10 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
             if row is not None:
                 if 'fiberid' in pt.colnames and 'fiberid' not in row.colnames:
                     row['fiberid']=[pt['fiberid'][i]]
-                secondary_tables.setdefault(name,[]).append(row)
+                if name not in secondary_tables:
+                    secondary_tables[name] = TableAccumulator(
+                        batch_size=8, metadata_conflicts='silent')
+                secondary_tables[name].append(row)
         if trace_secondary:
             _mem.report(f'after_secondary_fiber_{i+1}', arrays={'secondary_model': model},
                         lists=secondary_tables)
@@ -502,8 +528,8 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
         pt['second_vel_det'].unit='km/s'
         pt['second_halpha_only']=second_only
         pt['second_nlines']=nlines
-    return primary_best,{name:vstack(rows,metadata_conflicts='silent')
-                         for name,rows in secondary_tables.items()},model,totals,keys
+    result = primary_best if best_table is None else n_changed
+    return result, {name: rows.finish() for name, rows in secondary_tables.items()}, model, totals, keys
 
 
 def _as_best_model(table, suffix):

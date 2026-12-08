@@ -1120,10 +1120,12 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     tab_elines = TableAccumulator(batch_size=64)
     tab_PM = TableAccumulator(batch_size=64)
     tab_fe = TableAccumulator(batch_size=64)
-    output_model = []
-    gas_spectra_for_pek = []
+    output_model = None
+    gas_spectra_for_pek = None
     halpha_velocity_checks = []  # in-memory diagnostics, no files
     nspec = len(rss_flux)
+    if getattr(args, 'fit_PEK', True):
+        gas_spectra_for_pek = np.empty((nspec, len(wl__w)), dtype=float)
     if stage1: rss_start = perf_counter()
     for i, (f__w, ef__w) in enumerate(zip(rss_flux, rss_eflux)):
         if _mem.enabled() and (i % _mem.every() == 0 or i+1 == nspec):
@@ -1201,14 +1203,14 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         tab_fe.append(tab_i_fe)
         # Keep FIT3D/RSP/PEK calculations in their original precision;
         # store each completed MODEL fiber as float32 to halve cube RAM.
-        output_model.append(np.asarray(hdu_i_sps[0].data, dtype=np.float32))
-        if getattr(args, 'fit_PEK', True):
-            # Fit PEK to the observed flux minus the FINAL stellar model.
-            # The stored 'res_ssp' is stale after continuum correction.
-            gas_spectra_for_pek.append(
-                (np.asarray(f__w, float) -
-                 np.asarray(SPS.spectra['model_ssp_min'], float)).copy()
-            )
+        model_fiber = hdu_i_sps[0].data
+        if output_model is None:
+            output_model = np.empty((nspec, *model_fiber.shape), dtype=np.float32).swapaxes(0, 1)
+        output_model[:, i, :] = model_fiber
+        if gas_spectra_for_pek is not None:
+            # PEK uses the final stellar model; res_ssp can be stale.
+            gas_spectra_for_pek[i] = (np.asarray(f__w, float) -
+                                      np.asarray(SPS.spectra['model_ssp_min'], float))
         if _mem.enabled() and (i % _mem.every() == 0 or i+1 == nspec):
             _mem.report(f'rss_fiber_{i+1}_of_{nspec}',
                 arrays={'last_model_hdu': hdu_i_sps[0].data, 'fitted_flux': f__w,
@@ -1306,11 +1308,9 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
 
 
     _mem.report('after_rss_table_stack', arrays={'tab_rsp': tab_rsp, 'tab_coeffs': tab_coeffs, 'tab_elines': tab_elines, 'tab_PM': tab_PM, 'tab_fe': tab_fe}, lists={'output_model': output_model, 'gas_spectra_for_pek': gas_spectra_for_pek}, sps=SPS)
-    output_model = np.asarray(output_model)
-    output_model = np.swapaxes(output_model, 1, 0)  # (n_plane, n_fiber, n_wave)
     # Apply the ORIGINAL mask to every plane only AFTER all computations.
-    if output_model.ndim != 3 or output_model.shape[1:] != bad_pixels.shape:
-        raise ValueError(f'MODEL shape {output_model.shape} is inconsistent '
+    if output_model is None or output_model.shape[1:] != bad_pixels.shape:
+        raise ValueError(f'MODEL shape {getattr(output_model, "shape", None)} is inconsistent '
                          f'with MASK shape {bad_pixels.shape}')
     output_model[:, bad_pixels] = np.nan
 
@@ -1335,7 +1335,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     pek_model = None
     if getattr(args, 'fit_PEK', True):
         tab_PEK, pek_model = fit_pek_rss(
-            gas_spectrum=np.asarray(gas_spectra_for_pek),
+            gas_spectrum=gas_spectra_for_pek,
             error_spectrum=rss_eflux,
             vel_interp=vel_map_Ha_interp,
             disp_interp=disp_map_Ha_interp,
@@ -1366,7 +1366,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             verbose=args.verbose,
         )
         add_emission_fit_quality(
-            tab_PEK, wl__w, np.asarray(gas_spectra_for_pek), pek_model,
+            tab_PEK, wl__w, gas_spectra_for_pek, pek_model,
             rss_eflux, bad_pixel_mask=bad_pixels, suffix='_pek')
         add_gas_sigma_kms(tab_PEK, wl__w, LSF_rss, suffix='_pek')
         tab_PEK_B, tab_PEK_R, tab_PEK_I = split_fe_table(
@@ -1441,21 +1441,16 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             wl__w,best_input_gas,rss_eflux,stage_lsf,output_model[1],bad_pixels,
             tab_el,configured_strong_lines,tab_PT,hdr_flux,args,(tab_fe,tab_PM,tab_PEK),
             multicomp_velocities,multicomp_kinds,multicomp_scores,seeds,el_clusters,
-            bounds=primary_bounds,elapsed=stage_times)
+            bounds=primary_bounds,elapsed=stage_times,best_table=tab_best)
         _mem.report('after_component_loop', arrays={
             'output_model': output_model, 'best_input_gas': best_input_gas,
             'second_model': second_model, 'tab_best': tab_best,
             'secondary_BEST': second_tables.get('BEST'),
-        }, lists={'changed_primary_rows': list(changed.values())} if _mem.enabled() else None)
+        })
+        print(f'# Stage 1 BEST rows updated in place: {changed}')
         stage_times['component_loop_total'] += perf_counter()-component_start
         args.primary_seed_fallback_n = int(np.count_nonzero(tab_PT['primary_seed_fallback']))
         output_start = perf_counter()
-        for j,(i,row) in enumerate(changed.items()):
-            for name in row.colnames:
-                if name not in tab_best.colnames:
-                    tab_best[name] = np.zeros(len(tab_PT),dtype=row[name].dtype)
-                tab_best[name][i] = row[name][0]
-            print_progress_bar(j,len(changed),label='Stage 1 BEST assembly')
         if changed:
             from lvmdap.strong_priority import rebuild_model
             for table,suffix in ((tab_fe,''),(tab_PM,'_pm'),(tab_PEK,'_pek')):
@@ -1467,16 +1462,18 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
                     output_model[7] = fitted_model
                 else:
                     pek_model = fitted_model
+        del changed
         stage_times['model_and_BEST_assembly'] += perf_counter()-output_start
         args.blend_lines_n = int(tallies.sum())
         args.blend_affected_lines = ','.join(k for k,n in zip(keys,tallies) if n)
         if secondary:
             print('# Stage 1 negative control: scanning sign-reversed stellar-subtracted RSS')
             negative_start = perf_counter()
-            _,neg_multi,neg_ha,ms,hs = scan_before_continuum(
-                wl__w,-best_input_gas,rss_eflux,bad_pixels,stage_lsf,configured_strong_lines['wl'],
+            negative_signal,neg_multi,neg_ha,ms,hs = scan_before_continuum(
+                wl__w,best_input_gas,rss_eflux,bad_pixels,stage_lsf,configured_strong_lines['wl'],
                 gas_prior*299792.458,half_range=args.multicomp_scan_half_range_kms,
-                halpha_sn=args.multicomp_scan_sn_cut,return_scores=True)
+                halpha_sn=args.multicomp_scan_sn_cut,return_scores=True, negate=True)
+            del negative_signal
             args.secondary_negative_input = 'observed_minus_stellar'
             args.secondary_negative_count = 0
             args.secondary_negative_halpha_only_count = 0
@@ -1565,6 +1562,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             forced_hdu=step3.status_hdu(forced,'FORCED_SEC')
             step3_hdus.append(forced_hdu)
             step3_planes.append(('gas_model_forced',model))
+            del latest, model
         # Replace explicitly supplied Step 3 config rows with effective values.
         prior=Table(hdu_info.data)
         keep=np.array([k not in step3_info for k in prior['param']])
@@ -1580,6 +1578,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             'second_model': second_model, 'tab_best': tab_best, 'secondary_BEST': sec,
         })
         stage_times['step3_total'] = perf_counter()-step3_start
+    if stage1:
+        del stage_lsf
     gas_model_best = create_best_emission_model(wl__w, tab_best)
     add_best_global_quality(
         tab_best, wl__w, best_input_gas, gas_model_best, rss_eflux, bad_pixels)

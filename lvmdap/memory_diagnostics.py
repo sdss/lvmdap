@@ -108,6 +108,20 @@ def _table_bytes(table):
         return None
 
 
+def _report_table_objects(stage, name, sequence):
+    tables = columns = shallow_bytes = 0
+    for table in sequence:
+        if not hasattr(table, 'colnames'):
+            continue
+        tables += 1
+        columns += len(table.columns)
+        shallow_bytes += (sys.getsizeof(table) + sys.getsizeof(table.columns)
+                          + sum(sys.getsizeof(column) for column in table.columns.values()))
+    if tables:
+        print(f'# MEM_OBJECTS {stage} {name} tables={tables} columns={columns} '
+              f'shallow_MiB={shallow_bytes / 1048576:.2f}', flush=True)
+
+
 def report(stage, arrays=None, lists=None, sps=None, max_arrays=16):
     if not _ENABLED:
         return
@@ -150,6 +164,8 @@ def report(stage, arrays=None, lists=None, sps=None, max_arrays=16):
                       f'chunks={stats["chunks"]} '
                       f'pending_tables={stats["pending_tables"]} '
                       f'batch_size={stats["batch_size"]}', flush=True)
+                if hasattr(seq, 'profile_tables'):
+                    _report_table_objects(stage, name, seq.profile_tables())
                 continue
             try:
                 length = len(seq)

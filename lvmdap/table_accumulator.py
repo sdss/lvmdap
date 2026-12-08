@@ -19,10 +19,11 @@ class TableAccumulator:
     intentionally avoided: each compact batch is joined only at the end.
     """
 
-    def __init__(self, batch_size=64):
+    def __init__(self, batch_size=64, *, metadata_conflicts="warn"):
         if not isinstance(batch_size, int) or batch_size < 1:
             raise ValueError('batch_size must be a positive integer')
         self._batch_size = batch_size
+        self._metadata_conflicts = metadata_conflicts
         self._pending = []
         self._chunks = []
         self._nrows = 0
@@ -32,7 +33,7 @@ class TableAccumulator:
         self._nrows += len(table)
         if len(self._pending) >= self._batch_size:
             # Release the original per-fiber Tables after one compact vstack.
-            chunk = tab_vstack(self._pending, join_type='outer')
+            chunk = tab_vstack(self._pending, join_type='outer', metadata_conflicts=self._metadata_conflicts)
             self._chunks.append(chunk)
             self._pending.clear()
 
@@ -40,11 +41,16 @@ class TableAccumulator:
         # Calling Astropy on the full *sequence of compact chunks*, rather
         # than growing a master table at every iteration, avoids O(N^2)
         # reallocation. The final stack also handles the last partial batch.
-        result = tab_vstack([*self._chunks, *self._pending], join_type='outer')
+        result = tab_vstack([*self._chunks, *self._pending], join_type='outer', metadata_conflicts=self._metadata_conflicts)
         self._pending.clear()
         self._chunks.clear()
         self._nrows = 0
         return result
+
+    def profile_tables(self):
+        """Iterate live tables for an opt-in object-overhead checkpoint."""
+        yield from self._chunks
+        yield from self._pending
 
     def memory_summary(self):
         """Constant-time counters for optional memory diagnostics."""

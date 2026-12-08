@@ -15,11 +15,13 @@ MASK_DEFAULTS = {
 
 
 def scan_before_continuum(wave, spectra, errors, bad, lsf, strong, prior, *,
-                          half_range, halpha_sn, return_scores=False):
+                          half_range, halpha_sn, return_scores=False, negate=False):
     """Subtract a broad median trend solely for peak discovery."""
     window = 2 * int(np.ceil(100 / np.median(np.diff(wave)) / 2)) + 1
     signal = np.full_like(spectra, np.nan, dtype=float)
     for i, spectrum in enumerate(spectra):
+        if negate:
+            spectrum = -spectrum
         valid = np.isfinite(spectrum) & ~bad[i]
         if valid.sum() < 2:
             continue
