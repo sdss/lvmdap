@@ -5870,7 +5870,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
                         # Decision 5: Ca H&K centres the joint RSP velocity search.
                         half_width = 30.0 / __c__
                         z_fit_min, z_fit_max = z - half_width, z + half_width
-                        z_fit_step = float(args.redshift[1])
+                        z_fit_step = half_width / 5
 
     if fixed_stellar_redshift:
         z_fit_min = z_fit_max = z

@@ -45,7 +45,7 @@ class IntegratedStellarRedshiftTest(unittest.TestCase):
         self.assertAlmostEqual(opts['input_redshift'] * dap_core.__c__, ca_velocity)
         self.assertAlmostEqual(opts['min_redshift'] * dap_core.__c__, ca_velocity - 30.)
         self.assertAlmostEqual(opts['max_redshift'] * dap_core.__c__, ca_velocity + 30.)
-        self.assertEqual(opts['delta_redshift'], step)
+        self.assertAlmostEqual(opts['delta_redshift'] * dap_core.__c__, 30. / 5.)
         self.assertTrue(opts['strict_redshift_bounds'])
         self.assertFalse(opts['fit_gas'])
         np.testing.assert_array_equal(rsp.call_args.args[1], flux)
