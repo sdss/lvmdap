@@ -692,6 +692,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     m_second_tables = {}
     m_extra_planes = []
     m_refine_qa = None
+    m_calibration = {}
     if secondary and not args.in_cube:
         from lvmdap import step3_refine as step3
         from lvmdap.two_component import run_two_component
@@ -736,6 +737,9 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             m_args.multicomp_scipy_experiment = str_to_bool(
                 getattr(args, 'multicomp_scipy_experiment', True))
             m_args.multicomp_analytic_errors = hasattr(step3, 'refinement_errors')
+            m_calibration = step3.joint_flux_calibration(m_args)
+            for key, value in m_calibration.items():
+                hdu_m_sps[0].header['HIERARCH ' + key] = value
             m_extra_planes.extend((
                 ('gas_model_best_seq', create_best_emission_model(wl__w, tab_m_best)[0]),
                 ('gas_model_second_seq', m_second_model[0].copy()),
@@ -880,7 +884,16 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         for band, table in zip(('B', 'R', 'I'), bands):
             hdu_m_dap.extend(split_fits_emission_hdus(
                 table, f'{method}_ELINES_{band}'))
-    hdu_m_dap.append(hdu_info)
+    if m_calibration:
+        previous = Table(hdu_info.data)
+        keep = np.array([key not in m_calibration for key in previous['param']])
+        rows = Table(rows=[(key, str(value)) for key, value in m_calibration.items()],
+                     names=('param', 'value'))
+        hdu_m_dap.append(fits.BinTableHDU(tab_vstack([previous[keep], rows]), name='INFO'))
+        for key, value in m_calibration.items():
+            hdu_m_hdr_0.header['HIERARCH ' + key] = value
+    else:
+        hdu_m_dap.append(hdu_info)
     coverage = fits.ImageHDU(data=int_nvalid.astype(np.int32), name='NVALID')
     for key in ('CRPIX1', 'CRVAL1', 'CDELT1', 'CTYPE1', 'CUNIT1'):
         if key in hdr_flux:
@@ -1664,6 +1677,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
                 getattr(args, 'multicomp_scipy_experiment', True))
             args.multicomp_analytic_errors = True
             step3_info.update(
+                **step3.joint_flux_calibration(args),
                 joint_error_model='analytic_residual_scaled',
                 multicomp_optimizer='scipy' if args.multicomp_scipy_experiment else 'grid',
                 multicomp_method='bounded_joint', pek_flux_lower_nsigma=args.pek_flux_lower_nsigma)

@@ -10,6 +10,25 @@ from lvmdap import step3_refine as ref
 
 
 class JointRefineTests(unittest.TestCase):
+    def test_flux_error_calibration_preserves_raw_covariance(self):
+        calibration = ref.joint_flux_calibration(SimpleNamespace(
+            joint_flux_error_scale=2, joint_flux_error_systematic=0.1,
+            joint_flux_error_source='synthetic'))
+        neutral = ref.joint_flux_calibration(SimpleNamespace())
+        self.assertEqual(ref.calibrated_flux_error(3., -40., neutral), 3.)
+        self.assertAlmostEqual(ref.calibrated_flux_error(3., -40., calibration),
+                               np.sqrt(52.))
+        key = 'Halpha_6562.85'
+        table = Table({'id': ['fiber']})
+        ref.store_measurement(table, 0, '_best', key, -40.,
+                              ref.calibrated_flux_error(3., -40., calibration),
+                              0., lambda _: 1.)
+        ref.store_refinement_errors(table, 0, '_best', key, (3., 1., 1.),
+                                    (2., 1., 1.), (4., 1., 1.))
+        self.assertEqual(table[f'flux_{key}_best'][0], -40.)
+        self.assertAlmostEqual(table[f'e_flux_{key}_best'][0], np.sqrt(52.))
+        self.assertEqual(table[f'e_flux_{key}_best_raw'][0], 2.)
+
     def setUp(self):
         self.wave=np.arange(6525.,6600.,.25)
         self.error=np.ones_like(self.wave)*.1

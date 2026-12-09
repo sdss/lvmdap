@@ -16,6 +16,26 @@ DEFAULTS = dict(multicomp_refine=False,multicomp_refine_dv=250.,
                 multicomp_forced_min_anchors=3)
 
 
+def joint_flux_calibration(args):
+    """Return effective calibration settings for the joint flux errors."""
+    scale = float(getattr(args, 'joint_flux_error_scale', 1.0))
+    systematic = float(getattr(args, 'joint_flux_error_systematic', 0.0))
+    source = str(getattr(args, 'joint_flux_error_source', 'neutral_pending_validation'))
+    if not np.isfinite(scale) or scale <= 0 or not np.isfinite(systematic) or systematic < 0:
+        raise ValueError('Joint flux error scale must be positive and systematic fraction non-negative')
+    return dict(joint_flux_error_scale=scale, joint_flux_error_systematic=systematic,
+                joint_flux_error_source=source)
+
+
+def calibrated_flux_error(error, flux, calibration):
+    """Apply the calibration after the residual-scaled analytic uncertainty."""
+    scale = calibration['joint_flux_error_scale']
+    systematic = calibration['joint_flux_error_systematic']
+    if systematic == 0:
+        return scale * error
+    return np.hypot(scale * error, systematic * flux)
+
+
 def coordinates(pt):
     ra,dec = np.deg2rad(pt['ra']),np.deg2rad(pt['dec'])
     return np.column_stack((np.cos(ra)*np.cos(dec),np.sin(ra)*np.cos(dec),np.sin(dec)))
@@ -423,6 +443,7 @@ def store_refinement_errors(table, row, suffix, key, values, raw, sequential):
 
 
 def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped,args):
+    calibration = joint_flux_calibration(args)
     from lvmdap.strong_priority import line_keys
     from lvmdap.pek_tools import _clusters, print_progress_bar
     keys=line_keys(catalog)
@@ -509,6 +530,7 @@ def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped
                     for k in group:
                         key=keys[k]
                         reported = errors[offset] if error_model is None else e_new[0, offset]
+                        reported = calibrated_flux_error(reported, flux[offset], calibration)
                         store_measurement(b,srow,'_best',key,flux[offset],reported,vel[c],cont)
                         if error_model is not None:
                             store_refinement_errors(b,srow,'_best',key,
