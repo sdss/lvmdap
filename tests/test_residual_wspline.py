@@ -1,10 +1,14 @@
 """Synthetic checks for the weighted residual continuum."""
 from types import SimpleNamespace
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
-from lvmdap.dap_core import _residual_continuum, fit_masked_residual_continuum
+from lvmdap.dap_core import (
+    _residual_continuum, _weighted_continuum_mask, fit_masked_residual_continuum,
+)
 
 
 class WeightedSplineTest(unittest.TestCase):
@@ -39,6 +43,37 @@ class WeightedSplineTest(unittest.TestCase):
         fit, scale, _ = self.run_fit(data)
         self.assertEqual(scale, 15)
         np.testing.assert_array_equal(fit, self.run_fit(self.noisy)[0])
+
+    def test_zeroed_and_mask_file_samples_have_no_weight(self):
+        flux = self.trend.copy()
+        flux[100:120] = 0
+        flux[800] = np.nan
+        bad = np.zeros_like(self.mask)
+        bad[200:220] = True
+        file_band = (self.wave >= 4900) & (self.wave <= 4910)
+        expected = self.mask | bad | file_band | ~np.isfinite(flux) | (flux == 0)
+        data = self.noisy.copy()
+        data[expected] = -1000
+        with TemporaryDirectory() as folder:
+            mask_file = Path(folder) / 'mask.txt'
+            mask_file.write_text('4900 4910\n')
+            self.args.mask_file = mask_file
+            self.args.w_range = (self.wave[0], self.wave[-1])
+            for selection in (None, ~file_band):
+                with self.subTest(reused_synthesis=selection is None):
+                    combined = _weighted_continuum_mask(
+                        self.args, self.wave, flux, self.mask, bad, selection)
+                    np.testing.assert_array_equal(combined, expected)
+                    actual, _, _ = _residual_continuum(
+                        self.args, self.wave, data, self.mask, self.error, 11,
+                        bad_pixels=combined)
+                    np.testing.assert_array_equal(
+                        actual, self.run_fit(self.noisy, mask=expected)[0])
+            self.args.smooth_method = 'spline'
+            np.testing.assert_array_equal(
+                self.run_fit(data)[0], _residual_continuum(
+                    self.args, self.wave, data, self.mask, self.error, 11,
+                    bad_pixels=expected)[0])
 
     def test_gap_bias(self):
         sigma_mean = 1. / np.sqrt(np.sum(self.error[self.mask]**-2))

@@ -3682,7 +3682,8 @@ def fit_individual_rss_spectrum(
     list_abs_lines=[3968.469, 3933.663],
     adopt_st_z = True,
     SN_cut_st_z = 10,
-    verbose = False
+    verbose = False,
+    bad_pixel_mask=None,
 ):
     """Fit one RSS spectrum and return its DAP products.
 
@@ -3891,9 +3892,12 @@ def fit_individual_rss_spectrum(
     # 4. Correct low-frequency stellar continuum residuals.
     # ------------------------------------------------------------
     model_uncorr = np.asarray(SPS.spectra['model_ssp_min_uncorr'], dtype=float)
+    spline_mask = _weighted_continuum_mask(
+        args, wl, flux, stellar_emission_mask, bad_pixel_mask,
+        SPS.spectra.get('sel_wl'))
     res_smooth, smooth_scale, smooth_nclip = _residual_continuum(
         args, wl, spec_stellar - model_uncorr, stellar_emission_mask, eflux, 11,
-        legacy_direct=True, method='legendre', degree=11, spline_k=3,
+        bad_pixels=spline_mask, legacy_direct=True, method='legendre', degree=11, spline_k=3,
         spline_s=0.0, min_points_bin=3,
     )
 
@@ -4449,6 +4453,25 @@ def fit_masked_residual_continuum(wl, residual, line_mask, dw, *,
             trend[mask] = np.interp(wave[mask], wave[good], trend[good])
     return trend
 
+
+
+def _weighted_continuum_mask(args, wave, flux, line_mask, bad_pixels, stellar_selection):
+    """Combine the current fit exclusions with invalid observed samples."""
+    from lvmdap.residual_continuum import uses_weighted_spline
+
+    if not uses_weighted_spline(args):
+        return None
+    excluded = np.asarray(line_mask, dtype=bool) | ~np.isfinite(flux) | (flux == 0)
+    if bad_pixels is not None:
+        excluded |= bad_pixels
+    if stellar_selection is not None:
+        excluded |= ~np.asarray(stellar_selection, dtype=bool)
+    else:
+        # A reused SPS can still carry the previous fiber's selection.
+        excluded |= load_general_wavelength_mask(wave, getattr(args, 'mask_file', None))
+        low, high = args.w_range
+        excluded |= (wave < low) | (wave > high)
+    return excluded
 
 
 def _residual_continuum(args, wave, residual, mask, eflux, dw, *,
@@ -5950,9 +5973,12 @@ def fit_individual_rss_spectrum_or_adopt_result(
     continuum_reference = (model_uncorr if adopting_stellar_fit else
                            np.asarray(SPS.spectra['model_joint'], dtype=float))
     # wave, spec, dw, method="legendre", degree=11, spline_k=3, spline_s=0.0, min_points_bin=1, return_nodes=False
+    spline_mask = _weighted_continuum_mask(
+        args, wl, flux, stellar_emission_mask, bad_pixel_mask,
+        None if adopting_stellar_fit else SPS.spectra.get('sel_wl'))
     res_smooth, _, _ = _residual_continuum(
         args, wl, spec_stellar - continuum_reference, stellar_emission_mask, eflux,
-        float(getattr(args, 'n_medium', 11.0)), bad_pixels=bad_pixel_mask,
+        float(getattr(args, 'n_medium', 11.0)), bad_pixels=spline_mask,
         method=str(getattr(args, 'smooth_method', 'spline')),
         degree=int(getattr(args, 'n_leg', 11)),
         spline_k=3, spline_s=0.0, min_points_bin=3,
@@ -6033,7 +6059,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
     SPS.spectra['res_joint_no_corr'] = SPS.spectra['orig_flux'] - (SPS.spectra['model_ssp_min_uncorr'] + SPS.spectra['raw_model_elines'])
     res_smooth, smooth_scale, smooth_nclip = _residual_continuum(
         args, wl, SPS.spectra['res_joint_no_corr'], stellar_emission_mask, eflux,
-        11, bad_pixels=bad_pixel_mask,
+        11, bad_pixels=spline_mask,
         method=str(getattr(args, 'smooth_method', 'spline')),
         degree=11, spline_k=3, spline_s=0.0, min_points_bin=3,
     )
@@ -6128,7 +6154,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
         fit3d_res_smooth, _, _ = _residual_continuum(
             args, wl, SPS.spectra['orig_flux'] -
             (SPS.spectra['model_ssp_min_uncorr'] + fit3d_model),
-            stellar_emission_mask, eflux, 11, bad_pixels=bad_pixel_mask,
+            stellar_emission_mask, eflux, 11, bad_pixels=spline_mask,
             method=str(getattr(args, 'smooth_method', 'spline')),
             degree=11, spline_k=3, spline_s=0.0, min_points_bin=3,
         )
