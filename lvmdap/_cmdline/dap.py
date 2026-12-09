@@ -1121,6 +1121,13 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     tab_PM = TableAccumulator(batch_size=64)
     tab_fe = TableAccumulator(batch_size=64)
     output_model = None
+    model_storage = None
+    write_rss_model = dump_model == True
+    reserve_primary = write_rss_model and output_profile == 'full'
+    extra_capacity = (
+        int(secondary) + 2 * int(str_to_bool(getattr(args, 'multicomp_refine', False)))
+        + int(str_to_bool(getattr(args, 'multicomp_forced', False))) + int(reserve_primary)
+    )
     gas_spectra_for_pek = None
     halpha_velocity_checks = []  # in-memory diagnostics, no files
     nspec = len(rss_flux)
@@ -1205,7 +1212,12 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         # store each completed MODEL fiber as float32 to halve cube RAM.
         model_fiber = hdu_i_sps[0].data
         if output_model is None:
-            output_model = np.empty((nspec, *model_fiber.shape), dtype=np.float32).swapaxes(0, 1)
+            if extra_capacity:
+                model_storage = np.empty(
+                    (9 + extra_capacity, nspec, model_fiber.shape[1]), dtype=np.float32)
+                output_model = model_storage[:model_fiber.shape[0]]
+            else:
+                output_model = np.empty((nspec, *model_fiber.shape), dtype=np.float32).swapaxes(0, 1)
         output_model[:, i, :] = model_fiber
         if gas_spectra_for_pek is not None:
             # PEK uses the final stellar model; res_ssp can be stale.
@@ -1825,6 +1837,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     if pek_model is not None:
         output_model[7, :, :] = pek_model
         hdu_i_sps[0].header['NAME7'] = 'gas_model_PEK'
+    if model_storage is not None and output_model.shape[0] == 8:
+        output_model = model_storage[:9]
     output_model = adopt_best_model_planes(output_model, gas_model_best, secondary=second_model)
     hdu_i_sps[0].header['NAME8'] = 'gas_model_best'
     # Both gas-model arrays have been consumed by the final MODEL planes.
@@ -1845,16 +1859,15 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     model_header = hdu_i_sps[0].header
     n_base_planes = output_model.shape[0]
     n_mean_planes = n_base_planes + len(model_extra_planes)
-    write_rss_model = dump_model == True
-    reserve_primary = write_rss_model and output_profile == 'full'
     if model_extra_planes or reserve_primary:
-        # Allocate the RSS write buffer once, including the primary-only plane
-        # when requested. Its values are filled from the scaled planes below.
-        model_data = np.empty(
-            (n_mean_planes + int(reserve_primary), *output_model.shape[1:]),
-            dtype=np.result_type(output_model, *(plane for _, plane in model_extra_planes)))
-        model_data[:n_base_planes] = output_model
-        output_model = model_data
+        n_write_planes = n_mean_planes + int(reserve_primary)
+        model_dtype = np.result_type(output_model, *(plane for _, plane in model_extra_planes))
+        if (model_storage is None or n_write_planes > len(model_storage)
+                or model_dtype != model_storage.dtype):
+            # Preserve the existing promotion rule if a producer needs wider storage.
+            model_storage = np.empty((n_write_planes, *output_model.shape[1:]), dtype=model_dtype)
+            model_storage[:n_base_planes] = output_model
+        output_model = model_storage[:n_write_planes]
         for index, (name, plane) in enumerate(model_extra_planes, start=n_base_planes):
             output_model[index] = plane
             output_model[index, bad_pixels] = np.nan
