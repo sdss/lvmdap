@@ -5728,6 +5728,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
     # around the adopted redshift without double-counting the old center.
     z_fit_min = z + (float(args.redshift[2]) - float(args.redshift[0]))
     z_fit_max = z + (float(args.redshift[3]) - float(args.redshift[0]))
+    z_fit_step = 0.0
     verbose = bool(getattr(args, 'verbose', False))
 
     if verbose:
@@ -5865,8 +5866,11 @@ def fit_individual_rss_spectrum_or_adopt_result(
                     z_fit_min = z + (float(args.redshift[2]) - float(args.redshift[0]))
                     z_fit_max = z + (float(args.redshift[3]) - float(args.redshift[0]))
 
-    if stellar_redshift_only:
-        return z
+                    if stellar_redshift_only:
+                        # Decision 5: Ca H&K centres the joint RSP velocity search.
+                        half_width = 30.0 / __c__
+                        z_fit_min, z_fit_max = z - half_width, z + half_width
+                        z_fit_step = float(args.redshift[1])
 
     if fixed_stellar_redshift:
         z_fit_min = z_fit_max = z
@@ -5939,11 +5943,11 @@ def fit_individual_rss_spectrum_or_adopt_result(
             min=args.flux_scale[0],
             max=args.flux_scale[1],
             elines_mask_file=args.emission_lines_file,
-            fit_gas=not args.ignore_gas,
+            fit_gas=not (args.ignore_gas or stellar_redshift_only),
             refine_gas=not args.single_gas_fit,
             sigma_gas=args.sigma_gas,
             input_redshift=z,
-            delta_redshift=0,
+            delta_redshift=z_fit_step,
             min_redshift=z_fit_min,
             max_redshift=z_fit_max,
             input_sigma=args.sigma[0],
@@ -5961,8 +5965,12 @@ def fit_individual_rss_spectrum_or_adopt_result(
             verbose=verbose,
             full_verbose=bool(getattr(args, 'full_verbose', False)),
             bin_AV=args.bin_AV,
-            SPS_master=SPS_master
+            SPS_master=SPS_master,
+            strict_redshift_bounds=stellar_redshift_only,
         )
+
+    if stellar_redshift_only:
+        return float(SPS.best_redshift)
 
     # ------------------------------------------------------------
     # 4. Correct low-frequency stellar continuum residuals.

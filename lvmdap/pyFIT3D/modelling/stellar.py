@@ -1735,8 +1735,12 @@ class StPopSynt(object):
 
     def _loop_redshift_narrow(self):
         cf = self.config
-        for red, delta in self.loop_par_func(min_par=self.best_redshift - 1.5*cf.delta_redshift,
-                                             max_par=self.best_redshift + 1.5*cf.delta_redshift,
+        low = self.best_redshift - 1.5 * cf.delta_redshift
+        high = self.best_redshift + 1.5 * cf.delta_redshift
+        if getattr(cf, 'strict_redshift_bounds', False):
+            low = max(low, cf.min_redshift)
+            high = min(high, cf.max_redshift)
+        for red, delta in self.loop_par_func(min_par=low, max_par=high,
                                              delta_par=0.1*cf.delta_redshift,
                                              update_parameter_function=lambda p, d: p + d*np.random.rand()):
             self.n_loops_nl_fit += 1
@@ -1856,6 +1860,8 @@ class StPopSynt(object):
                 fa, fb, fc = chi_sq_chain[-3:]
                 if (fb < fa) & (fb < fc) & (fb <= self.best_chi_sq_redshift):
                     _red, _e_red = hyperbolic_fit_par(redshift_chain, chi_sq_chain, verbose=self.verbose)
+                    if getattr(cf, 'strict_redshift_bounds', False):
+                        _red = np.clip(_red, cf.min_redshift, cf.max_redshift)
                     # coeffs, chi_sq, msk_model_now = self.fit_WLS_invmat(ssp=ssp,
                     #                                                     redshift=_red,
                     #                                                     smooth_cont=True,

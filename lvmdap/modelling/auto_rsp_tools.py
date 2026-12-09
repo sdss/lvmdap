@@ -157,7 +157,7 @@ def auto_rsp_elines_single_main(
         # guided_sigma=None,
         ratio=True, spec_id=None, y_ratio=None, guided_errors=None, fit_sigma_rnd=True,
         fit_gas=True, losvd_rnd_medres_merit=False, verbose=False, full_verbose=False, sps_class=StPopSynt,
-        SPS_master=None,bin_AV=51,SN_CUT=  2 ):
+        SPS_master=None,bin_AV=51,SN_CUT=  2, strict_redshift_bounds=False):
 
     verbose = __verbose__ if verbose is None else verbose
     redshift_set = [input_redshift, delta_redshift, min_redshift, max_redshift]
@@ -173,6 +173,8 @@ def auto_rsp_elines_single_main(
 
     if (SPS_master==None):
         cf = ConfigAutoSSP(config_file, redshift_set=redshift_set, sigma_set=sigma_set, AV_set=AV_set)
+        if strict_redshift_bounds:
+            cf.strict_redshift_bounds = True
         if guided_errors is not None:
             fit_gas = False
         SPS = sps_class(config=cf,
@@ -1076,7 +1078,7 @@ def auto_rsp_elines_rnd(
     input_sigma=None, delta_sigma=None, min_sigma=None, max_sigma=None, sigma_gas=None,
     input_AV=None, delta_AV=None, min_AV=None, max_AV=None, ratio=True, y_ratio=None,
     fit_sigma_rnd=True, out_path=None, SPS_master=None, bin_AV=51, 
-    SN_CUT=2, verbose=False, full_verbose=False):
+    SN_CUT=2, verbose=False, full_verbose=False, strict_redshift_bounds=False):
 
     ssp_nl_fit_file = ssp_file if ssp_nl_fit_file is None else ssp_nl_fit_file
     cc_redshift_boundaries = [min_redshift, max_redshift]
@@ -1099,7 +1101,8 @@ def auto_rsp_elines_rnd(
         input_AV=input_AV, delta_AV=delta_AV, min_AV=min_AV, max_AV=max_AV,
         plot=plot, single_ssp=False, ratio=ratio, y_ratio=y_ratio, fit_sigma_rnd=fit_sigma_rnd,
         sps_class=StellarSynthesis, SPS_master=SPS_master , bin_AV = bin_AV, 
-        SN_CUT=  SN_CUT, verbose = verbose, full_verbose=full_verbose 
+        SN_CUT=SN_CUT, verbose=verbose, full_verbose=full_verbose,
+        strict_redshift_bounds=strict_redshift_bounds,
     )
     print_verbose(f"# END: fitting the continuum+emission lines, fit_gas:{fit_gas} ...", verbose=verbose);
     print_verbose("##############################", verbose=verbose);
