@@ -772,6 +772,11 @@ def include_secondary_model(data, secondary):
     data[5][affected] = observed - primary - second
 
 
+def describe_model_gas_subtraction(header):
+    """Document the gas-subtracted channel in full MODEL products."""
+    header.add_comment('no_gas_spec subtracts primary and any accepted secondary BEST gas.')
+
+
 def append_primary_model(data, header):
     """Append the primary-only total to a full MODEL product."""
     header[f'NAME{data.shape[0]}'] = 'mod_primary_best'
