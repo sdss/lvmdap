@@ -2349,15 +2349,15 @@ def create_integrated_spectra(
         cw = np.ones_like(cw)
     cw_spec = np.broadcast_to(cw[:, None], rss_flux.shape)
     int_flux_cw, int_eflux_cw, _ = _mean_valid_spectra(
-        rss_flux, rss_eflux, valid, cw_spec)
+        rss_flux, rss_eflux, valid_we, cw_spec)
     int_flux_mean, int_eflux_mean, int_nvalid = _mean_valid_spectra(
-        rss_flux, rss_eflux, valid)
+        rss_flux, rss_eflux, valid_we)
 
     # ---------------------------------------------------------
     # 4. Continuum-weighted instrumental LSF
     # ---------------------------------------------------------
 
-    valid_lsf = valid & np.isfinite(LSF_rss) & (LSF_rss > 0)
+    valid_lsf = valid_we & np.isfinite(LSF_rss) & (LSF_rss > 0)
     sum_lsf_weights = np.sum(cw_spec, axis=0, where=valid_lsf)
     numerator_lsf = np.sum(cw_spec * np.where(valid_lsf, LSF_rss, 0.), axis=0)
     int_lsf = np.full(wl.shape, np.nan)
