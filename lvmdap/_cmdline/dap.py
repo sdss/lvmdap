@@ -460,10 +460,11 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         # Scan the weighted spectrum to avoid masking the union of distinct
         # velocities/noise peaks across hundreds of individual sightlines.
         if stage1: scan_start = perf_counter()
-        masks, _, _ = make_masks(
+        masks, _, m_velocities, m_kinds, m_scores = make_masks(
             wl__w, int_fit_flux[None], int_fit_eflux[None], bad_integrated[None],
             lsf_mean[None], tab_el['wl'], configured_strong_lines['wl'],
-            float(args.redshift[0]), gas_prior_z, mask_settings)
+            float(args.redshift[0]), gas_prior_z, mask_settings,
+            return_scan_metadata=True)
         integrated_continuum_mask = masks[0]
         if stage1: stage_times['V1_integrated_scan_and_mask'] += perf_counter()-scan_start
 
@@ -686,6 +687,84 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         wl=wl__w, gas_spectrum=m_best_input_gas, error_spectrum=int_eflux,
         bad_pixel_mask=bad_m_best,
         el_clusters=integrated_line_clusters, retain_partial=args.retain_partial)
+    m_pt = None
+    m_second_model = None
+    m_second_tables = {}
+    m_extra_planes = []
+    m_refine_qa = None
+    if secondary and not args.in_cube:
+        from lvmdap import step3_refine as step3
+        from lvmdap.two_component import run_two_component
+        from lvmdap.strong_priority import rebuild_model
+        from lvmdap.flux_lower_bound import DEFINITION
+
+        m_args = copy(args)
+        ident = tab_m_best['id'][0] if 'id' in tab_m_best.colnames else tab_PT['id'][0]
+        m_pt = Table({'id': [ident], 'ra': [np.nan], 'dec': [np.nan]})
+        for table in (tab_m_fe, tab_m_PM, tab_m_best):
+            if 'id' not in table.colnames:
+                table['id'] = [ident]
+        if tab_m_PEK is None:
+            tab_m_PEK = Table({'id': [ident], 'id_fib': [0]})
+        prior = getattr(args, 'gas_prior_redshift', None)
+        prior = float(args.redshift[0]) if prior is None else float(prior)
+        center = prior * 299792.458
+        half_range = float(args.gas_map_velocity_half_range_kms)
+        if not np.isfinite(half_range) or half_range <= 0:
+            raise ValueError('Stage 1 requires a positive finite gas-prior half-width')
+        m_gas = m_best_input_gas[None]
+        m_error = int_eflux[None]
+        m_bad = bad_m_best[None]
+        m_stellar = hdu_m_sps[0].data[1][None]
+        changed, m_second_tables, m_second_model, _, _ = run_two_component(
+            wl__w, m_gas, m_error, lsf_mean[None], m_stellar, m_bad,
+            integrated_lines, configured_strong_lines, m_pt, hdr_flux, m_args,
+            (tab_m_fe, tab_m_PM, tab_m_PEK), m_velocities, m_kinds, m_scores,
+            np.array([z_gas * 299792.458]), integrated_line_clusters,
+            bounds=(center - half_range, center + half_range))
+        if changed:
+            tab_m_best = changed[0]
+            hdu_m_sps[0].data[6] = rebuild_model(wl__w, tab_m_fe, '')[0]
+            hdu_m_sps[0].data[7] = rebuild_model(wl__w, tab_m_PEK, '_pek')[0]
+        m_sec = m_second_tables.get('BEST')
+        if str_to_bool(getattr(args, 'multicomp_refine', False)):
+            if args.multicomp_fit_mode != 'sequential':
+                raise ValueError('Step 3 requires sequential two-component RSS fitting')
+            vars(m_args).update({k: getattr(args, k, d) for k, d in step3.DEFAULTS.items()})
+            if getattr(m_args, 'pek_flux_lower_nsigma', None) is None:
+                m_args.pek_flux_lower_nsigma = 1.
+            m_args.multicomp_scipy_experiment = str_to_bool(
+                getattr(args, 'multicomp_scipy_experiment', True))
+            m_args.multicomp_analytic_errors = hasattr(step3, 'refinement_errors')
+            m_extra_planes.extend((
+                ('gas_model_best_seq', create_best_emission_model(wl__w, tab_m_best)[0]),
+                ('gas_model_second_seq', m_second_model[0].copy()),
+            ))
+            for table in (tab_m_best, m_sec):
+                if table is None:
+                    continue
+                for name in list(table.colnames):
+                    if name.endswith('_best') and name.startswith((
+                            'flux_', 'vel_', 'disp_', 'e_flux_', 'e_vel_', 'e_disp_', 'fbound_')):
+                        table[name + '_seq'] = table[name].copy()
+            starts_p = step3.spectrum_columns(tab_m_best, '_best', 1, slice(None))
+            starts_s = step3.spectrum_columns(m_sec, '_best', 1, np.flatnonzero(m_pt['second']))
+            win, capped, _ = step3.windows(step3.coordinates(m_pt), starts_p, starts_s, m_args)
+            m_refine_qa = step3.refine(
+                wl__w, m_gas, m_error, m_bad, m_stellar, m_pt, integrated_lines,
+                tab_m_best, tab_m_PEK, m_second_tables, starts_p, starts_s, win, capped, m_args)
+            if m_sec is not None:
+                m_second_model = create_best_emission_model(wl__w, m_sec)
+            if m_pt['refined'][0] == 1:
+                hdu_m_sps[0].data[7] = rebuild_model(wl__w, tab_m_PEK, '_pek')[0]
+            hdu_m_sps[0].header['INTOPT'] = 'scipy' if m_args.multicomp_scipy_experiment else 'grid'
+            hdu_m_sps[0].header['PEKFSIG'] = DEFINITION
+            hdu_m_sps[0].header['INTFLOOR'] = m_args.pek_flux_lower_nsigma
+        m_extra_planes.insert(0, ('gas_model_second', m_second_model[0]))
+        hdu_m_sps[0].header['INTSEC'] = (bool(m_pt['second'][0]), 'Integrated secondary detected')
+        hdu_m_sps[0].header['INTREF'] = (int(m_pt['refined'][0]) if 'refined' in m_pt.colnames else 0,
+                                         'Integrated joint-refit status')
+
     m_best_gas = create_best_emission_model(wl__w, tab_m_best)
     # The integrated spectrum is 1D while the BEST model builder returns
     # (n_spectra, n_wave).  Select its only row for this single-spectrum QA;
@@ -693,9 +772,15 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     add_best_global_quality(
         tab_m_best, wl__w, m_best_input_gas, m_best_gas[0],
         int_eflux, bad_m_best)
-    hdu_m_sps[0].data = adopt_best_model_planes(hdu_m_sps[0].data, m_best_gas)
-    hdu_m_sps[0].data[:, bad_m_best] = np.nan
+    hdu_m_sps[0].data = adopt_best_model_planes(
+        hdu_m_sps[0].data, m_best_gas, secondary=m_second_model)
     hdu_m_sps[0].header['NAME8'] = 'gas_model_best'
+    if m_extra_planes:
+        for index, (name, _) in enumerate(m_extra_planes, start=9):
+            hdu_m_sps[0].header[f'NAME{index}'] = name
+        hdu_m_sps[0].data = np.vstack((hdu_m_sps[0].data,
+                                     *(plane for _, plane in m_extra_planes)))
+    hdu_m_sps[0].data[:, bad_m_best] = np.nan
     del m_best_input_gas
 
 
@@ -778,7 +863,12 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     hdu_m_RSP = fits.BinTableHDU(tab_m_rsp,name='RSP')
     hdu_m_COEFFS = fits.BinTableHDU(tab_m_coeffs,name='COEFFS')
     hdu_m_dap = fits.HDUList([hdu_m_hdr_0, hdu_m_RSP, hdu_m_COEFFS])
-    if output_profile == 'compact':
+    if m_pt is not None:
+        for key in ('INTSEC', 'INTREF', 'INTOPT', 'INTFLOOR', 'PEKFSIG'):
+            if key in hdu_m_sps[0].header:
+                hdu_m_hdr_0.header[key] = hdu_m_sps[0].header[key]
+        hdu_m_dap.insert(1, step3.status_hdu(m_pt, 'PT'))
+    elif output_profile == 'compact':
         identifiers = tab_m_rsp['id']
         integrated_pt = Table({'id': identifiers, 'ra': np.full(len(identifiers), np.nan),
                                'dec': np.full(len(identifiers), np.nan)})
@@ -806,6 +896,15 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         for band, table in (('B', tab_m_PEK_B), ('R', tab_m_PEK_R), ('I', tab_m_PEK_I)):
             hdu_m_dap.extend(split_fits_emission_hdus(
                 table, f'PEK_ELINES_{band}'))
+    for method, table in m_second_tables.items():
+        bands = split_fe_table(table, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
+        for band, sub in zip(('B', 'R', 'I'), bands):
+            for name in list(sub.colnames):
+                if name not in ('id', 'id_fib', 'fiberid', 'ID'):
+                    sub.rename_column(name, name + '_sec')
+            hdu_m_dap.extend(split_fits_emission_hdus(sub, f'{method}_ELINES_{band}_SEC'))
+    if m_refine_qa is not None:
+        hdu_m_dap.append(fits.BinTableHDU(m_refine_qa, name='REFINE_QA'))
     out_file_m_dap = os.path.join(args.output_path, f"m_{args.label}.dap{fits_suffix}")
     write_dap_tables(dap_product_hdus(hdu_m_dap, output_profile),
                      out_file_m_dap, args.output_float_precision)
@@ -829,7 +928,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         model_product_hdus(
             integrated_data, integrated_model_header,
             np.where(bad_m_best, np.nan, int_eflux).astype(np.float32),
-            bad_m_best, output_profile, secondary_accepted=False,
+            bad_m_best, output_profile,
+            secondary_accepted=bool(integrated_model_header.get('INTSEC', False)),
         ).writeto(out_file_m_model, overwrite=True)
 
     if (only_integrated == True):
