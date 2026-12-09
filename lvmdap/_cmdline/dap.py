@@ -341,23 +341,21 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     )
 
     int_flux = integrated['int_flux']
-    int_eflux = integrated['int_eflux']
+    int_eflux = integrated['int_eflux_mean']
     int_flux_we = integrated['int_flux_we']
     int_eflux_we = integrated['int_eflux_we']
-    int_flux_cw = integrated['int_flux_cw']
-    int_flux_w_ce = integrated['int_flux_w_ce']
-    rat_flux_cw = integrated['rat_flux_cw']
-    int_lsf = integrated['int_lsf']
+    int_flux_mean = integrated['int_flux_mean']
+    int_nvalid = integrated['int_nvalid']
     # The integrated average is NaN wherever *all* fibers were masked.
     # pyFIT3D/RSP receives a finite interpolation with inflated uncertainty
     # at exactly those positions; the measured integrated arrays stay intact.
     # The unchanged boolean mask is still passed into NP/PM/PEK/BEST.
     bad_integrated = (np.all(bad_pixels, axis=0)
-                      | ~np.isfinite(int_flux_cw)
+                      | ~np.isfinite(int_flux_mean)
                       | ~np.isfinite(int_eflux)
                       | (int_eflux <= 0))
     int_fit_flux, int_fit_eflux = repair_masked_rss_spectra(
-        np.asarray(int_flux_cw, dtype=float)[np.newaxis, :],
+        np.asarray(int_flux_mean, dtype=float)[np.newaxis, :],
         np.asarray(int_eflux, dtype=float)[np.newaxis, :],
         bad_integrated[np.newaxis, :])
     int_fit_flux = int_fit_flux[0]
@@ -366,10 +364,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
           f'wavelength samples repaired with inflated errors')
     SN_map = integrated['SN_map']
     high_SN_mask = integrated['high_SN_mask']
-    #m_flux = int_flux_cw
-    #e_flux = int_eflux
     m_flux, e_flux, s_flux, m_flux_SN, m_flux_rss = \
-      prepare_integrated_spectrum(int_flux_cw, int_eflux, smooth_box=51)
+      prepare_integrated_spectrum(int_flux_mean, int_eflux, smooth_box=51)
     m_flux_rss = m_flux[np.newaxis, :].copy()
 
     if ((args.flux_scale[0]==-1) and (args.flux_scale[1]==1)):
@@ -471,6 +467,26 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         integrated_continuum_mask = masks[0]
         if stage1: stage_times['V1_integrated_scan_and_mask'] += perf_counter()-scan_start
 
+    # The continuum-weighted spectrum sets only the stellar redshift.
+    z_flux = integrated['int_flux_cw']
+    z_error = integrated['int_eflux_cw']
+    z_bad = ~np.isfinite(z_flux) | ~np.isfinite(z_error) | (z_error <= 0)
+    z_stars = float(args.redshift[0])
+    if not z_bad.all():
+        repaired, repaired_error = repair_masked_rss_spectra(
+            z_flux[None], z_error[None], z_bad[None])
+        z_stars = fit_individual_rss_spectrum_or_adopt_result(
+            wl=wl__w, flux=repaired[0], eflux=repaired_error[0], lsf=lsf_mean,
+            tab_PT=tab_PT, i_fib=0, tab_el=integrated_lines,
+            el_clusters=integrated_line_clusters, hdr_flux=hdr_flux,
+            args_copy=args, z_guess=z_stars, z_gas_input=z_gas,
+            bad_pixel_mask=z_bad, continuum_mask=integrated_continuum_mask,
+            continuum_lines=tab_el, SN_cut_st_z=args.SN_CUT_INT,
+            stellar_redshift_only=True)
+    cw_fallback = integrated['int_cw_fallback']
+    print(f'# Integrated stellar redshift: {z_stars:.8f} '
+          f'(unweighted redshift fallback: {cw_fallback})')
+
     print(f'### START RSP fitting the integrated spectrum ###')
  
     n_narrow = int(getattr(args, "n_narrow", 3))
@@ -493,7 +509,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         el_clusters=integrated_line_clusters,
         hdr_flux=hdr_flux,
         args_copy=args,
-        z_guess=args.redshift[0],
+        z_guess=z_stars,
         z_gas_input=z_gas,
         gas_velocity_fixed=False,
         plot=args.plot,
@@ -504,16 +520,14 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         fit_PM=True,
         fit_NP=True,
         bad_pixel_mask=bad_integrated,
-        continuum_mask=integrated_continuum_mask,
+        continuum_mask=(bad_integrated if integrated_continuum_mask is None
+                        else integrated_continuum_mask | bad_integrated),
         empirical_errors = empirical_errors,
         pm_strong_clusters=integrated_line_clusters,
         continuum_lines=tab_el,
+        fixed_stellar_redshift=True,
+        spectrum_label='Integrated spectrum (unweighted science-fiber mean)',
     )
-    # Read the stellar-population solution, not the emission-line redshift.
-    z_stars = float(tab_m_rsp['redshift'][0])
-    if not np.isfinite(z_stars):
-        z_stars = float(args.redshift[0])
-    print(f'# Integrated stellar redshift: {z_stars:.8f}')
     # Keep distinct stellar and gas estimates, in absolute redshift units.
     # Widen only the search bounds; preserve the configured step and all fits.
     delta_z = float(getattr(args, 'velocity_tolerance', 100.0)) / __c__
@@ -592,7 +606,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         else:
             bad_m_pek = (
                 np.all(bad_pixels, axis=0)
-                | ~np.isfinite(int_flux_cw)
+                | ~np.isfinite(int_flux_mean)
                 | ~np.isfinite(int_eflux)
                 | (int_eflux <= 0)
             )
@@ -663,7 +677,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     if tab_m_PEK is not None:
         add_gas_sigma_kms(tab_m_PEK, wl__w, lsf_mean, suffix='_pek')
     bad_m_best = (np.all(bad_pixels, axis=0) |
-                  ~np.isfinite(int_flux_cw) | ~np.isfinite(int_eflux) |
+                  ~np.isfinite(int_flux_mean) | ~np.isfinite(int_eflux) |
                   (int_eflux <= 0))
     m_best_input_gas = (np.asarray(hdu_m_sps[0].data[0], dtype=float) -
                         np.asarray(hdu_m_sps[0].data[1], dtype=float))
@@ -680,8 +694,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         tab_m_best, wl__w, m_best_input_gas, m_best_gas[0],
         int_eflux, bad_m_best)
     hdu_m_sps[0].data = adopt_best_model_planes(hdu_m_sps[0].data, m_best_gas)
-    for plane in (2, 4, 5, 8):
-        hdu_m_sps[0].data[plane, bad_m_best] = np.nan
+    hdu_m_sps[0].data[:, bad_m_best] = np.nan
     hdu_m_sps[0].header['NAME8'] = 'gas_model_best'
     del m_best_input_gas
 
@@ -694,7 +707,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         matplotlib.use('TkAgg')  # Must be set BEFORE importing pyplot
         import matplotlib.pyplot as plt
         fig, ax = plt.subplots(figsize=(12, 6))
-        ax.plot(wl__w, SPS.spectra['orig_flux_ratio'], color='black', lw=2.0, label='Integrated Spectrum')
+        ax.plot(wl__w, int_flux_mean, color='black', lw=2.0, label='Integrated Spectrum')
         #ax.plot(wl__w, out_decompose_flux_rss['st_flux_cw'], color='yellow', lw=1.5,  alpha = 0.9, label='Decomposed Stellar')
         ax.plot(wl__w, hdu_m_sps[0].data[2], color='tab:blue', lw=1.5,  alpha = 0.9, label='RSP + PEK Model' if tab_m_PEK is not None else 'RSP + Emission Model')
         ax.plot(wl__w, SPS.spectra['model_ssp_min'], color='tab:red', lw=1.5,  alpha = 0.9, label='RSP Model (Smoothed)')
@@ -757,6 +770,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     hdr_0['DAP_SHA'] = dap_sha
     hdr_0['dap_ver']=dap_ver
     hdr_0['dap_date']=dap_date   
+    hdr_0['INTWGT'] = ('uniform', 'Integrated science-fiber weighting')
+    hdr_0['ZCWFBACK'] = (cw_fallback, 'Unweighted fallback for stellar redshift')
     hdu_m_hdr_0 = fits.PrimaryHDU(header=hdr_0) 
     tab_m_best_B, tab_m_best_R, tab_m_best_I = split_fe_table(
         tab_m_best, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
@@ -776,6 +791,12 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             hdu_m_dap.extend(split_fits_emission_hdus(
                 table, f'{method}_ELINES_{band}'))
     hdu_m_dap.append(hdu_info)
+    coverage = fits.ImageHDU(data=int_nvalid.astype(np.int32), name='NVALID')
+    for key in ('CRPIX1', 'CRVAL1', 'CDELT1', 'CTYPE1', 'CUNIT1'):
+        if key in hdr_flux:
+            coverage.header[key] = hdr_flux[key]
+    coverage.header['COMMENT'] = 'Science fibers contributing to the unweighted mean'
+    hdu_m_dap.append(coverage)
     for band, table in (('B', tab_m_best_B), ('R', tab_m_best_R),
                         ('I', tab_m_best_I)):
         hdu_m_dap.extend(split_fits_emission_hdus(table, f'BEST_ELINES_{band}'))
@@ -793,6 +814,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         out_file_m_model = os.path.join(args.output_path, f"m_{args.label}.model{fits_suffix}")
         integrated_model_header = hdu_m_sps[0].header.copy()
         integrated_model_header['DAP_VER'] = dap_ver
+        integrated_model_header['INTWGT'] = hdr_0['INTWGT']
+        integrated_model_header['ZCWFBACK'] = cw_fallback
         integrated_model_header['DAP_SHA'] = dap_sha
         integrated_model_header['DAP_DATE'] = dap_date
         integrated_model_header['RETPART'] = args.retain_partial

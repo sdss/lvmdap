@@ -2140,6 +2140,24 @@ def load_general_wavelength_mask(wl, mask_file=None, sky_lines_file=None,
     return excluded
 
 
+def _mean_valid_spectra(flux, error, valid, weights=None):
+    """Mean and independent-pixel error with identical contributors."""
+    count = np.count_nonzero(valid, axis=0)
+    if weights is None:
+        denominator = count
+        summed = np.sum(flux, axis=0, where=valid)
+        variance = np.sum(np.where(valid, error, 0.)**2, axis=0)
+    else:
+        denominator = np.sum(weights, axis=0, where=valid)
+        summed = np.sum(weights * np.where(valid, flux, 0.), axis=0)
+        variance = np.sum((weights * np.where(valid, error, 0.))**2, axis=0)
+    mean = np.full(flux.shape[1], np.nan)
+    uncertainty = np.full_like(mean, np.nan)
+    np.divide(summed, denominator, out=mean, where=denominator > 0)
+    np.divide(np.sqrt(variance), denominator, out=uncertainty, where=denominator > 0)
+    return mean, uncertainty, count
+
+
 def create_integrated_spectra(
     wl,
     rss_flux,
@@ -2324,21 +2342,26 @@ def create_integrated_spectra(
 
     with np.errstate(invalid='ignore'):
         cw = np.nanmean(masked_flux[:, mask_cw], axis=1)
-    cw = np.where(np.isfinite(cw), cw, 0.0)
-    if not np.isfinite(cw.sum()) or cw.sum() == 0:
+    # Negative measured flux is valid; negative weights are not.
+    cw = np.where(np.isfinite(cw), np.maximum(cw, 0.), 0.)
+    cw_fallback = not np.any(cw > 0)
+    if cw_fallback:
         cw = np.ones_like(cw)
-    cw_spec = cw[:, np.newaxis] * np.ones_like(rss_flux) / cw.sum()
-    int_flux_cw = nanaverage(masked_flux, cw_spec, axis=0)
+    cw_spec = np.broadcast_to(cw[:, None], rss_flux.shape)
+    int_flux_cw, int_eflux_cw, _ = _mean_valid_spectra(
+        rss_flux, rss_eflux, valid, cw_spec)
+    int_flux_mean, int_eflux_mean, int_nvalid = _mean_valid_spectra(
+        rss_flux, rss_eflux, valid)
 
     # ---------------------------------------------------------
     # 4. Continuum-weighted instrumental LSF
     # ---------------------------------------------------------
 
-    int_lsf = nanaverage(
-        np.where(~bad_pixels & np.isfinite(LSF_rss), LSF_rss, np.nan),
-        cw_spec,
-        axis=0
-    )
+    valid_lsf = valid & np.isfinite(LSF_rss) & (LSF_rss > 0)
+    sum_lsf_weights = np.sum(cw_spec, axis=0, where=valid_lsf)
+    numerator_lsf = np.sum(cw_spec * np.where(valid_lsf, LSF_rss, 0.), axis=0)
+    int_lsf = np.full(wl.shape, np.nan)
+    np.divide(numerator_lsf, sum_lsf_weights, out=int_lsf, where=sum_lsf_weights > 0)
 
     # ---------------------------------------------------------
     # 5. Ratio and difference spectra
@@ -2359,6 +2382,11 @@ def create_integrated_spectra(
         'int_flux_we': int_flux_we,
         'int_eflux_we': int_eflux_we,
         'int_flux_cw': int_flux_cw,
+        'int_eflux_cw': int_eflux_cw,
+        'int_cw_fallback': cw_fallback,
+        'int_flux_mean': int_flux_mean,
+        'int_eflux_mean': int_eflux_mean,
+        'int_nvalid': int_nvalid,
         'int_flux_w_ce': int_flux_w_ce,
         'rat_flux_cw': rat_flux_cw,
         'int_lsf': int_lsf,
@@ -5591,6 +5619,9 @@ def fit_individual_rss_spectrum_or_adopt_result(
     continuum_lines=None,
     gas_velocity_search_lines=None,
     continuum_mask=None,
+    stellar_redshift_only=False,
+    fixed_stellar_redshift=False,
+    spectrum_label=None,
 ):
     """Fit one RSS spectrum and return its DAP products.
 
@@ -5653,6 +5684,9 @@ def fit_individual_rss_spectrum_or_adopt_result(
 
     i_fib = int(i_fib)
     args = copy(args_copy)
+    if stellar_redshift_only:
+        args.plot = False
+        args.redshift = list(args.redshift)
     if str(getattr(args, 'pm_fit_engine', 'fit3d')).lower() not in ('fit3d', 'scipy', 'both'):
         raise ValueError('pm_fit_engine must be fit3d, scipy or both')
 
@@ -5752,60 +5786,67 @@ def fit_individual_rss_spectrum_or_adopt_result(
         # ------------------------------------------------------------
         # ... (fitting code here)
 
-        if verbose:
-            print(f'# Fitting the absorption lines for {i_fib}')
-        try:
-            out_fit_abs_lines = fit_emission_line_system(
-                bad_pixel_mask=(bad_pixel_mask if continuum_mask is None
-                                else bad_pixel_mask | stellar_emission_mask),
-                wl=wl,
-                flux=spec_stellar,
-                eflux=eflux,
-                line_wavelengths=list_abs_lines,
-                redshift=z,
-                fit_padding = 30,
-                velocity_range=float(getattr(args, "velocity_range", 30.0)),
-                sigma_guess=1.2,
-                sigma_bounds=(0.5, 2.0),
-                error_scale=1,
-                tie_kinematics=True,
-                add_background=True,
-                plot=args.plot,
-                bg_order=1,
-                run_mode = 'BOTH',
-                verbose=verbose)
-        except InsufficientEmissionLineDataError as exc:
-            print(f"# No measurable stellar absorption-line fit: {exc}")
-            out_fit_abs_lines = None
+        if not fixed_stellar_redshift:
+            if verbose:
+                print(f'# Fitting the absorption lines for {i_fib}')
+            try:
+                out_fit_abs_lines = fit_emission_line_system(
+                    bad_pixel_mask=(bad_pixel_mask if continuum_mask is None
+                                    else bad_pixel_mask | stellar_emission_mask),
+                    wl=wl,
+                    flux=spec_stellar,
+                    eflux=eflux,
+                    line_wavelengths=list_abs_lines,
+                    redshift=z,
+                    fit_padding = 30,
+                    velocity_range=float(getattr(args, "velocity_range", 30.0)),
+                    sigma_guess=1.2,
+                    sigma_bounds=(0.5, 2.0),
+                    error_scale=1,
+                    tie_kinematics=True,
+                    add_background=True,
+                    plot=args.plot,
+                    bg_order=1,
+                    run_mode = 'BOTH',
+                    verbose=verbose)
+            except InsufficientEmissionLineDataError as exc:
+                print(f"# No measurable stellar absorption-line fit: {exc}")
+                out_fit_abs_lines = None
 
-        if out_fit_abs_lines is not None:
-            args.redshift[0] = z
-            abs_out = out_fit_abs_lines["fit"]
-            _close_fit_diagnostic_figure(out_fit_abs_lines)
-            cf_Ca_HK = out_fit_abs_lines["config"]
-            sel_wl_Ca_HK = out_fit_abs_lines["mask"]
-            vel_mask_st = True
-            vel_map_st = abs_out.final_fit_params_mean[0][3]
-            vel_e_map_st = abs_out.final_fit_params_std[0][3]
-            z_st = vel_map_st/__c__
-            if (verbose == True):
-                print(f'# Velocity derived from abs. lines: {vel_map_st}')
-                print(f'# Redshift derived from abs. lines: {z_st}')
-            w_min_st_SN = np.min(list_abs_lines)*(1+z_st)-20
-            w_max_st_SN = np.max(list_abs_lines)*(1+z_st)+20
-            SN_obs = np.median(spec_stellar[(wl>w_min_st_SN)&(wl<w_max_st_SN)]/eflux[(wl>w_min_st_SN)&(wl<w_max_st_SN)])
-            if (verbose == True):
-                print(f'# S/N in the region of the absorption lines: {SN_obs}')
-            if (SN_obs>SN_cut_st_z) & (adopt_st_z):
+            if out_fit_abs_lines is not None:
+                args.redshift[0] = z
+                abs_out = out_fit_abs_lines["fit"]
+                _close_fit_diagnostic_figure(out_fit_abs_lines)
+                cf_Ca_HK = out_fit_abs_lines["config"]
+                sel_wl_Ca_HK = out_fit_abs_lines["mask"]
+                vel_mask_st = True
+                vel_map_st = abs_out.final_fit_params_mean[0][3]
+                vel_e_map_st = abs_out.final_fit_params_std[0][3]
+                z_st = vel_map_st/__c__
                 if (verbose == True):
-                    print(f'# Adopting the redshift derived from the absorption lines: {z_st}')
-                z = z_st
-                args.redshift[0] = z_st
-                #
-                # Fixing z!
-                #
-                z_fit_min = z + (float(args.redshift[2]) - float(args.redshift[0]))
-                z_fit_max = z + (float(args.redshift[3]) - float(args.redshift[0]))
+                    print(f'# Velocity derived from abs. lines: {vel_map_st}')
+                    print(f'# Redshift derived from abs. lines: {z_st}')
+                w_min_st_SN = np.min(list_abs_lines)*(1+z_st)-20
+                w_max_st_SN = np.max(list_abs_lines)*(1+z_st)+20
+                SN_obs = np.median(spec_stellar[(wl>w_min_st_SN)&(wl<w_max_st_SN)]/eflux[(wl>w_min_st_SN)&(wl<w_max_st_SN)])
+                if (verbose == True):
+                    print(f'# S/N in the region of the absorption lines: {SN_obs}')
+                if (SN_obs > SN_cut_st_z) and adopt_st_z and np.isfinite(z_st):
+                    if (verbose == True):
+                        print(f'# Adopting the redshift derived from the absorption lines: {z_st}')
+                    z = z_st
+                    args.redshift[0] = z_st
+                    #
+                    # Fixing z!
+                    #
+                    z_fit_min = z + (float(args.redshift[2]) - float(args.redshift[0]))
+                    z_fit_max = z + (float(args.redshift[3]) - float(args.redshift[0]))
+
+    if stellar_redshift_only:
+        return z
+
+    if fixed_stellar_redshift:
+        z_fit_min = z_fit_max = z
 
     # The previous decomposition used the stellar redshift. Also mask the
     # independently estimated gas-line locations BEFORE the RSP continuum
@@ -6167,7 +6208,8 @@ def fit_individual_rss_spectrum_or_adopt_result(
         import matplotlib.pyplot as plt
         fig, ax = plt.subplots(figsize=(12, 5))
         ax.plot(wl, spec_stellar, color='cyan', lw=4, label='Decomposed st. spec.')
-        ax.plot(wl, flux, color='black', lw=1.5, label='Obs. spec.')
+        ax.plot(wl, np.where(bad_pixel_mask, np.nan, flux),
+                color='black', lw=1.5, label='Obs. spec.')
         ax.plot(wl, SPS.spectra['model_joint'], lw=1.5, alpha=0.7, color='yellow', label='Joint model')
         ax.plot(wl, stellar_model, lw=2.0, alpha=0.8, color='tab:red',label='Stellar model')
         # Plot only measured uncertainties. Masked pixels carry artificially
@@ -6182,7 +6224,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
         if (fit_NP == True) and (len(tab_el)>0):
             ax.plot(wl, SPS.spectra['gas_model_NP'], lw=2.0, color='tab:blue', label='Non-parametric gas model')
         ax.set(xlabel='Wavelength (Angstrom)', ylabel='Flux',
-               title=f'RSS fiber {i_fib}, PT id={pt_id}')
+               title=spectrum_label or f'RSS fiber {i_fib}, PT id={pt_id}')
         ax.legend()
         fig.tight_layout()
         plt.show()
