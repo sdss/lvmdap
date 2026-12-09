@@ -20,6 +20,11 @@ from lvmdap.production_products import (
     dap_product_hdus, model_product_hdus, resolve_output_profile,
 )
 
+def _resolve_multicomp_forced(args, secondary):
+    """Use the normalized secondary switch when no override is supplied."""
+    return str_to_bool(getattr(args, 'multicomp_forced', secondary))
+
+
 def _main(cmd_args=sys.argv[1:]):
     print("########################################")
     print("### Do nothing")
@@ -77,6 +82,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     for key in ('secondary','strong_priority'):
         two_settings[key] = str_to_bool(two_settings[key])
     secondary = two_settings['secondary']
+    args.multicomp_forced = _resolve_multicomp_forced(args, secondary)
     strong_priority = two_settings['strong_priority']
     stage1 = secondary or strong_priority
     if stage1:
@@ -1262,7 +1268,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     reserve_primary = write_rss_model and output_profile == 'full'
     extra_capacity = (
         int(secondary) + 2 * int(str_to_bool(getattr(args, 'multicomp_refine', False)))
-        + int(str_to_bool(getattr(args, 'multicomp_forced', False))) + int(reserve_primary)
+        + int(args.multicomp_forced) + int(reserve_primary)
     )
     gas_spectra_for_pek = None
     halpha_velocity_checks = []  # in-memory diagnostics, no files
@@ -1653,7 +1659,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     step3_planes = []
     step3_hdus = []
     step3_info = {}
-    if str_to_bool(getattr(args,'multicomp_refine',False)) or str_to_bool(getattr(args,'multicomp_forced',False)):
+    if str_to_bool(getattr(args,'multicomp_refine',False)) or args.multicomp_forced:
         from lvmdap import step3_refine as step3
         if not secondary or args.multicomp_fit_mode!='sequential' or args.in_cube:
             raise ValueError('Step 3 requires sequential two-component RSS fitting')

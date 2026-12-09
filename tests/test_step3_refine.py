@@ -7,9 +7,16 @@ from astropy.table import Table
 import numpy as np
 
 from lvmdap import step3_refine as ref
+from lvmdap._cmdline.dap import _resolve_multicomp_forced
 
 
 class JointRefineTests(unittest.TestCase):
+    def test_forced_secondary_defaults_to_secondary_switch(self):
+        self.assertTrue(_resolve_multicomp_forced(SimpleNamespace(), True))
+        self.assertFalse(_resolve_multicomp_forced(SimpleNamespace(), False))
+        self.assertFalse(_resolve_multicomp_forced(
+            SimpleNamespace(multicomp_forced=False), True))
+
     def test_flux_error_calibration_preserves_raw_covariance(self):
         calibration = ref.joint_flux_calibration(SimpleNamespace(
             joint_flux_error_scale=2, joint_flux_error_systematic=0.1,

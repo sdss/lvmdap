@@ -10,7 +10,7 @@ LINE_IDS = ('Hbeta','[OIII]','[NII]','Halpha','[NII]','[SII]','[SII]')
 LINE_HINTS = (4861,5007,6548,6563,6583,6716,6731)
 DEFAULTS = dict(multicomp_refine=False,multicomp_refine_dv=250.,
                 multicomp_refine_vwin='auto',multicomp_refine_vwin_q=99.,
-                multicomp_refine_vwin_sn=10.,multicomp_forced=False,
+                multicomp_refine_vwin_sn=10.,multicomp_forced=None,  # resolved from secondary by the CLI
                 multicomp_forced_anchor_sn=5.,multicomp_forced_anchor_dv=75.,
                 multicomp_forced_radius=120.,multicomp_forced_k=6,
                 multicomp_forced_min_anchors=3)
