@@ -321,11 +321,12 @@ def _copy_primary_best(target, index, row):
         target[name][index] = row[name][0]
 
 
-def subtract_component(wave, observed, error, bad, row, keys, groups):
-    """Subtract supported BEST profiles and propagate their prediction variance."""
+def subtract_component(wave, observed, error, bad, row, keys, groups, *, qa=None):
+    """Subtract every valid BEST profile and add available prediction variance."""
+    from lvmdap.dap_core import create_best_emission_model
     from lvmdap.flux_lower_bound import coefficient_covariance
 
-    residual = np.asarray(observed, dtype=float).copy()
+    residual = np.asarray(observed, dtype=float) - create_best_emission_model(wave, row)[0]
     variance = np.asarray(error, dtype=float)**2
     valid = ~bad & np.isfinite(error) & (error > 0) & np.isfinite(observed)
 
@@ -334,7 +335,8 @@ def subtract_component(wave, observed, error, bad, row, keys, groups):
         return float(row[name][0]) if name in row.colnames else np.nan
 
     for group in groups:
-        pek_profiles = []
+        pek_columns = []
+        pek_diagonal = np.zeros_like(variance)
         for index in group:
             key = keys[index]
             flux, velocity, width = (number(field, key) for field in ('flux', 'vel', 'disp'))
@@ -342,36 +344,33 @@ def subtract_component(wave, observed, error, bad, row, keys, groups):
                 continue
             method = f'best_method_{key}_best'
             method = str(row[method][0]).upper() if method in row.colnames else ''
-            ef, ev, es = (number(field, key) for field in ('e_flux', 'e_vel', 'e_disp'))
-            if method not in ('NP', 'PM', 'PEK') or not np.isfinite(ef) or ef <= 0:
-                continue
-            if method != 'PEK' and (not np.all(np.isfinite([ev, es])) or min(ev, es) < 0):
-                continue
+            errors = np.array([number(field, key) for field in ('e_flux', 'e_vel', 'e_disp')])
+            available = np.isfinite(errors) & (errors >= 0)
+            if qa is not None and not np.all(available):
+                qa['lines_missing_errors'] += 1
             rest = float(key.rsplit('_', 1)[-1])
             delta = (wave - rest*(1 + velocity/C_KMS))/width
             profile = np.exp(-0.5 * delta**2) / (np.sqrt(2*np.pi)*width)
             model = flux * profile
-            d_velocity = model * delta * rest/(width*C_KMS)
-            d_width = model * (delta**2 - 1)/width
-            if method == 'PEK':
-                # BEST carries PEK estimates, but not the optimizer matrix.
-                # Reconstruct a local model Jacobian from the saved profile;
-                # a reported finite error identifies a fitted parameter.
-                columns = [profile]
-                if np.isfinite(ev) and ev > 0:
-                    columns.append(d_velocity)
-                if np.isfinite(es) and es > 0:
-                    columns.append(d_width)
-                pek_profiles.append((model, columns))
+            jacobian = np.column_stack((profile, model * delta * rest/(width*C_KMS),
+                                        model * (delta**2 - 1)/width))
+            fitted = available & (errors > 0)
+            diagonal = np.sum((jacobian[:, fitted] * errors[fitted])**2, axis=1)
+            if method == 'PEK' and np.any(fitted):
+                # BEST carries the selected PEK estimates and marginal errors.
+                # Reconstruct a local covariance for the available parameters.
+                pek_columns.append(jacobian[:, fitted])
+                pek_diagonal += diagonal
             else:
-                residual -= model
-                variance += (profile * ef)**2 + (d_velocity * ev)**2 + (d_width * es)**2
-        if pek_profiles:
-            models, jacobians = zip(*pek_profiles)
-            jacobian = np.column_stack([column for block in jacobians for column in block])
+                variance += diagonal
+        if pek_columns:
+            jacobian = np.column_stack(pek_columns)
             covariance = coefficient_covariance(jacobian[valid] / error[valid, None])
-            if covariance is not None:
-                residual -= np.sum(models, axis=0)
+            if covariance is None:
+                if qa is not None:
+                    qa['pek_diagonal_groups'] += 1
+                variance += pek_diagonal
+            else:
                 variance += np.maximum(np.einsum('ij,jk,ik->i', jacobian, covariance, jacobian), 0)
     return residual, np.sqrt(variance)
 
@@ -386,7 +385,8 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
     from lvmdap.dap_core import create_best_emission_model
     from lvmdap import memory_diagnostics as _mem
 
-    from collections import defaultdict
+    from collections import Counter, defaultdict
+    subtraction_qa = Counter()
     if elapsed is None:
         elapsed=defaultdict(float)
     keys=line_keys(catalog)
@@ -524,7 +524,7 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
                     wave, gas[i], error[i], s_bad, catalog, pm_groups, excluded,
                     (initial_np, None, initial_pek), ratio, priority, retain_partial=retain_partial)
                 best0_input, p_error = subtract_component(
-                    wave, gas[i], error[i], p_bad, initial_best, keys, groups)
+                    wave, gas[i], error[i], p_bad, initial_best, keys, groups, qa=subtraction_qa)
             rows0=_primary_sequential(wave,best0_input,p_error,inst,stellar[i],p_bad,
                 catalog,groups,pm_groups,strong,flags[0],p,pt,i,hdr,args,old,bounds,elapsed)
         started=perf_counter()
@@ -553,7 +553,7 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
         started=perf_counter()
         if not joint_pair:
             best1_input, s_error = subtract_component(
-                wave, gas[i], error[i], s_bad, best0, keys, groups)
+                wave, gas[i], error[i], s_bad, best0, keys, groups, qa=subtraction_qa)
             np_second,pek_second=_fit_sequential_secondary(
                 wave,best1_input,s_error,s_bad,inst,stellar[i],catalog,strong,flags[1],s,
                 pt,i,hdr,args,only)
@@ -587,6 +587,10 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
             _mem.report(f'after_secondary_fiber_{i+1}', arrays={'secondary_model': model},
                         lists=secondary_tables)
         elapsed['secondary_loop']+=perf_counter()-started
+    if args.secondary and not joint:
+        print(f"# Component subtraction: {subtraction_qa['lines_missing_errors']} line uses "
+              f"with incomplete errors; {subtraction_qa['pek_diagonal_groups']} PEK group "
+              "uses with diagonal covariance fallback")
     pt['primary_seed_fallback']=fallback_rows
     if args.secondary:
         pt['second']=detected

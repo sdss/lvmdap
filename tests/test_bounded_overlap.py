@@ -1,11 +1,13 @@
 """Numerical checks for subtracting and refining overlapping components."""
 
+from collections import Counter
 from types import SimpleNamespace
 import unittest
 
 import numpy as np
 from astropy.table import Table
 
+from lvmdap.dap_core import create_best_emission_model
 from lvmdap.linked_line_fitter import fit_linked_lines
 from lvmdap.step3_refine import C, overlapping_pair, profiles
 from lvmdap.two_component import subtract_component
@@ -67,16 +69,36 @@ class BoundedOverlapTests(unittest.TestCase):
         key = 'Halpha_6562.85'
         w = np.linspace(6555., 6570., 50)
         unit = profiles(w, [6562.85], [.8])[:, 0]
-        observed, error = 10. * unit + 1., np.ones(len(w))
+        error = np.ones(len(w))
         best = Table({f'{field}_{key}_best': [value] for field, value in
                       (('flux', 10.), ('vel', 0.), ('disp', .8), ('e_flux', .5),
                        ('e_vel', 0.), ('e_disp', 0.), ('best_method', 'NP'))})
+        observed = create_best_emission_model(w, best)[0].astype(float) + 1.
         residual, sigma = subtract_component(w, observed, error, np.zeros(len(w), bool),
                                              best, [key], [[0]])
-        np.testing.assert_allclose(residual, 1.)
+        np.testing.assert_allclose(residual, 1., atol=1e-6)
         np.testing.assert_allclose(sigma**2, 1. + (.5*unit)**2)
         best[f'e_vel_{key}_best'][0] = np.nan
+        qa = Counter()
         residual, sigma = subtract_component(w, observed, error, np.zeros(len(w), bool),
-                                             best, [key], [[0]])
-        np.testing.assert_array_equal(residual, observed)
-        np.testing.assert_array_equal(sigma, error)
+                                             best, [key], [[0]], qa=qa)
+        np.testing.assert_allclose(residual, 1., atol=1e-6)
+        np.testing.assert_allclose(sigma**2, 1. + (.5*unit)**2)
+        self.assertEqual(qa, {'lines_missing_errors': 1})
+
+    def test_rank_deficient_pek_group_still_subtracts_both_lines(self):
+        keys = ['line_a_6562.85', 'line_b_6562.85']
+        w = np.linspace(6555., 6570., 50)
+        unit = profiles(w, [6562.85], [.8])[:, 0]
+        error = np.ones(len(w))
+        best = Table({f'{field}_{key}_best': [value]
+                      for key, flux in zip(keys, (10., 3.)) for field, value in
+                      (('flux', flux), ('vel', 0.), ('disp', .8), ('e_flux', .5),
+                       ('e_vel', 0.), ('e_disp', 0.), ('best_method', 'PEK'))})
+        observed = create_best_emission_model(w, best)[0].astype(float) + 1.
+        qa = Counter()
+        residual, sigma = subtract_component(w, observed, error, np.zeros(len(w), bool),
+                                             best, keys, [[0, 1]], qa=qa)
+        np.testing.assert_allclose(residual, 1., atol=1e-6)
+        np.testing.assert_allclose(sigma**2, 1. + 2*(.5*unit)**2)
+        self.assertEqual(qa, {'pek_diagonal_groups': 1})
