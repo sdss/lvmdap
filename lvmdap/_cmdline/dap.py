@@ -331,6 +331,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
                 'Observed frame, positive redshift c*z, same convention as BEST')
         args.multicomp_n_fibers_ge1 = int(np.count_nonzero(count >= 1))
         args.multicomp_n_fibers_ge2 = int(np.count_nonzero(count >= 2))
+        print(f'# Component scan: {args.multicomp_n_fibers_ge2} of {len(count)} '
+              'fibers have multiple velocity candidates')
 
     integrated = create_integrated_spectra(
         wl__w,
@@ -1736,6 +1738,14 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             'second_model': second_model, 'tab_best': tab_best, 'secondary_BEST': sec,
         })
         stage_times['step3_total'] = perf_counter()-step3_start
+    if secondary:
+        detected = np.asarray(tab_PT['second'], dtype=bool)
+        forced_only = 0
+        if 'forced_status' in tab_PT.colnames:
+            forced_only = np.count_nonzero(
+                ~detected & np.isin(tab_PT['forced_status'], (2, 3)))
+        print(f'# Secondary fits: {np.count_nonzero(detected)} detected, '
+              f'{forced_only} forced-only, out of {len(tab_PT)} fibers')
     if stage1:
         del stage_lsf
     gas_model_best = create_best_emission_model(wl__w, tab_best)
