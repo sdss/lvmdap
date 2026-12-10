@@ -3477,8 +3477,8 @@ def read_DAP_file(dap_file, verbose=False):
       < 2.0.0 : legacy PT, RSP, COEFFS, PM_ELINES, NP_ELINES_{B,R,I}
       >=2.0.0 : wide PM_ELINES_{B,R,I}; the long PM_ELINES is optional
 
-    Compact products select the C01 emission tables and strip the component
-    suffix. PM measurements are omitted in the compact schema.
+    Component-tagged products preserve stored emission column names and
+    align all available components to the pointing table.
 
     Optional in either legacy format: PM_KEL and ELINES_SIGMA_CHI.
     Missing DAP_VER is treated as legacy, for backwards compatibility.
@@ -3505,7 +3505,7 @@ def read_DAP_file(dap_file, verbose=False):
         measurements, and SSP-template coefficients merged on 'id'.
     """
 
-    from lvmdap.production_products import compact_extension_name, legacy_component_column
+    from lvmdap.production_products import PRODUCT_VERSION, compact_extension_name
 
     def renamed(tab, mapping):
         for before, after in mapping.items():
@@ -3567,13 +3567,18 @@ def read_DAP_file(dap_file, verbose=False):
         name = compact_extension_name(stem, 1, 1)
         return name if name in hdus else f'{stem}_C01'
 
-    def read_wide_emission_band(hdus, stem, suffix=''):
+    def read_wide_emission_band(hdus, stem, suffix='', component=1):
         """Reassemble FITS-safe chunks of an emission-line band table.
 
         A single-extension (legacy) band is read unchanged. For a chunked
         table, every identity column must match in the same row order.
         """
-        ext_name = emission_extension(hdus, stem)
+        if tagged:
+            ext_name = compact_extension_name(stem, 1, component)
+            if ext_name not in hdus:
+                ext_name = f'{stem}_C{component:02d}'
+        else:
+            ext_name = emission_extension(hdus, stem)
         if ext_name not in hdus:
             raise KeyError(f'Missing emission table extension {ext_name}')
         table = Table(hdus[ext_name].data)
@@ -3582,8 +3587,8 @@ def read_DAP_file(dap_file, verbose=False):
             raise ValueError(f'{ext_name}: invalid NCHUNKS={n_chunks}')
         identity = ('id', 'id_fib', 'fiberid', 'ID')
         for part in range(2, n_chunks + 1):
-            if compact and ext_name == compact_extension_name(stem, 1, 1):
-                chunk_name = compact_extension_name(stem, part, 1)
+            if tagged and ext_name == compact_extension_name(stem, 1, component):
+                chunk_name = compact_extension_name(stem, part, component)
             else:
                 chunk_name = f'{ext_name}{part}'
             if chunk_name not in hdus:
@@ -3604,12 +3609,7 @@ def read_DAP_file(dap_file, verbose=False):
                 if column in table.colnames:
                     raise ValueError(f'{chunk_name}: duplicated column {column}')
                 table.add_column(chunk[column].copy())
-        if compact:
-            for column in table.colnames:
-                legacy = legacy_component_column(column)
-                if legacy != column:
-                    table.rename_column(column, legacy)
-        return normalize_line_identifiers(table, suffix=suffix)
+        return table if tagged else normalize_line_identifiers(table, suffix=suffix)
 
     def combine_band_global_metrics(tables, method):
         """Keep one global diagnostic per method when joining B/R/I.
@@ -3703,6 +3703,7 @@ def read_DAP_file(dap_file, verbose=False):
         # Propagate the original correction; do not alter any fitted velocity.
         header = dap_hdu[0].header
         compact = header.get('OUTPROF') == 'compact'
+        tagged = compact or header.get('PRODVER') == PRODUCT_VERSION
         helio = next((header[key] for key in
                       ('WAVE HELIORV_SCI', 'HELIORV_SCI', 'HVCOR')
                       if key in header), np.nan)
@@ -3719,9 +3720,20 @@ def read_DAP_file(dap_file, verbose=False):
         tab_COEFFS = Table(dap_hdu['COEFFS'].data)
         tab_PE = (Table(dap_hdu['PM_ELINES'].data)
                   if 'PM_ELINES' in dap_hdu else None)
-        tab_NPE_B = read_wide_emission_band(dap_hdu, 'NP_ELINES_B')
-        tab_NPE_R = read_wide_emission_band(dap_hdu, 'NP_ELINES_R')
-        tab_NPE_I = read_wide_emission_band(dap_hdu, 'NP_ELINES_I')
+        tagged_bands = {}
+        if tagged:
+            import re
+            band_pattern = re.compile(r'((?:NP|PM|PEK|BEST)_ELINES_[BRI])(?:_1)?_C(\d{2})')
+            for hdu in dap_hdu:
+                match = band_pattern.fullmatch(hdu.name)
+                if match:
+                    stem, component = match[1], int(match[2])
+                    tagged_bands[hdu.name] = read_wide_emission_band(
+                        dap_hdu, stem, component=component)
+        else:
+            tab_NPE_B = read_wide_emission_band(dap_hdu, 'NP_ELINES_B')
+            tab_NPE_R = read_wide_emission_band(dap_hdu, 'NP_ELINES_R')
+            tab_NPE_I = read_wide_emission_band(dap_hdu, 'NP_ELINES_I')
 
         # The long SPS PM_ELINES extension is optional for 2.x files; it is
         # not the same product as the wide PM_ELINES_B/R/I measurements.
@@ -3748,7 +3760,7 @@ def read_DAP_file(dap_file, verbose=False):
 
         # New in DAP 2.0.0: parametric line measurements in B/R/I wide tables.
         tab_PM_bands = {}
-        if is_v2 and not compact:
+        if is_v2 and not tagged:
             for band in ('B', 'R', 'I'):
                 ext = f'PM_ELINES_{band}'
                 if ext not in dap_hdu:
@@ -3762,7 +3774,7 @@ def read_DAP_file(dap_file, verbose=False):
         tab_BEST_bands = {}
         for band in ('B', 'R', 'I'):
             ext = f'BEST_ELINES_{band}'
-            if emission_extension(dap_hdu, ext) in dap_hdu:
+            if not tagged and emission_extension(dap_hdu, ext) in dap_hdu:
                 tab_BEST_bands[band] = read_wide_emission_band(
                     dap_hdu, ext, suffix='_best')
 
@@ -3770,12 +3782,13 @@ def read_DAP_file(dap_file, verbose=False):
         tab_PEK_bands = {}
         for band in ('B', 'R', 'I'):
             ext = f'PEK_ELINES_{band}'
-            if emission_extension(dap_hdu, ext) in dap_hdu:
+            if not tagged and emission_extension(dap_hdu, ext) in dap_hdu:
                 tab_PEK_bands[band] = read_wide_emission_band(
                     dap_hdu, ext, suffix='_pek')
 
-    np_bands = {'B': tab_NPE_B, 'R': tab_NPE_R, 'I': tab_NPE_I}
-    combine_band_global_metrics(np_bands, 'np')
+    if not tagged:
+        np_bands = {'B': tab_NPE_B, 'R': tab_NPE_R, 'I': tab_NPE_I}
+        combine_band_global_metrics(np_bands, 'np')
     combine_band_global_metrics(tab_PM_bands, 'pm')
     if set(tab_PEK_bands) == {'B', 'R', 'I'}:
         combine_band_global_metrics(tab_PEK_bands, 'pek')
@@ -3822,8 +3835,22 @@ def read_DAP_file(dap_file, verbose=False):
     tab_DAP = tab_PT.copy()
     tab_DAP = right_join(tab_DAP, tab_RSP, 'RSP')
 
-    for band, tab in zip(('B', 'R', 'I'), (tab_NPE_B, tab_NPE_R, tab_NPE_I)):
-        tab_DAP = right_join(tab_DAP, tab, f'NP_ELINES_{band}')
+    if tagged:
+        for name, table in tagged_bands.items():
+            # Global metrics are repeated in the three wavelength bands.
+            repeated = [column for column in table.colnames
+                        if column in tab_DAP.colnames
+                        and column.startswith(('X_sq_', 'RMS_'))
+                        and (column.startswith(('X_sq_C', 'RMS_C', 'X_sq_c', 'RMS_c'))
+                             or column.split('_')[-2].lower() in ('np', 'pm', 'pek', 'best'))]
+            if repeated:
+                table = table.copy(copy_data=False)
+                table.remove_columns(repeated)
+            if len(table):
+                tab_DAP = right_join(tab_DAP, table, name)
+    else:
+        for band, tab in zip(('B', 'R', 'I'), (tab_NPE_B, tab_NPE_R, tab_NPE_I)):
+            tab_DAP = right_join(tab_DAP, tab, f'NP_ELINES_{band}')
 
     # Preserve the legacy flux_pe_6562.85 columns in BOTH formats.
     # The new 2.x PM_ELINES_{B,R,I} columns end in _pm, so names do not collide.
@@ -3876,9 +3903,10 @@ def read_DAP_file(dap_file, verbose=False):
               f'{len(tab_DAP.colnames)} columns')
         for name, table in (
             ('PT', tab_PT), ('RSP', tab_RSP),
-            ('NP_ELINES_B', tab_NPE_B),
-            ('NP_ELINES_R', tab_NPE_R),
-            ('NP_ELINES_I', tab_NPE_I),
+            *tagged_bands.items(),
+            *(() if tagged else (('NP_ELINES_B', tab_NPE_B),
+                                 ('NP_ELINES_R', tab_NPE_R),
+                                 ('NP_ELINES_I', tab_NPE_I))),
             ('PM_ELINES (pivot)', tab_PE_ord),
             ('PM_KEL (pivot)', tab_KEL_ord),
             ('COEFFS (pivot)', tab_C_ord),

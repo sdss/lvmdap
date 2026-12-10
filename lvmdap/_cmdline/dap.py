@@ -6,10 +6,12 @@ Importing the core performs the one-time BLAS threading initialization
 before any of its NumPy/FIT3D imports.
 """
 
+import re
 import warnings
 
 from lvmdap.dap_core import *  # noqa: F401,F403 - preserve original CLI namespace
 
+import lvmdap
 from lvmdap import __version__
 from lvmdap import memory_diagnostics as _mem
 from lvmdap.cube_io import write_dap_parameter_cubes
@@ -34,8 +36,9 @@ def _main(cmd_args=sys.argv[1:]):
 # MAIN script. Uses the entries from commands lines and the YAML file
 #########################################################################
 def _dap_yaml(cmd_args=sys.argv[1:]):
-
-
+    if list(cmd_args) == ['--version']:
+        print(f'lvm-dap {__version__} ({lvmdap.__file__})')
+        return 0
 
     print(f'##############################################################')
     print(f'# LVM-DAP Started ...')
@@ -764,10 +767,10 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             win, capped, _ = step3.windows(step3.coordinates(m_pt), starts_p, starts_s, m_args)
             m_refine_qa = step3.refine(
                 wl__w, m_gas, m_error, m_bad, m_stellar, m_pt, integrated_lines,
-                tab_m_best, tab_m_PEK, m_second_tables, starts_p, starts_s, win, capped, m_args)
+                tab_m_best, tab_m_PEK, m_second_tables, starts_p, starts_s, win, capped, m_args, lsf=lsf_mean[None])
             if m_sec is not None:
                 m_second_model = create_best_emission_model(wl__w, m_sec)
-            if m_pt['refined'][0] == 1:
+            if m_pt['refined'][0] > 0:
                 hdu_m_sps[0].data[7] = rebuild_model(wl__w, tab_m_PEK, '_pek')[0]
             hdu_m_sps[0].header['INTOPT'] = 'scipy' if m_args.multicomp_scipy_experiment else 'grid'
             hdu_m_sps[0].header['PEKFSIG'] = DEFINITION
@@ -880,7 +883,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             if key in hdu_m_sps[0].header:
                 hdu_m_hdr_0.header[key] = hdu_m_sps[0].header[key]
         hdu_m_dap.insert(1, step3.status_hdu(m_pt, 'PT'))
-    elif output_profile == 'compact':
+    else:
         identifiers = tab_m_rsp['id']
         integrated_pt = Table({'id': identifiers, 'ra': np.full(len(identifiers), np.nan),
                                'dec': np.full(len(identifiers), np.nan)})
@@ -945,7 +948,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             integrated_data = append_primary_model(integrated_data, integrated_model_header)
         else:
             integrated_data = integrated_data.copy()
-            integrated_data[:, bad_m_best] = np.nan
+        integrated_data[:, bad_m_best] = np.nan
         model_product_hdus(
             integrated_data, integrated_model_header,
             np.where(bad_m_best, np.nan, int_eflux).astype(np.float32),
@@ -1702,7 +1705,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
                 'second_model': second_model, 'tab_best': tab_best, 'secondary_BEST': sec,
             })
             qa=step3.refine(wl__w,best_input_gas,rss_eflux,bad_pixels,output_model[1],
-                            tab_PT,tab_el,tab_best,tab_PEK,second_tables,prior_best,prior_sec,win,capped,args)
+                            tab_PT,tab_el,tab_best,tab_PEK,second_tables,prior_best,prior_sec,win,capped,args,lsf=stage_lsf)
             step3_hdus.append(fits.BinTableHDU(qa,name='REFINE_QA'))
             if sec is not None:
                 second_model[rows]=create_best_emission_model(wl__w,sec)
@@ -1836,7 +1839,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             'BEST_ELINES_R': tab_best_R,
             'BEST_ELINES_I': tab_best_I,
         })
-        if output_profile == 'compact' and second_tables:
+        if second_tables:
             for method, table in second_tables.items():
                 for band, band_table in zip(('B', 'R', 'I'), split_fe_table(table)):
                     parameter_tables[f'{method}_ELINES_{band}_SEC'] = band_table
@@ -1933,30 +1936,32 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         except Exception as exc:
             print(f'# Unable to read DAP output for final maps: {exc}')
         else:
-            for field in ('flux_Halpha_6562.85', 'med_flux_st'):
+            components = sorted({
+                match[1] for field in tab_DAP.colnames
+                if (match := re.fullmatch(r'flux_.*_best_(C[0-9]{2})', field))
+            })
+            halpha_fields = [f'flux_Halpha_6562.85_best_{component}'
+                             for component in components]
+            for field in (*halpha_fields, 'med_flux_st'):
                 if field not in tab_DAP.colnames:
                     print(f'# Final map skipped: missing {field}')
                     continue
                 try:
                     map_plot_DAP(
                         tab_DAP, line=field, vmin=0, vmax=0, title=None,
-                        filename=f'{args.label}_{field}', cmap='Spectral',
+                        filename=f'{args.label}_{field}', cmap='plasma',
                         fsize=8, figs_dir=args.output_path,
                         fig_type=out_plot_format, gamma=0.3)
                 except Exception as exc:
                     print(f'# Unable to plot {field}: {exc}')
 
-            rgb_keys = (
-                'flux_[NII]_6583.45_pek',
-                'flux_Halpha_6562.85_pek',
-                'flux_[OIII]_5006.84_pek',
-            )
-            if tab_PEK is None:
-                print('# RGB [NII]/Halpha/[OIII] map skipped: PEK not enabled')
-            elif not all(key in tab_DAP.colnames for key in rgb_keys):
+            for component in components:
+                rgb_keys = tuple(f'flux_{line}_best_{component}' for line in
+                                 ('[NII]_6583.45', 'Halpha_6562.85', '[OIII]_5006.84'))
                 missing = [key for key in rgb_keys if key not in tab_DAP.colnames]
-                print(f'# RGB PEK map skipped: missing {missing}')
-            else:
+                if missing:
+                    print(f'# RGB BEST map skipped: missing {missing}')
+                    continue
                 try:
                     map_plot_DAP_rgb(
                         tab_DAP,
@@ -1964,11 +1969,11 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
                         rgb_scale=(1, 1, 6),
                         vmin=0, vmax=0.0,
                         titles=('[NII]', r'H$\alpha$', '[OIII]'),
-                        filename=args.label,
+                        filename=f'{args.label}_{component}',
                         fsize=6, figs_dir=args.output_path,
                         gamma=0.35, fig_type='png', fs=15)
                 except Exception as exc:
-                    print(f'# Unable to plot PEK RGB map: {exc}')
+                    print(f'# Unable to plot BEST RGB map for {component}: {exc}')
 
     _mem.report('after_pm_pek_best', arrays={'output_model': output_model, 'pek_model': pek_model, 'gas_model_best': gas_model_best, 'tab_PEK': tab_PEK, 'tab_best': tab_best})
     # Optional first/last RSS diagnostic spectra.  The average-RSS quality

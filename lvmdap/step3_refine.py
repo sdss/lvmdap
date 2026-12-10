@@ -13,7 +13,8 @@ DEFAULTS = dict(multicomp_refine=False,multicomp_refine_dv=250.,
                 multicomp_refine_vwin_sn=10.,multicomp_forced=None,  # resolved from secondary by the CLI
                 multicomp_forced_anchor_sn=5.,multicomp_forced_anchor_dv=75.,
                 multicomp_forced_radius=120.,multicomp_forced_k=6,
-                multicomp_forced_min_anchors=3)
+                multicomp_forced_min_anchors=3,
+                oii_doublet_ratio=(0.35, 1.50), sii_doublet_ratio=(0.44, 1.45))
 
 
 def joint_flux_calibration(args):
@@ -442,7 +443,95 @@ def store_refinement_errors(table, row, suffix, key, values, raw, sequential):
         table[name][row] = value
 
 
-def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped,args):
+DOUBLET_RATIOS = (
+    ('oii_doublet_ratio', 3728.82, 3726.03, (0.35, 1.50)),
+    ('sii_doublet_ratio', 6716.44, 6730.82, (0.44, 1.45)),
+)
+
+
+def doublet_ratios(rest, args):
+    """Make numerator/denominator indices for complete configured doublets."""
+    pairs = {}
+    for key, numerator, denominator, default in DOUBLET_RATIOS:
+        num = np.flatnonzero(np.isclose(rest, numerator, rtol=0, atol=.005))
+        den = np.flatnonzero(np.isclose(rest, denominator, rtol=0, atol=.005))
+        low, high = map(float, getattr(args, key, default))
+        if not (np.isfinite(low) and np.isfinite(high) and 0 < low < high):
+            raise ValueError(f'{key} requires two increasing positive bounds')
+        if len(num) == len(den) == 1:
+            pairs[num[0]] = den[0], low, high
+    return pairs
+
+
+def overlapping_pair(w, gas, error, bad, lsf, rest, group, subset, widths, starts, windows, args):
+    """Fit the complete overlapping doublet at the measured component seeds."""
+    from lvmdap.linked_line_fitter import fit_linked_lines
+
+    lines = rest[group]
+    ratios = doublet_ratios(lines, args)
+    if not ratios:
+        return None
+    centers = lines[None, :] * (1 + starts[:, None]/C)
+    sigmas = np.hypot(np.interp(centers, w, lsf), centers * 30/C)
+    for component, (measured, measured_widths) in enumerate(zip(subset, widths)):
+        group_indices = {index: position for position, index in enumerate(group)}
+        sigmas[component, [group_indices[index] for index in measured]] = measured_widths
+    profile_radius = np.sqrt(-2*np.log(.1)) * sigmas
+    low, high = centers - profile_radius, centers + profile_radius
+    valid = ~bad & np.isfinite(gas) & np.isfinite(error) & (error > 0)
+    first = (w[:, None] > low[0]) & (w[:, None] < high[0])
+    second = (w[:, None] > low[1]) & (w[:, None] < high[1])
+    active = []
+    for numerator, (denominator, _, _) in ratios.items():
+        both = group[[numerator, denominator]]
+        measured_pair = all(np.all(np.isin(both, indices)) for indices in subset)
+        overlaps = np.any(valid & ((first[:, numerator] & second[:, denominator])
+                                  | (first[:, denominator] & second[:, numerator])))
+        if measured_pair or overlaps:
+            active.extend(both)
+    if not active:
+        return None
+    # Keep measured neighbours in the joint cluster so they cannot leak into
+    # the doublet coefficients.
+    candidates = [np.union1d(measured, active) for measured in subset]
+    lengths = [len(indices) for indices in candidates]
+    bounds = {}
+    offset = 0
+    for indices in candidates:
+        bounds.update({offset + n: (offset + d, lo, hi)
+                       for n, (d, lo, hi) in doublet_ratios(rest[indices], args).items()})
+        offset += len(indices)
+    labels = np.repeat([0, 1], lengths)
+    fixed = {i: starts[i] for i in range(2) if windows[i] <= 0}
+    fitted = fit_linked_lines(
+        w, gas, error, rest[np.concatenate(candidates)], lsf, initial_velocity=starts[0],
+        velocity_groups=labels, dispersion_groups=labels, bad_pixel_mask=bad,
+        component_velocity_starts=dict(enumerate(starts)), fixed_velocities=fixed,
+        component_velocity_bounds={i: (starts[i] - windows[i], starts[i] + windows[i])
+                                   for i in range(2) if i not in fixed},
+        background_degree=1, fit_padding=args.pek_fit_padding,
+        bounded_ratios=bounds, flux_lower_nsigma=getattr(args, 'pek_flux_lower_nsigma', None))
+    if not fitted['success']:
+        return None
+    offsets = np.r_[0, np.cumsum(lengths)]
+    missing = np.concatenate([~np.isin(indices, measured)
+                              for indices, measured in zip(candidates, subset)])
+    significance = (np.isfinite(fitted['e_flux']) & (fitted['e_flux'] > 0)
+                    & (fitted['flux'] >= 3 * fitted['e_flux']))
+    if np.any(missing & ~significance):
+        return None
+    speed = fitted['vel'][offsets[:-1]]
+    fitted_widths = [fitted['disp'][a:b] for a, b in zip(offsets[:-1], offsets[1:])]
+    # Fit results retain the full marginal errors. The downstream covariance
+    # hook uses the original solver's matrix only for its Halpha correlation.
+    result = (fitted['flux'], np.diag(fitted['e_flux']**2), fitted['chi2'], speed,
+              bool(np.any((windows > 0) & np.isclose(abs(speed - starts), windows))),
+              fitted.get('fbound', np.full(len(labels), -1, dtype=np.int8)),
+              fitted['rbound'], fitted['e_vel'], fitted['e_disp'])
+    return candidates, fitted_widths, result, bool(np.any(missing[offsets[1]:]))
+
+
+def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped,args, *, lsf=None):
     calibration = joint_flux_calibration(args)
     from lvmdap.strong_priority import line_keys
     from lvmdap.pek_tools import _clusters, print_progress_bar
@@ -451,6 +540,9 @@ def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped
     sec=second.get('BEST')
     pek=second.get('PEK')
     v=np.vstack((p[0],s[0])).T
+    if lsf is not None and 'second_vel_det' in pt.colnames:
+        fill = ~np.isfinite(v[:, 1])
+        v[fill, 1] = pt['second_vel_det'][fill]
     dv=abs(v[:,0]-v[:,1])
     eligible=np.asarray(pt['second'],bool)&np.isfinite(dv)&(dv<args.multicomp_refine_dv)
     flags=np.zeros(len(pt),'i1')
@@ -476,6 +568,12 @@ def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped
                         table[f'disp_{keys[k]}_best'][row]>0],dtype=int)
                     subset.append(index)
                     widths.append(np.array([table[f'disp_{keys[k]}_best'][row] for k in index]))
+                joint = (overlapping_pair(w, gas[i], e[i], bad[i], lsf[i], rest,
+                                          np.asarray(group), subset, widths, v[i], win[i], args)
+                         if lsf is not None else None)
+                if joint is not None:
+                    results.append((gi, *joint))
+                    continue
                 if not all(map(len,subset)):
                     continue
                 options = {}
@@ -493,15 +591,15 @@ def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped
                 if result is None:
                     results=[]
                     break
-                results.append((gi,subset,widths,result))
+                results.append((gi,subset,widths,result,False))
             if not results:
                 continue
-            flags[i]=1
-            for gi,subset,widths,result in results:
+            flags[i] = 2 if any(rescued for _, _, _, _, rescued in results) else 1
+            for gi,subset,widths,result,rescued in results:
                 flux,cov,chi,vel,edge=result[:5]
                 errors=np.sqrt(np.maximum(0,np.diag(cov)))
                 error_model = None
-                if getattr(args, 'multicomp_analytic_errors', False):
+                if len(result) <= 6 and getattr(args, 'multicomp_analytic_errors', False):
                     fits = [(table, row, k) for (table, row), group in
                             zip(((tab_best, i), (sec, j)), subset) for k in group]
                     sequential = [np.array([table[f'{field}_{keys[k]}_best'][row]
@@ -518,7 +616,7 @@ def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped
                 qa.append((str(pt['id'][i]),gi,chi,edge,
                            v[i,0]-win[i,0],v[i,0]+win[i,0],v[i,1]-win[i,1],v[i,1]+win[i,1]))
                 flat=[keys[k] for group in subset for k in group]
-                if flat.count(HA)==2:
+                if len(result) <= 6 and flat.count(HA)==2:
                     a,b=np.flatnonzero(np.asarray(flat)==HA)
                     rho[i]=cov[a,b]/(errors[a]*errors[b]) if errors[a]*errors[b]>0 else np.nan
                 def cont(wl):
@@ -527,7 +625,7 @@ def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped
                 for c,group in enumerate(subset):
                     b,srow=(tab_best,i) if c==0 else (sec,j)
                     p,prow=(tab_pek,i) if c==0 else (pek,pek_index.get(i))
-                    for k in group:
+                    for local, k in enumerate(group):
                         key=keys[k]
                         reported = errors[offset] if error_model is None else e_new[0, offset]
                         reported = calibrated_flux_error(reported, flux[offset], calibration)
@@ -543,10 +641,32 @@ def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped
                             if saved not in b.colnames:
                                 b[saved] = b[flag].copy()
                             b[flag][srow] = result[5][offset]
+                        if len(result) > 6:
+                            method_name = f'best_method_{key}_best'
+                            if method_name in b.colnames:
+                                b[method_name][srow] = 'JNT'
+                            for dest, row, suffix in ((b, srow, '_best'), (p, prow, '_pek')):
+                                if dest is None or row is None:
+                                    continue
+                                bound = f'rbound_{key}{suffix}'
+                                if bound not in dest.colnames:
+                                    dest[bound] = np.full(len(dest), -1, dtype=np.int16)
+                                dest[bound][row] = result[6][offset]
+                                for field, value in (('disp', widths[c][local]),
+                                                     ('e_vel', result[7][offset]),
+                                                     ('e_disp', result[8][offset])):
+                                    name = f'{field}_{key}{suffix}'
+                                    if name not in dest.colnames:
+                                        dest[name] = np.full(len(dest), np.nan)
+                                    backup = name + '_seq'
+                                    if backup not in dest.colnames:
+                                        dest[backup] = np.full(len(dest), np.nan)
+                                    dest[backup][row] = dest[name][row]
+                                    dest[name][row] = value
                         if p is not None and prow is not None:
                             # Serialize the width used in the joint profile.
                             name=f'disp_{key}_pek'
-                            if name in p.colnames:
+                            if len(result) <= 6 and name in p.colnames:
                                 bk=name+'_seq'
                                 if bk not in p.colnames:
                                     p[bk]=np.full(len(p),np.nan)

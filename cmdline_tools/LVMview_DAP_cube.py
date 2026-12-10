@@ -52,7 +52,7 @@ from tkinter import filedialog, messagebox, ttk
 import numpy as np
 from astropy.io import fits
 from lvmdap.production_products import (
-    COMPACT_DERIVED, compact_model_derived, legacy_component_column,
+    COMPACT_DERIVED, MODEL_INTERNAL_NAMES, compact_model_derived, legacy_component_column,
 )
 
 from astropy.table import Table
@@ -173,6 +173,7 @@ def read_model(model_file: str) -> tuple[np.ndarray, np.ndarray, list[str], int]
     crpix = hdr.get('CRPIX1', 1.0)
     wave = hdr['CRVAL1'] + hdr['CDELT1'] * (np.arange(nwave) - (crpix - 1))
     names = [str(hdr.get(f'NAME{i}', f'chan{i}')) for i in range(nchan)]
+    names = [MODEL_INTERNAL_NAMES.get(name, name) for name in names]
 
     if hdr.get('OUTPROF') == 'compact':
         cube = np.concatenate((cube, np.stack(compact_model_derived(cube, names))))
@@ -1278,6 +1279,7 @@ class LazyModel:
                 raise ValueError(f'MODEL must have (channel, row, wavelength): {self.base.shape}')
             self.names = [str(hdr.get(f'NAME{i}', f'chan{i}')).strip()
                           for i in range(self.base.shape[0])]
+            self.names = [MODEL_INTERNAL_NAMES.get(name, name) for name in self.names]
             self.pek = None
             self.extra_names = []
             if 'PEK_MODEL' in self.hdul:

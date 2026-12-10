@@ -66,7 +66,7 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
                      velocity_groups=None, dispersion_groups=None,
                      fixed_velocities=None, fixed_sigmas_kms=None,
                      velocity_bounds=None, sigma_kms_bounds=None,
-                     flux_links=None, fixed_fluxes=None,
+                     flux_links=None, fixed_fluxes=None, bounded_ratios=None,
                      background_degree=0, fit_padding=30.0,
                      bad_pixel_mask=None, max_nfev=150, fit_window_velocity=None,
                      component_velocity_starts=None, component_velocity_bounds=None,
@@ -80,6 +80,8 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
     Optional velocity/sigma bounds are pairs applied to *all* free groups.
     `flux_links={i:(j,ratio)}` enforces F_i=ratio*F_j; `fixed_fluxes`
     maps line indices to known integrated fluxes. Fluxes remain signed.
+    `bounded_ratios={i:(j, low, high)}` fits a positive ratio for disjoint
+    pairs, with a single signed amplitude per pair.
     Instrumental sigma(Angstrom) is interpolated from `lsf_spectrum` at
     each trial *observed* line wavelength. Intrinsic dispersion is in km/s.
     `background_degree=-1` disables nuisance background; 0 and 1 include
@@ -130,7 +132,30 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
         if not np.isfinite(value):
             raise ValueError('Fixed velocity must be finite')
 
-    mapping, offset = _flux_mapping(n, flux_links, fixed_fluxes)
+    links = dict(flux_links or {})
+    ratios = dict(bounded_ratios or {})
+    occupied = set(links) | {value[0] for value in links.values()} | set(fixed_fluxes or {})
+    pairs = []
+    for numerator, (denominator, low, high) in ratios.items():
+        if (numerator == denominator or numerator in occupied or denominator in occupied
+                or not (np.isfinite(low) and np.isfinite(high) and 0 < low < high)):
+            raise ValueError('Bounded ratios require disjoint free pairs and finite positive bounds')
+        links[numerator] = denominator, (low + high) / 2
+        occupied.update((numerator, denominator))
+        pairs.append((numerator, denominator, low, high))
+    mapping, offset = _flux_mapping(n, links, fixed_fluxes)
+    if pairs:
+        ratio_rows, denominators, ratio_lower, ratio_upper = zip(*pairs)
+        ratio_rows = np.asarray(ratio_rows, dtype=int)
+        ratio_columns = np.argmax(mapping[np.asarray(denominators, dtype=int)], axis=1)
+    nratios = len(pairs)
+
+    def flux_mapping(pars):
+        if not nratios:
+            return mapping
+        matrix = mapping.copy()
+        matrix[ratio_rows, ratio_columns] = pars[-nratios:]
+        return matrix
     nf = mapping.shape[1]
     vfree = [name for name in vnames if name not in vfix]
     sfree = [name for name in snames if name not in sfix]
@@ -160,13 +185,14 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
                   model=np.zeros_like(wave), model_full=np.zeros_like(wave),
                   success=False, chi2=np.nan, chi2_red=np.nan,
                   dof=0, n_pixels=len(x), message='')
+    if pairs:
+        result['rbound'] = np.full(n, -1, dtype=np.int8)
     if flux_lower_nsigma is not None:
         result['fbound'] = np.full(n, -1, dtype=np.int8)
-        linked = {} if flux_links is None else flux_links
-        roots = np.array([i for i in range(n) if i not in linked and np.any(mapping[i])])
+        roots = np.array([i for i in range(n) if i not in links and np.any(mapping[i])], dtype=int)
         pixel_step = np.median(np.diff(wave))
 
-    npar = len(vfree) + len(sfree) + nf + nb
+    npar = len(vfree) + len(sfree) + nf + nb + nratios
     if len(x) <= npar:
         result['message'] = 'Insufficient valid pixels'
         return result
@@ -191,9 +217,14 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
         upper.append(bound_hi)
     lower.extend([slow] * len(sfree))
     upper.extend([shigh] * len(sfree))
+    if pairs:
+        lower.extend(ratio_lower)
+        upper.extend(ratio_upper)
     lower = np.array(lower, float)
     upper = np.array(upper, float)
     start = np.array([starts.get(g, v0) for g in vfree] + [s0] * len(sfree), float)
+    if pairs:
+        start = np.r_[start, mapping[ratio_rows, ratio_columns]]
     if len(start):
         start = np.minimum(np.maximum(start, lower + 1e-8), upper - 1e-8)
 
@@ -201,7 +232,7 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
         vs = dict(vfix)
         ss = dict(sfix)
         vs.update(zip(vfree, pars[:len(vfree)]))
-        ss.update(zip(sfree, pars[len(vfree):]))
+        ss.update(zip(sfree, pars[len(vfree):len(vfree) + len(sfree)]))
         return (np.array([vs[g] for g in vg], float),
                 np.array([ss[g] for g in sg], float))
 
@@ -220,7 +251,7 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
         if nb == 2:
             t.append((x - np.mean(x)) / xscale)
         bkg = np.column_stack(t) if nb else np.empty((len(x), 0))
-        A = np.column_stack((p @ mapping, bkg))
+        A = np.column_stack((p @ flux_mapping(pars), bkg))
         constant = p @ offset
         return A, constant
 
@@ -249,7 +280,11 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
             _, widths = profiles(x, pars)
             lower_flux, upper_flag = line_limits(
                 x, y, ey, rest * (1 + vel / _C), widths, pixel_step, flux_lower_nsigma)
-            lower_coeff = np.r_[lower_flux[roots], np.full(nb, -np.inf)]
+            lower_amplitudes = lower_flux[roots]
+            if pairs:
+                lower_amplitudes[ratio_columns] = np.maximum(
+                    lower_amplitudes[ratio_columns], lower_flux[ratio_rows] / pars[-nratios:])
+            lower_coeff = np.r_[lower_amplitudes, np.full(nb, -np.inf)]
             coeff_norm, active = bounded_coefficients(
                 normalized, rhs / rhs_scale, lower_coeff * col_scale / rhs_scale)
             bound_info = lower_flux, upper_flag, active
@@ -281,7 +316,15 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
             result['message'] = 'Linearly dependent flux/background columns'
             return result
         amps = coeffs[:nf]
-        f = mapping @ amps + offset
+        effective_mapping = flux_mapping(solution)
+        f = effective_mapping @ amps + offset
+        if pairs:
+            fitted_ratios = solution[-nratios:]
+            hit = np.select((np.isclose(fitted_ratios, ratio_lower, atol=1e-6, rtol=0),
+                             np.isclose(fitted_ratios, ratio_upper, atol=1e-6, rtol=0)),
+                            (1, 2), default=0)
+            result['rbound'][ratio_rows] = hit
+            result['rbound'][list(denominators)] = hit
         vel, sig_v = kinematics(solution)
         prof_all, obs_sigma = profiles(wave, solution)
         gas_model = prof_all @ f
@@ -327,14 +370,24 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
                     continue
                 ph, _ = profiles(x, hi)
                 pl, _ = profiles(x, lo)
-                derivs.append(((ph - pl) @ f / delta) / ey)
+                if pairs and j >= len(solution) - nratios:
+                    df = (flux_mapping(hi) - flux_mapping(lo)) @ amps / delta
+                    derivs.append((ph @ df) / ey)
+                else:
+                    derivs.append(((ph - pl) @ f / delta) / ey)
             jac_cols.append(np.column_stack(derivs))
         # Columns correspond to (independent flux, background, nonlinear).
         J = np.column_stack(jac_cols)
         _, sval, vt = np.linalg.svd(J, full_matrices=False)
         if len(sval) == npar and sval[-1] > sval[0] * 1e-10:
             cov = (vt.T * (1.0 / sval**2)) @ vt
-            var_f = np.einsum('ik,kl,il->i', mapping, cov[:nf, :nf], mapping)
+            if pairs:
+                flux_jac = np.zeros((n, npar))
+                flux_jac[:, :nf] = effective_mapping
+                flux_jac[ratio_rows, np.arange(npar - nratios, npar)] = amps[ratio_columns]
+                var_f = np.einsum('ik,kl,il->i', flux_jac, cov, flux_jac)
+            else:
+                var_f = np.einsum('ik,kl,il->i', mapping, cov[:nf, :nf], mapping)
             result['e_flux'] = np.sqrt(np.maximum(var_f, 0))
             result['e_flux'][~np.any(mapping != 0, axis=1)] = np.nan
             # Numerical Jacobians of output velocities and observed sigmas.
@@ -372,9 +425,16 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
             result['e_flux'][variable] = np.nan
             if conditional is not None:
                 free_flux = np.count_nonzero(~active[:nf])
-                mapped = mapping[variable][:, ~active[:nf]]
-                var = np.einsum('ik,kl,il->i', mapped,
-                                conditional[:free_flux, :free_flux], mapped)
+                if pairs:
+                    flux_jac = np.zeros((n, npar))
+                    flux_jac[:, :nf] = effective_mapping
+                    flux_jac[ratio_rows, np.arange(npar - nratios, npar)] = amps[ratio_columns]
+                    mapped = flux_jac[variable][:, free]
+                    var = np.einsum('ik,kl,il->i', mapped, conditional, mapped)
+                else:
+                    mapped = mapping[variable][:, ~active[:nf]]
+                    var = np.einsum('ik,kl,il->i', mapped,
+                                    conditional[:free_flux, :free_flux], mapped)
                 result['e_flux'][variable] = np.sqrt(np.maximum(var, 0))
         return result
     except (ValueError, np.linalg.LinAlgError, FloatingPointError) as exc:

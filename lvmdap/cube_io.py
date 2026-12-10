@@ -364,14 +364,14 @@ def write_dap_parameter_cubes(path, source_cube, pt, tables, *,
     The source 3D cube WCS is copied as 2D celestial WCS per parameter HDU.
     """
     from lvmdap.production_products import (
-        compact_average_rows, compact_parameter_tables, stamp_product,
+        compact_average_rows, product_parameter_tables, stamp_product,
     )
 
+    tables = product_parameter_tables(tables, output_profile)
+    by_id = {fiber: i for i, fiber in enumerate(np.char.strip(np.asarray(pt['id'], dtype=str)))}
+    if len(by_id) != len(pt):
+        raise ValueError('PT contains duplicate fiber IDs')
     if output_profile == 'compact':
-        tables = compact_parameter_tables(tables)
-        by_id = {fiber: i for i, fiber in enumerate(np.char.strip(np.asarray(pt['id'], dtype=str)))}
-        if len(by_id) != len(pt):
-            raise ValueError('PT contains duplicate fiber IDs')
         avg_el_fit_qa = None
         if avg_param_stats is not None:
             keep = compact_average_rows(avg_param_stats['source'], avg_param_stats['parameter'])
@@ -410,7 +410,7 @@ def write_dap_parameter_cubes(path, source_cube, pt, tables, *,
         fits.PrimaryHDU(header=hdr).writeto(tempfile_path, overwrite=True)
         for name, tab in tables.items():
             plane_x, plane_y = xpix, ypix
-            if output_profile == 'compact' and name.endswith('_C02'):
+            if '_ELINES_' in name and not name.endswith('_C01'):
                 # Accepted secondary tables are sparse and carry their own IDs.
                 identifiers = np.char.strip(np.asarray(tab['id'], dtype=str))
                 rows = np.array([by_id[fiber] for fiber in identifiers], dtype=np.intp)
@@ -421,7 +421,7 @@ def write_dap_parameter_cubes(path, source_cube, pt, tables, *,
                 name, tab, plane_x, plane_y, nx, ny, celestial,
                 coeffs=(name == 'COEFFS'))
             if hdu is not None:
-                if output_profile == 'compact' and '_ELINES_' in name and 'MWRESULT' in hdr:
+                if '_ELINES_' in name and 'MWRESULT' in hdr:
                     hdu.header['MW'] = int(hdr['MWRESULT']) == int(name[-2:])
                 fits.append(tempfile_path, hdu.data, header=hdu.header)
                 index.extend(fields)

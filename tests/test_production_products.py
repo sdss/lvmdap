@@ -52,7 +52,7 @@ class ProductionProducts(unittest.TestCase):
 
     def test_full_and_compact_tables(self):
         viewer = load_viewer('LVMview_DAP_model')
-        header = fits.Header({'DAP_VER': '2.1.0', 'HVCOR': 15., 'MWRESULT': 2})
+        header = fits.Header({'DAP_VER': '2.1.3', 'HVCOR': 15., 'MWRESULT': 2})
         pt = Table({'id': ['fiber-b', 'fiber-a'], 'ra': [11., 12.], 'dec': [1., 2.],
                     'fiberid': [2, 1], 'second': [False, True], 'forced_status': [2, 1]})
         rsp = Table({'id': pt['id'], 'Av': [0.2, 0.3]})
@@ -114,8 +114,7 @@ class ProductionProducts(unittest.TestCase):
             for profile, path in zip(('full', 'compact'), paths):
                 with fits.open(path) as h:
                     self.assertIn('FORCED_SEC', h)
-                    ext, suffix = (('BEST_ELINES_R_SEC', '_best_sec') if profile == 'full'
-                                   else ('BEST_ELINES_R_1_C02', '_best_c02'))
+                    ext, suffix = 'BEST_ELINES_R_1_C02', '_best_C02'
                     value = h[ext].data
                     self.assertEqual(value[f'flux_{line}{suffix}'][0], .5)
                     self.assertEqual(value[f'flux_{line}{suffix}'][1], h['FORCED_SEC'].data[f'flux_{line}_forced'][0])
@@ -130,7 +129,17 @@ class ProductionProducts(unittest.TestCase):
             for column in compact.colnames:
                 self.assertIn(column, full.colnames)
                 np.testing.assert_array_equal(compact[column], full[column])
-            with fits.open(paths[1]) as h:
+            with fits.open(paths[0]) as full_fits, fits.open(paths[1]) as h:
+                for compact_hdu in h[1:]:
+                    self.assertIn(compact_hdu.name, full_fits)
+                    full_hdu = full_fits[compact_hdu.name]
+                    if isinstance(compact_hdu, fits.BinTableHDU):
+                        for column in compact_hdu.columns.names:
+                            np.testing.assert_array_equal(compact_hdu.data[column],
+                                                          full_hdu.data[column])
+                    else:
+                        np.testing.assert_array_equal(compact_hdu.data, full_hdu.data)
+                self.assertIn('PM_ELINES_R_1_C01', full_fits)
                 self.assertEqual(h[0].header['OUTPROF'], 'compact')
                 self.assertNotEqual(h[0].header['PRODVER'], h[0].header['DAP_VER'])
                 for name in ('PM_ELINES_R', 'GAIA_STARS', 'GAIA_XP'):
@@ -138,34 +147,34 @@ class ProductionProducts(unittest.TestCase):
                 np.testing.assert_array_equal(h['BADPIX'].data, bad_pixels)
                 for method, suffix in (('NP', ''), ('PEK', '_pek'), ('BEST', '_best')):
                     for metric, value in (('X_sq', 1.5), ('RMS', 0.75)):
-                        name = f'{metric}_Halpha_6562.85{suffix}_c01'
+                        name = f'{metric}_Halpha_6562.85{suffix}_C01'
                         np.testing.assert_array_equal(
                             h[f'{method}_ELINES_R_1_C01'].data[name], [value, np.nan])
                 for name, value in (('X_sq_BEST', 1.75), ('RMS_BEST', 0.5)):
                     np.testing.assert_array_equal(
-                        h['BEST_ELINES_R_1_C01'].data[name + '_c01'], [value, np.nan])
+                        h['BEST_ELINES_R_1_C01'].data[name + '_C01'], [value, np.nan])
                 for metric, value in (('X_sq', 0.8), ('RMS', 0.6)):
                     self.assertAlmostEqual(
-                        h['BEST_ELINES_R_1_C02'].data[f'{metric}_Halpha_6562.85_best_c02'][0],
+                        h['BEST_ELINES_R_1_C02'].data[f'{metric}_Halpha_6562.85_best_C02'][0],
                         value)
                 self.assertIn('GAIA_FIBER', h)
                 band = h['BEST_ELINES_R_1_C01']
                 self.assertFalse(band.header['MW'])
                 self.assertTrue(h['BEST_ELINES_R_1_C02'].header['MW'])
-                self.assertEqual(band.columns['flux_Halpha_6562.85_best_c01'].unit, 'erg s-1')
-                self.assertNotIn('flux_Halpha_6562.85_best_seq_c01', band.columns.names)
+                self.assertEqual(band.columns['flux_Halpha_6562.85_best_C01'].unit, 'erg s-1')
+                self.assertNotIn('flux_Halpha_6562.85_best_seq_C01', band.columns.names)
                 for chunk in ('BEST_ELINES_R_1_C01', 'BEST_ELINES_R_2_C01'):
                     self.assertLessEqual(len(h[chunk].columns), 999)
                     np.testing.assert_array_equal(h[chunk].data['fiberid'], [2, 1])
                 np.testing.assert_array_equal(
-                    band.data['fbound_Halpha_6562.85_best_c01'], [-1, 1])
+                    band.data['fbound_Halpha_6562.85_best_C01'], [-1, 1])
             _, shown = viewer.read_dap(paths[1])
-            for name in (f'flux_{line}_c01', f'flux_{line}_pek_c01',
-                         f'flux_{line}_best_c01', f'flux_{line}_best_c02'):
+            for name in (f'flux_{line}_C01', f'flux_{line}_pek_C01',
+                         f'flux_{line}_best_C01', f'flux_{line}_best_C02'):
                 self.assertIn(name, shown)
-                self.assertNotIn(name.removesuffix('_c01').removesuffix('_c02'), shown)
+                self.assertNotIn(name.removesuffix('_C01').removesuffix('_C02'), shown)
             self.assertNotIn(f'flux_{line}_best_sec', shown)
-            np.testing.assert_array_equal(shown[f'flux_{line}_best_c02'], [2.5, 0.5])
+            np.testing.assert_array_equal(shown[f'flux_{line}_best_C02'], [2.5, 0.5])
             np.testing.assert_allclose(shown['flux_Halpha_total_2c'], [4., np.nan])
             np.testing.assert_allclose(shown['frac_Halpha_sec'], [.625, np.nan])
             np.testing.assert_allclose(shown[f'flux_{line}_direct_or_forced_sec'], [2.5, .5])
@@ -174,21 +183,26 @@ class ProductionProducts(unittest.TestCase):
                 self.assertTrue(all(re.fullmatch(
                     r'(NP|PEK|BEST)_ELINES_[BRI]_\d+_C0[12]', name) for name in names))
                 legacy = Path(directory) / 'legacy-compact.fits.gz'
+                h[0].header['DAP_VER'] = '2.1.1rc6'
+                h[0].header['PRODVER'] = '1.0'
                 for ext in h:
                     match = re.fullmatch(r'(.+_ELINES_[BRI])_(\d+)_(C0[12])', ext.name)
                     if match:
                         stem, part, component = match.groups()
                         ext.name = f'{stem}_{component}' + ('' if part == '1' else part)
+                        for column in ext.columns.names:
+                            if column.endswith(('_C01', '_C02')):
+                                ext.columns.change_name(column, column[:-4] + column[-4:].lower())
                 h.writeto(legacy)
             old_compact = read_DAP_file(legacy)
-            self.assertEqual(old_compact.colnames, compact.colnames)
             for column in compact.colnames:
-                np.testing.assert_array_equal(old_compact[column], compact[column])
+                stored = column[:-4] + column[-4:].lower() if column.endswith(('_C01', '_C02')) else column
+                np.testing.assert_array_equal(old_compact[stored], compact[column])
             np.testing.assert_array_equal(
                 viewer.read_secondary(legacy, pt)['flux_Halpha_6562.85_best_c02'],
                 [2.5, 0.5])
             np.testing.assert_array_equal(
-                viewer.read_secondary(paths[1], pt)['flux_Halpha_6562.85_best_c02'],
+                viewer.read_secondary(paths[1], pt)['flux_Halpha_6562.85_best_C02'],
                 [2.5, 0.5])
 
     @unittest.skipUnless(os.environ.get('LVMDAP_R2_REAL_DAP'), 'requires an archived DAP product')
@@ -210,7 +224,7 @@ class ProductionProducts(unittest.TestCase):
                         or name in ('X_sq_BEST', 'RMS_BEST')))
                     if quality:
                         checked += 1
-                        new_name = f'{name}_c{component}'
+                        new_name = f'{name}_C{component}'
                         np.testing.assert_array_equal(slim.data[new_name], hdu.data[column.name])
                         self.assertEqual(slim.columns[new_name].unit, column.unit)
             self.assertGreater(checked, 0)
@@ -258,7 +272,7 @@ class ProductionProducts(unittest.TestCase):
                         viewer.channel_data(small, small_names, name),
                         viewer.channel_data(full, channels, name))
                 with fits.open(paths['compact']) as h:
-                    self.assertEqual(h[0].header['CONTENT3'], 'gas_c02')
+                    self.assertEqual(h[0].header['CONTENT3'], 'gas_model_best_C02')
                     self.assertEqual(h[0].header['BUNIT'], h['ERROR'].header['BUNIT'])
                     np.testing.assert_array_equal(h['MASK'].data, mask)
                 if label == 'rss':
@@ -278,7 +292,7 @@ class ProductionProducts(unittest.TestCase):
                 hdus = model_product_hdus(
                     data, header.copy(), np.ones((2, 3)), np.zeros((2, 3), bool),
                     profile, secondary_accepted=False)
-                self.assertEqual(hdus[0].header['NAME3'], 'gas_model_forced')
+                self.assertEqual(hdus[0].header['NAME3'], 'gas_model_forced_C02')
                 np.testing.assert_array_equal(hdus[0].data, data)
 
     def test_combined_secondary_without_direct_fit_table(self):
@@ -312,10 +326,7 @@ class ProductionProducts(unittest.TestCase):
             header = fits.Header({'MWRESULT': 2, 'DAP_VER': '2.1.0'})
             destinations = [directory / f'{profile}.fits' for profile in ('full', 'compact')]
             for profile, path in zip(('full', 'compact'), destinations):
-                selected = (tables if profile == 'compact'
-                            else {name: table for name, table in tables.items()
-                                  if not name.endswith('_SEC')})
-                write_dap_parameter_cubes(path, source, pt, selected,
+                write_dap_parameter_cubes(path, source, pt, tables,
                                           primary_header=header, output_profile=profile)
             with fits.open(destinations[0]) as full, fits.open(destinations[1]) as compact:
                 self.assertNotIn('PM_ELINES_R', compact)
@@ -323,13 +334,13 @@ class ProductionProducts(unittest.TestCase):
                 self.assertFalse(compact['BEST_ELINES_R_1_C01'].header['MW'])
                 secondary = compact['BEST_ELINES_R_1_C02']
                 index = next(i for i in range(len(secondary.data))
-                             if secondary.header[f'NAME_{i}'] == 'flux_Halpha_6562.85_best_c02')
+                             if secondary.header[f'NAME_{i}'] == 'flux_Halpha_6562.85_best_C02')
                 self.assertEqual(secondary.data[index, 0, 0], 3.)
                 self.assertTrue(np.isnan(secondary.data[index, 1, 1]))
-                self.assertEqual(full['BEST_ELINES_R'].header['CTYPE1'],
+                self.assertEqual(full['BEST_ELINES_R_1_C01'].header['CTYPE1'],
                                  compact['BEST_ELINES_R_1_C01'].header['CTYPE1'])
                 np.testing.assert_array_equal(compact['BEST_ELINES_R_1_C01'].data,
-                                              full['BEST_ELINES_R'].data[:len(compact['BEST_ELINES_R_1_C01'].data)])
+                                              full['BEST_ELINES_R_1_C01'].data[:len(compact['BEST_ELINES_R_1_C01'].data)])
 
     def test_compact_average_summary(self):
         summary = Table({'source': ['META', 'NP', 'PM', 'BEST'],

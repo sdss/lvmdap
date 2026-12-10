@@ -47,7 +47,7 @@ from tkinter import filedialog, messagebox, ttk
 import numpy as np
 from astropy.io import fits
 from lvmdap.production_products import (
-    COMPACT_DERIVED, compact_model_derived, legacy_component_column,
+    COMPACT_DERIVED, MODEL_INTERNAL_NAMES, compact_model_derived, legacy_component_column,
 )
 
 from astropy.table import Table
@@ -102,7 +102,7 @@ C_KMS = 299792.458
 MARKER_LINES = np.array([4861.36,5006.84,6548.05,6562.85,6583.45,6716.44,6730.82])
 PRIMARY_COMPACT_EXT = re.compile(r'(?:NP|PEK|BEST)_ELINES_[BRI](?:_C01\d*|_\d+_C01)')
 SEC_EXT = re.compile(r'(?:NP|PM|PEK|BEST)_ELINES_[BRI](?:_(?:SEC|C02)\d*|_\d+_C02)$')
-QUICK_2C = ('flux_Halpha_6562.85_best_c02', 'flux_Halpha_6562.85_best_sec', 'flux_Halpha_6562.85_forced',
+QUICK_2C = ('flux_Halpha_6562.85_best_C02', 'flux_Halpha_6562.85_best_c02', 'flux_Halpha_6562.85_best_sec', 'flux_Halpha_6562.85_forced',
             'flux_Halpha_6562.85_direct_or_forced_sec', 'dv_Halpha_2c', 'flux_Halpha_total_2c',
             'frac_Halpha_sec', 'flux_[NII]_6583.45_total_2c', 'flux_[SII]_6716.44_total_2c')
 
@@ -159,7 +159,7 @@ def component_markers(ax, cols, i):
     def value(name):
         arr = cols.get(name)
         return np.nan if arr is None else arr[i]
-    primary, secondary_key = best_suffixes(f'vel_{HA}_best_c01' in cols)
+    primary, secondary_key = best_suffixes(component_schema(cols))
     for v,color,style,y0,y1 in (
         (value(f'vel_{HA}{primary}'),PRIMARY_COLOR,'-',0.,1.),
         (value(f'vel_{HA}{secondary_key}'),SECONDARY_COLOR,'--',0.,1.),
@@ -290,7 +290,16 @@ def read_secondary(dap_file, pt):
     return _aligned_numeric(dap_file,pt,SEC_EXT)
 
 
+def component_schema(cols):
+    for suffix in ('C01', 'c01'):
+        if any(f'{field}_{HA}_best_{suffix}' in cols for field in ('vel', 'flux')):
+            return suffix
+    return False
+
+
 def best_suffixes(compact):
+    if compact == 'C01':
+        return '_best_C01', '_best_C02'
     return ('_best_c01', '_best_c02') if compact else ('_best', '_best_sec')
 
 
@@ -360,7 +369,6 @@ def read_dap(dap_file: str) -> tuple[Table, dict[str, np.ndarray]]:
     with fits.open(dap_file, memmap=True) as hdus:
         compact = hdus[0].header.get('OUTPROF') == 'compact'
         pt = Table(hdus['PT'].data)
-    pt.meta['compact_components'] = compact
     tab = read_DAP_file(dap_file) if read_DAP_file is not None else _read_dap_simple(dap_file)
 
     pos = {k: i for i, k in enumerate(_text(tab['id']))}
@@ -376,8 +384,10 @@ def read_dap(dap_file: str) -> tuple[Table, dict[str, np.ndarray]]:
         out = np.full(len(pt), np.nan)
         out[ok] = v[order[ok]]
         cols[c] = out
-    if compact:
-        # The public reader returns legacy line names. The viewer displays the
+    schema = component_schema(cols)
+    pt.meta['compact_components'] = schema or compact
+    if compact and schema != 'C01':
+        # The legacy reader returns legacy line names. The viewer displays the
         # exact FITS names and retains the reader's stellar and PT columns.
         primary = _aligned_numeric(dap_file, pt, PRIMARY_COMPACT_EXT)
         for key in primary:
@@ -404,9 +414,11 @@ def read_dap(dap_file: str) -> tuple[Table, dict[str, np.ndarray]]:
         wanted = {f'{field}_{name}_best'
                   for name in (HA,'[NII]_6583.45','[SII]_6716.44')
                   for field in ('flux','e_flux','vel') if f'{field}_{name}_best' not in cols}
-        if wanted and not compact:
+        if wanted and not compact and schema != 'C01':
             cols.update(_aligned_numeric(dap_file, pt, primary_best, wanted))
         for key,value in secondary.items():
+            if key in cols and schema == 'C01':
+                continue
             if key in cols:
                 warnings.warn(f'Secondary column {key} collides with existing column')
             else:
@@ -428,11 +440,11 @@ def read_dap(dap_file: str) -> tuple[Table, dict[str, np.ndarray]]:
         for key, value in forced.items():
             if not key.startswith(('flux_', 'e_flux_')) or not key.endswith('_forced'):
                 continue
-            best = cols.get(key.removesuffix('_forced') + best_suffixes(compact)[1])
+            best = cols.get(key.removesuffix('_forced') + best_suffixes(schema or compact)[1])
             if best is not None:
                 cols[key.removesuffix('_forced') + '_direct_or_forced_sec'] = np.where(
                     np.isfinite(best), best, value)
-        derived = derived_columns(cols, compact=compact)
+        derived = derived_columns(cols, compact=schema or compact)
         for key in derived.keys() & cols.keys():
             warnings.warn(f'Derived column {key} collides with existing column')
         cols={**derived,**cols}
@@ -472,6 +484,7 @@ def read_model(model_file: str, *, with_error=False):
     crpix = hdr.get('CRPIX1', 1.0)
     wave = hdr['CRVAL1'] + hdr['CDELT1'] * (np.arange(nwave) - (crpix - 1))
     names = [str(hdr.get(f'NAME{i}', f'chan{i}')) for i in range(nchan)]
+    names = [MODEL_INTERNAL_NAMES.get(name, name) for name in names]
 
     virtual = []
     if hdr.get('OUTPROF') == 'compact':
@@ -1036,7 +1049,7 @@ class DAPViewApp(tk.Tk):
             self.col_list.insert(tk.END, n)
 
     def _select_default_column(self) -> None:
-        for cand in ('flux_Halpha_6562.85_c01', 'flux_Halpha_6562.85', 'flux_pe_6562.85', 'flux_Halpha_6562.85_pm', 'med_flux_st'):
+        for cand in ('flux_Halpha_6562.85_C01', 'flux_Halpha_6562.85_c01', 'flux_Halpha_6562.85', 'flux_pe_6562.85', 'flux_Halpha_6562.85_pm', 'med_flux_st'):
             if cand in self.cols:
                 self._set_dap_column(cand)
                 return

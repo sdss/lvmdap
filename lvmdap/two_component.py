@@ -321,6 +321,61 @@ def _copy_primary_best(target, index, row):
         target[name][index] = row[name][0]
 
 
+def subtract_component(wave, observed, error, bad, row, keys, groups):
+    """Subtract supported BEST profiles and propagate their prediction variance."""
+    from lvmdap.flux_lower_bound import coefficient_covariance
+
+    residual = np.asarray(observed, dtype=float).copy()
+    variance = np.asarray(error, dtype=float)**2
+    valid = ~bad & np.isfinite(error) & (error > 0) & np.isfinite(observed)
+
+    def number(field, key):
+        name = f'{field}_{key}_best'
+        return float(row[name][0]) if name in row.colnames else np.nan
+
+    for group in groups:
+        pek_profiles = []
+        for index in group:
+            key = keys[index]
+            flux, velocity, width = (number(field, key) for field in ('flux', 'vel', 'disp'))
+            if not np.all(np.isfinite([flux, velocity, width])) or width <= 0:
+                continue
+            method = f'best_method_{key}_best'
+            method = str(row[method][0]).upper() if method in row.colnames else ''
+            ef, ev, es = (number(field, key) for field in ('e_flux', 'e_vel', 'e_disp'))
+            if method not in ('NP', 'PM', 'PEK') or not np.isfinite(ef) or ef <= 0:
+                continue
+            if method != 'PEK' and (not np.all(np.isfinite([ev, es])) or min(ev, es) < 0):
+                continue
+            rest = float(key.rsplit('_', 1)[-1])
+            delta = (wave - rest*(1 + velocity/C_KMS))/width
+            profile = np.exp(-0.5 * delta**2) / (np.sqrt(2*np.pi)*width)
+            model = flux * profile
+            d_velocity = model * delta * rest/(width*C_KMS)
+            d_width = model * (delta**2 - 1)/width
+            if method == 'PEK':
+                # BEST carries PEK estimates, but not the optimizer matrix.
+                # Reconstruct a local model Jacobian from the saved profile;
+                # a reported finite error identifies a fitted parameter.
+                columns = [profile]
+                if np.isfinite(ev) and ev > 0:
+                    columns.append(d_velocity)
+                if np.isfinite(es) and es > 0:
+                    columns.append(d_width)
+                pek_profiles.append((model, columns))
+            else:
+                residual -= model
+                variance += (profile * ef)**2 + (d_velocity * ev)**2 + (d_width * es)**2
+        if pek_profiles:
+            models, jacobians = zip(*pek_profiles)
+            jacobian = np.column_stack([column for block in jacobians for column in block])
+            covariance = coefficient_covariance(jacobian[valid] / error[valid, None])
+            if covariance is not None:
+                residual -= np.sum(models, axis=0)
+                variance += np.maximum(np.einsum('ij,jk,ik->i', jacobian, covariance, jacobian), 0)
+    return residual, np.sqrt(variance)
+
+
 def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, pt,
                       hdr, args, primary_tables, velocities, kinds, scores, seeds, el_clusters, bounds=(-np.inf,np.inf), elapsed=None, *, best_table=None):
     """Replace qualifying primary fibers and create sparse secondary tables.
@@ -402,8 +457,8 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
         if pair: totals+=flags[1]
         old=tuple(tab[i:i+1] for tab in primary_tables)
         joint_pair=pair and joint and not fallback
-        p_bad=bad[i] | (component_bad(wave,inst,strong_cat['wl'],s) if pair and not joint_pair else False)
-        s_bad=(bad[i] | (component_bad(wave,inst,strong_cat['wl'],p) if pair and not joint_pair else False))
+        p_bad = s_bad = bad[i]
+        p_error = s_error = error[i]
         rows0=None
         overlap=None
         if joint_pair:
@@ -459,13 +514,23 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
             best0_input=gas[i]-create_best_emission_model(
                 wave,_as_best_model(rows1[2],'_pek'))[0]
         else:
-            rows0=_primary_sequential(wave,gas[i],error[i],inst,stellar[i],p_bad,
+            best0_input = gas[i]
+            if pair:
+                initial_np, initial_pek = _fit_sequential_secondary(
+                    wave, gas[i], error[i], s_bad, inst, stellar[i], catalog, strong,
+                    flags[1], s, pt, i, hdr, args, only)
+                excluded = flags[1] | (~strong if only else False)
+                initial_best = _best(
+                    wave, gas[i], error[i], s_bad, catalog, pm_groups, excluded,
+                    (initial_np, None, initial_pek), ratio, priority, retain_partial=retain_partial)
+                best0_input, p_error = subtract_component(
+                    wave, gas[i], error[i], p_bad, initial_best, keys, groups)
+            rows0=_primary_sequential(wave,best0_input,p_error,inst,stellar[i],p_bad,
                 catalog,groups,pm_groups,strong,flags[0],p,pt,i,hdr,args,old,bounds,elapsed)
-            best0_input=gas[i]
         started=perf_counter()
         for table,suffix in zip(rows0,suffixes):
             _remove_outside_prior(table,keys,suffix,bounds)
-        best0=_best(wave,best0_input,error[i],p_bad,catalog,pm_groups,flags[0],rows0,ratio,priority,
+        best0=_best(wave,best0_input,p_error,p_bad,catalog,pm_groups,flags[0],rows0,ratio,priority,
                     retain_partial=retain_partial)
         elapsed['primary_BEST']+=perf_counter()-started
         for name,suffix,dst,src in zip(('NP','PM','PEK'),suffixes,primary_tables,rows0):
@@ -487,20 +552,21 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
             }, lists=secondary_tables)
         started=perf_counter()
         if not joint_pair:
-            best1_input=gas[i]-create_best_emission_model(wave,best0)[0]
+            best1_input, s_error = subtract_component(
+                wave, gas[i], error[i], s_bad, best0, keys, groups)
             np_second,pek_second=_fit_sequential_secondary(
-                wave,best1_input,error[i],s_bad,inst,stellar[i],catalog,strong,flags[1],s,
+                wave,best1_input,s_error,s_bad,inst,stellar[i],catalog,strong,flags[1],s,
                 pt,i,hdr,args,only)
             pm_second=blank_row(pt,i,keys,'_pm') if joint else None
             rows1=np_second,pm_second,pek_second
         suppressed=flags[1] | (~strong if only else False)
-        best1=_best(wave,best1_input,error[i],s_bad,catalog,pm_groups,suppressed,rows1,ratio,priority,
+        best1=_best(wave,best1_input,s_error,s_bad,catalog,pm_groups,suppressed,rows1,ratio,priority,
                     retain_partial=retain_partial)
         if only and 'flux_Halpha_6562.85_best' in best1.colnames and not np.isfinite(
                 best1['flux_Halpha_6562.85_best'][0]):
             # A sparse Halpha-only pass must not fail because a neighboring
             # low-coverage strong line leaves the group unevaluable.
-            best1=_best(wave,best1_input,error[i],s_bad,catalog,[[k] for k in range(len(keys))],
+            best1=_best(wave,best1_input,s_error,s_bad,catalog,[[k] for k in range(len(keys))],
                         suppressed,rows1,ratio,priority)
         detected[i],second_velocity[i],second_only[i]=True,s,only
         model[i]=create_best_emission_model(wave,best1)[0]

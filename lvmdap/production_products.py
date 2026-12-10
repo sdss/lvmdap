@@ -7,19 +7,27 @@ from astropy.table import Table, vstack
 import numpy as np
 
 
-PRODUCT_VERSION = '1.0'
+PRODUCT_VERSION = '2.0'
 IDENTIFIERS = ('id', 'id_fib', 'fiberid', 'ID')
-EMISSION_EXTENSION = re.compile(r'(NP|PEK|BEST)_ELINES_[BRI](_SEC)?(\d*)')
+EMISSION_EXTENSION = re.compile(r'(NP|PM|PEK|BEST)_ELINES_[BRI](_SEC)?(\d*)')
 MEASUREMENT = re.compile(
-    r'(?:e_)?(?:flux|vel|disp|EW|sigma_kms)_|(?:best_method|valid|blend|fbound|X_sq|RMS)_',
+    r'(?:e_)?(?:flux|vel|disp|EW|sigma_kms)_|(?:best_method|valid|blend|fbound|rbound|X_sq|RMS)_',
     re.IGNORECASE,
 )
-COMPACT_MODEL_PLANES = (
-    ('org_spec', 'observed'),
-    ('model_spec', 'stellar'),
-    ('gas_model_best', 'gas_c01'),
-    ('gas_model_second', 'gas_c02'),
-)
+COMPACT_MODEL_PLANES = ('org_spec', 'model_spec', 'gas_model_best', 'gas_model_second')
+MODEL_COMPONENT_NAMES = {
+    'gas_model_NP': 'gas_model_NP_C01',
+    'gas_model_PM': 'gas_model_PM_C01',
+    'gas_model_PEK': 'gas_model_PEK_C01',
+    'gas_model_best': 'gas_model_best_C01',
+    'gas_model_second': 'gas_model_best_C02',
+    'gas_model_forced': 'gas_model_forced_C02',
+    'gas_model_best_seq': 'gas_model_best_seq_C01',
+    'gas_model_second_seq': 'gas_model_best_seq_C02',
+    'mod_primary_best': 'mod_primary_best_C01',
+}
+MODEL_INTERNAL_NAMES = {new: old for old, new in MODEL_COMPONENT_NAMES.items()}
+MODEL_CONTENT = {'org_spec': 'observed', 'model_spec': 'stellar'}
 
 
 def combined_secondary_best(direct, forced, pointing):
@@ -78,7 +86,7 @@ def compact_measurement(name):
 def component_column(name, component):
     if name in IDENTIFIERS:
         return name
-    return f"{name.removesuffix('_sec') if component == 2 else name}_c{component:02d}"
+    return f"{name.removesuffix('_sec') if component == 2 else name}_C{component:02d}"
 
 
 def legacy_component_column(name):
@@ -99,16 +107,28 @@ def component_extension(name, match):
     return compact_extension_name(stem, int(match[3] or 1), component), component
 
 
-def compact_parameter_tables(tables):
+def product_parameter_tables(tables, profile):
     result = {}
     for name, table in tables.items():
         match = EMISSION_EXTENSION.fullmatch(name)
         if match:
             name, component = component_extension(name, match)
-            table = table[[col for col in table.colnames if compact_measurement(col)]]
-            for col in list(table.colnames):
-                table.rename_column(col, component_column(col, component))
-        elif name not in ('PT_MAP', 'RSP', 'COEFFS'):
+            if profile == 'compact' and (match[1] == 'PM' or (component == 2 and not len(table))):
+                continue
+            identifiers = [col for col in IDENTIFIERS if col in table.colnames]
+            columns = [col for col in table.colnames if col not in identifiers]
+            capacity = 999 - len(identifiers)
+            for offset in range(0, max(1, len(columns)), capacity):
+                measurements = columns[offset:offset + capacity]
+                if profile == 'compact':
+                    measurements = [col for col in measurements if compact_measurement(col)]
+                subset = table[identifiers + measurements]
+                for col in measurements:
+                    subset.rename_column(col, component_column(col, component))
+                stem = name.rsplit('_', 2)[0]
+                result[compact_extension_name(stem, offset // capacity + 1, component)] = subset
+            continue
+        elif profile == 'compact' and name not in ('PT_MAP', 'RSP', 'COEFFS'):
             continue
         result[name] = table
     return result
@@ -124,15 +144,13 @@ def compact_average_rows(sources, parameters):
 def dap_product_hdus(hdus, profile):
     """Select the serialized product without mutating its measurement tables."""
     stamp_product(hdus[0].header, profile)
-    if profile == 'full':
-        return hdus
     result = [hdus[0]]
     keep = {'PT', 'RSP', 'COEFFS', 'INFO', 'GAIA_FIBER', 'GAIA_PT', 'NVALID', 'BADPIX', 'FORCED_SEC'}
     for hdu in hdus[1:]:
         match = EMISSION_EXTENSION.fullmatch(hdu.name)
         if match:
             name, component = component_extension(hdu.name, match)
-            if component == 2 and len(hdu.data) == 0:
+            if profile == 'compact' and (match[1] == 'PM' or (component == 2 and not len(hdu.data))):
                 continue
             attributes = (
                 'format', 'unit', 'null', 'bscale', 'bzero', 'disp', 'dim',
@@ -143,48 +161,52 @@ def dap_product_hdus(hdus, profile):
                 fits.Column(name=component_column(col.name, component),
                             array=hdu.data[col.name],
                             **{key: getattr(col, key) for key in attributes})
-                for col in hdu.columns if compact_measurement(col.name)
+                for col in hdu.columns if profile == 'full' or compact_measurement(col.name)
             ]
             compact = fits.BinTableHDU.from_columns(
                 columns, header=hdu.header.copy(), name=name)
             if 'MWRESULT' in hdus[0].header:
                 compact.header['MW'] = int(hdus[0].header['MWRESULT']) == component
             result.append(compact)
-        elif hdu.name == 'AVG_PARAM_STATS':
+        elif profile == 'compact' and hdu.name == 'AVG_PARAM_STATS':
             rows = compact_average_rows(hdu.data['source'], hdu.data['parameter'])
             result.append(fits.BinTableHDU(hdu.data[rows], header=hdu.header.copy()))
-        elif hdu.name in keep:
+        elif profile == 'full' or hdu.name in keep:
             result.append(hdu)
     return fits.HDUList(result)
 
 
 def model_product_hdus(data, header, error, mask, profile, *, secondary_accepted=True):
+    header = header.copy()
     stamp_product(header, profile)
     error_hdu = fits.ImageHDU(error, name='ERROR')
-    if profile == 'full':
-        return fits.HDUList([fits.PrimaryHDU(data=data, header=header), error_hdu])
     names = {header[f'NAME{i}']: i for i in range(len(data)) if f'NAME{i}' in header}
-    required = [name for name, _ in COMPACT_MODEL_PLANES[:3]]
-    if any(name not in names for name in required):
-        raise ValueError('Compact MODEL needs observed, stellar, and primary BEST planes')
-    components = COMPACT_MODEL_PLANES if secondary_accepted else COMPACT_MODEL_PLANES[:3]
-    if 'gas_model_forced' in names:
-        components += (('gas_model_forced', 'gas_forced_secondary'),)
-    planes = [(names[name], name, content) for name, content in components if name in names]
-    header = header.copy()
+    if profile == 'compact':
+        required = COMPACT_MODEL_PLANES[:3]
+        if any(name not in names for name in required):
+            raise ValueError('Compact MODEL needs observed, stellar, and primary BEST planes')
+        selected = COMPACT_MODEL_PLANES if secondary_accepted else required
+        selected += ('gas_model_forced',)
+        planes = [(names[name], name) for name in selected if name in names]
+        data = data[[index for index, _ in planes]]
+    else:
+        planes = [(index, name) for name, index in names.items()]
     for key in list(header):
-        if re.fullmatch(r'NAME\d+', key):
+        if re.fullmatch(r'(?:NAME|CONTENT)\d+', key):
             del header[key]
-    for index, (_, name, content) in enumerate(planes):
-        header[f'NAME{index}'] = name
-        header[f'CONTENT{index}'] = (content, 'Contents of this MODEL plane')
+    for output_index, (input_index, name) in enumerate(planes):
+        index = output_index if profile == 'compact' else input_index
+        serialized = MODEL_COMPONENT_NAMES.get(name, name)
+        header[f'NAME{index}'] = serialized
+        header[f'CONTENT{index}'] = (MODEL_CONTENT.get(name, serialized),
+                                     'Contents of this MODEL plane')
     if 'BUNIT' in header:
         error_hdu.header['BUNIT'] = header['BUNIT']
     error_hdu.header['CONTENT'] = 'observed_1sigma_error'
     mask_hdu = fits.ImageHDU(np.asarray(mask, dtype=np.uint8), name='MASK')
     mask_hdu.header['CONTENT'] = 'effective_bad_pixel_mask'
     return fits.HDUList([
-        fits.PrimaryHDU(data=data[[index for index, _, _ in planes]], header=header),
+        fits.PrimaryHDU(data=data, header=header),
         error_hdu, mask_hdu,
     ])
 

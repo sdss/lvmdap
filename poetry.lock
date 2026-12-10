@@ -3645,4 +3645,4 @@ testing = ["func-timeout", "jaraco.itertools", "pytest (>=6)", "pytest-black (>=
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.8,<4.0"
-content-hash = "6248b84deca8e64b47d04e350ced10dfcd0f3dc993e4a945176387777456ffff"
+content-hash = "9bf7e5ba1e1d5091fbae564660226744e0032602f2afba11a96fb5ba858d9663"
