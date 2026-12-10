@@ -3,6 +3,7 @@
 import re
 
 from astropy.io import fits
+from astropy.table import Table, vstack
 import numpy as np
 
 
@@ -19,6 +20,28 @@ COMPACT_MODEL_PLANES = (
     ('gas_model_best', 'gas_c01'),
     ('gas_model_second', 'gas_c02'),
 )
+
+
+def combined_secondary_best(direct, forced, pointing):
+    """Add forced measurements to the serialized BEST table only."""
+    indices = np.flatnonzero(
+        np.isin(forced['forced_status'], (2, 3)) & ~np.asarray(pointing['second'], bool))
+    if not len(indices):
+        return direct
+    rows = Table({'id': pointing['id'][indices], 'id_fib': indices})
+    if 'fiberid' in pointing.colnames:
+        rows['fiberid'] = pointing['fiberid'][indices]
+    for name in forced.colnames:
+        if not name.startswith('flux_') or not name.endswith('_forced'):
+            continue
+        line = name.removeprefix('flux_').removesuffix('_forced')
+        for field in ('flux', 'e_flux', 'vel', 'disp'):
+            source = (f'{field}_{line}_forced' if field in ('flux', 'e_flux')
+                      else f'forced_{field}')
+            rows[f'{field}_{line}_best'] = forced[source][indices]
+    if direct is None:
+        return rows
+    return vstack([direct, rows], metadata_conflicts='silent')
 
 
 def resolve_output_profile(value, debug):
@@ -94,7 +117,7 @@ def dap_product_hdus(hdus, profile):
     if profile == 'full':
         return hdus
     result = [hdus[0]]
-    keep = {'PT', 'RSP', 'COEFFS', 'INFO', 'GAIA_FIBER', 'GAIA_PT', 'NVALID', 'BADPIX'}
+    keep = {'PT', 'RSP', 'COEFFS', 'INFO', 'GAIA_FIBER', 'GAIA_PT', 'NVALID', 'BADPIX', 'FORCED_SEC'}
     for hdu in hdus[1:]:
         match = EMISSION_EXTENSION.fullmatch(hdu.name)
         if match:
@@ -135,6 +158,8 @@ def model_product_hdus(data, header, error, mask, profile, *, secondary_accepted
     if any(name not in names for name in required):
         raise ValueError('Compact MODEL needs observed, stellar, and primary BEST planes')
     components = COMPACT_MODEL_PLANES if secondary_accepted else COMPACT_MODEL_PLANES[:3]
+    if 'gas_model_forced' in names:
+        components += (('gas_model_forced', 'gas_forced_secondary'),)
     planes = [(names[name], name, content) for name, content in components if name in names]
     header = header.copy()
     for key in list(header):

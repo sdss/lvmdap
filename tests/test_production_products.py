@@ -16,7 +16,8 @@ from lvmdap.dap_core import parse_dap_arguments, split_fits_emission_hdus
 from lvmdap.dap_tools import read_DAP_file
 from lvmdap.output_precision import write_dap_tables
 from lvmdap.production_products import (
-    COMPACT_DERIVED, compact_model_derived, dap_product_hdus, model_product_hdus,
+    COMPACT_DERIVED, combined_secondary_best, compact_model_derived, dap_product_hdus,
+    model_product_hdus,
     resolve_output_profile,
 )
 
@@ -52,7 +53,8 @@ class ProductionProducts(unittest.TestCase):
     def test_full_and_compact_tables(self):
         viewer = load_viewer('LVMview_DAP_model')
         header = fits.Header({'DAP_VER': '2.1.0', 'HVCOR': 15., 'MWRESULT': 2})
-        pt = Table({'id': ['fiber-b', 'fiber-a'], 'ra': [11., 12.], 'dec': [1., 2.]})
+        pt = Table({'id': ['fiber-b', 'fiber-a'], 'ra': [11., 12.], 'dec': [1., 2.],
+                    'fiberid': [2, 1], 'second': [False, True], 'forced_status': [2, 1]})
         rsp = Table({'id': pt['id'], 'Av': [0.2, 0.3]})
         coeffs = Table({'id': pt['id'], 'rsp': [0, 0], 'COEFF': [1., 0.7]})
         for column in ('TEFF', 'LOGG', 'META', 'ALPHAM', 'Min.Coeff',
@@ -84,15 +86,22 @@ class ProductionProducts(unittest.TestCase):
                     for index in range(1000):
                         tab[f'e_flux_line_{index}{suffix}'] = [index, 0.]
                 hdus.extend(split_fits_emission_hdus(tab, f'{method}_ELINES_{band}'))
-        second = Table({'id': ['fiber-a'], 'fiberid': [1],
-                        'flux_Halpha_6562.85_best_sec': [0.5],
-                        'best_method_Halpha_6562.85_best_sec': ['NP']})
-        second['X_sq_Halpha_6562.85_best_sec'] = [0.8]
-        second['RMS_Halpha_6562.85_best_sec'] = [0.6]
+        line = 'Halpha_6562.85'
+        direct = Table({'id': ['fiber-a'], 'id_fib': [1], 'fiberid': [1],
+                        f'flux_{line}_best': [0.5], f'best_method_{line}_best': ['NP'],
+                        f'X_sq_{line}_best': [0.8], f'RMS_{line}_best': [0.6]})
+        forced = Table({'id': pt['id'], 'forced_status': [2, 1],
+                        'forced_vel': [-250., -240.], 'forced_disp': [.8, .9],
+                        f'flux_{line}_forced': [2.5, 8.], f'e_flux_{line}_forced': [.3, .4]})
+        second = combined_secondary_best(direct, forced, pt)
+        for name in list(second.colnames):
+            if name not in ('id', 'id_fib', 'fiberid'):
+                second.rename_column(name, name + '_sec')
         hdus.extend(split_fits_emission_hdus(second, 'BEST_ELINES_R_SEC'))
+        hdus.append(fits.BinTableHDU(forced, name='FORCED_SEC'))
         bad_pixels = np.array([[0, 1, 0], [1, 0, 0]], dtype=np.uint8)
         hdus.append(fits.ImageHDU(bad_pixels, name='BADPIX'))
-        for name in ('GAIA_STARS', 'GAIA_XP', 'GAIA_FIBER', 'FORCED_SEC'):
+        for name in ('GAIA_STARS', 'GAIA_XP', 'GAIA_FIBER'):
             hdus.append(fits.BinTableHDU(second, name=name))
         with TemporaryDirectory() as directory:
             paths = [Path(directory) / f'{profile}.fits.gz' for profile in ('full', 'compact')]
@@ -100,6 +109,18 @@ class ProductionProducts(unittest.TestCase):
                 start = perf_counter()
                 write_dap_tables(dap_product_hdus(fits.HDUList(hdus), profile), path, 32)
                 print(f'{profile} DAP: {path.stat().st_size} B, {perf_counter() - start:.3f}s')
+            for profile, path in zip(('full', 'compact'), paths):
+                with fits.open(path) as h:
+                    self.assertIn('FORCED_SEC', h)
+                    ext, suffix = (('BEST_ELINES_R_SEC', '_best_sec') if profile == 'full'
+                                   else ('BEST_ELINES_R_C02', '_best_c02'))
+                    value = h[ext].data
+                    self.assertEqual(value[f'flux_{line}{suffix}'][0], .5)
+                    self.assertEqual(value[f'flux_{line}{suffix}'][1], h['FORCED_SEC'].data[f'flux_{line}_forced'][0])
+                    self.assertAlmostEqual(value[f'e_flux_{line}{suffix}'][1], .3)
+                    self.assertEqual(value[f'vel_{line}{suffix}'][1], -250.)
+                    self.assertAlmostEqual(value[f'disp_{line}{suffix}'][1], .8)
+                    self.assertTrue(np.isnan(value[f'RMS_{line}{suffix}'][1]))
             full, compact = map(read_DAP_file, paths)
             for column in compact.colnames:
                 self.assertIn(column, full.colnames)
@@ -107,7 +128,7 @@ class ProductionProducts(unittest.TestCase):
             with fits.open(paths[1]) as h:
                 self.assertEqual(h[0].header['OUTPROF'], 'compact')
                 self.assertNotEqual(h[0].header['PRODVER'], h[0].header['DAP_VER'])
-                for name in ('PM_ELINES_R', 'FORCED_SEC', 'GAIA_STARS', 'GAIA_XP'):
+                for name in ('PM_ELINES_R', 'GAIA_STARS', 'GAIA_XP'):
                     self.assertNotIn(name, h)
                 np.testing.assert_array_equal(h['BADPIX'].data, bad_pixels)
                 for method, suffix in (('NP', ''), ('PEK', '_pek'), ('BEST', '_best')):
@@ -135,7 +156,7 @@ class ProductionProducts(unittest.TestCase):
                     band.data['fbound_Halpha_6562.85_best_c01'], [-1, 1])
             np.testing.assert_array_equal(
                 viewer.read_secondary(paths[1], pt)['flux_Halpha_6562.85_best_sec'],
-                [np.nan, 0.5])
+                [2.5, 0.5])
 
     @unittest.skipUnless(os.environ.get('LVMDAP_R2_REAL_DAP'), 'requires an archived DAP product')
     def test_archived_quality_columns(self):
@@ -214,6 +235,27 @@ class ProductionProducts(unittest.TestCase):
                         np.testing.assert_array_equal(lazy.spectrum(0)[index], full[4, 0])
                     finally:
                         lazy.close()
+
+    def test_forced_model_plane_is_stored_in_both_profiles(self):
+        names = ('org_spec', 'model_spec', 'gas_model_best', 'gas_model_forced')
+        data = np.arange(24, dtype=np.float32).reshape(4, 2, 3)
+        header = fits.Header({f'NAME{i}': name for i, name in enumerate(names)})
+        for profile in ('full', 'compact'):
+            with self.subTest(profile=profile):
+                hdus = model_product_hdus(
+                    data, header.copy(), np.ones((2, 3)), np.zeros((2, 3), bool),
+                    profile, secondary_accepted=False)
+                self.assertEqual(hdus[0].header['NAME3'], 'gas_model_forced')
+                np.testing.assert_array_equal(hdus[0].data, data)
+
+    def test_combined_secondary_without_direct_fit_table(self):
+        pt = Table({'id': ['a', 'b', 'c', 'd'], 'second': [False] * 4})
+        forced = Table({'forced_status': [0, -1, 2, 3], 'forced_vel': [1.] * 4,
+                        'forced_disp': [.5] * 4, 'flux_Halpha_6562.85_forced': [3.] * 4,
+                        'e_flux_Halpha_6562.85_forced': [.2] * 4})
+        rows = combined_secondary_best(None, forced, pt)
+        np.testing.assert_array_equal(rows['id'], ['c', 'd'])
+        np.testing.assert_array_equal(rows['id_fib'], [2, 3])
 
     def test_compact_cube_writer(self):
         from lvmdap.cube_io import write_dap_parameter_cubes

@@ -17,7 +17,7 @@ from lvmdap.pek_tools import add_weighted_np_velocities
 from lvmdap.output_precision import resolve_output_precision, write_dap_tables
 
 from lvmdap.production_products import (
-    dap_product_hdus, model_product_hdus, resolve_output_profile,
+    combined_secondary_best, dap_product_hdus, model_product_hdus, resolve_output_profile,
 )
 
 def _resolve_multicomp_forced(args, secondary):
@@ -1716,6 +1716,9 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             step3_info.update(record)
             forced_hdu=step3.status_hdu(forced,'FORCED_SEC')
             step3_hdus.append(forced_hdu)
+            combined_best = combined_secondary_best(sec, forced, tab_PT)
+            if combined_best is not None:
+                second_tables['BEST'] = combined_best
             step3_planes.append(('gas_model_forced',model))
             del latest, model
         # Replace explicitly supplied Step 3 config rows with effective values.
