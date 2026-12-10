@@ -141,7 +141,7 @@ class ProductionProducts(unittest.TestCase):
                         np.testing.assert_array_equal(compact_hdu.data, full_hdu.data)
                 self.assertIn('PM_ELINES_R_1_C01', full_fits)
                 self.assertEqual(h[0].header['OUTPROF'], 'compact')
-                self.assertNotEqual(h[0].header['PRODVER'], h[0].header['DAP_VER'])
+                self.assertEqual(h[0].header['PRODVER'], h[0].header['DAP_VER'])
                 for name in ('PM_ELINES_R', 'GAIA_STARS', 'GAIA_XP'):
                     self.assertNotIn(name, h)
                 np.testing.assert_array_equal(h['BADPIX'].data, bad_pixels)
