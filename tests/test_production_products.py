@@ -159,6 +159,16 @@ class ProductionProducts(unittest.TestCase):
                     np.testing.assert_array_equal(h[chunk].data['fiberid'], [2, 1])
                 np.testing.assert_array_equal(
                     band.data['fbound_Halpha_6562.85_best_c01'], [-1, 1])
+            _, shown = viewer.read_dap(paths[1])
+            for name in (f'flux_{line}_c01', f'flux_{line}_pek_c01',
+                         f'flux_{line}_best_c01', f'flux_{line}_best_c02'):
+                self.assertIn(name, shown)
+                self.assertNotIn(name.removesuffix('_c01').removesuffix('_c02'), shown)
+            self.assertNotIn(f'flux_{line}_best_sec', shown)
+            np.testing.assert_array_equal(shown[f'flux_{line}_best_c02'], [2.5, 0.5])
+            np.testing.assert_allclose(shown['flux_Halpha_total_2c'], [4., np.nan])
+            np.testing.assert_allclose(shown['frac_Halpha_sec'], [.625, np.nan])
+            np.testing.assert_allclose(shown[f'flux_{line}_direct_or_forced_sec'], [2.5, .5])
             with fits.open(paths[1]) as h:
                 names = [ext.name for ext in h if '_ELINES_' in ext.name]
                 self.assertTrue(all(re.fullmatch(
@@ -175,10 +185,10 @@ class ProductionProducts(unittest.TestCase):
             for column in compact.colnames:
                 np.testing.assert_array_equal(old_compact[column], compact[column])
             np.testing.assert_array_equal(
-                viewer.read_secondary(legacy, pt)['flux_Halpha_6562.85_best_sec'],
+                viewer.read_secondary(legacy, pt)['flux_Halpha_6562.85_best_c02'],
                 [2.5, 0.5])
             np.testing.assert_array_equal(
-                viewer.read_secondary(paths[1], pt)['flux_Halpha_6562.85_best_sec'],
+                viewer.read_secondary(paths[1], pt)['flux_Halpha_6562.85_best_c02'],
                 [2.5, 0.5])
 
     @unittest.skipUnless(os.environ.get('LVMDAP_R2_REAL_DAP'), 'requires an archived DAP product')

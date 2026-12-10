@@ -100,8 +100,9 @@ CHANNEL_LABELS = {
 HA = 'Halpha_6562.85'
 C_KMS = 299792.458
 MARKER_LINES = np.array([4861.36,5006.84,6548.05,6562.85,6583.45,6716.44,6730.82])
+PRIMARY_COMPACT_EXT = re.compile(r'(?:NP|PEK|BEST)_ELINES_[BRI](?:_C01\d*|_\d+_C01)')
 SEC_EXT = re.compile(r'(?:NP|PM|PEK|BEST)_ELINES_[BRI](?:_(?:SEC|C02)\d*|_\d+_C02)$')
-QUICK_2C = ('flux_Halpha_6562.85_best_sec', 'flux_Halpha_6562.85_forced',
+QUICK_2C = ('flux_Halpha_6562.85_best_c02', 'flux_Halpha_6562.85_best_sec', 'flux_Halpha_6562.85_forced',
             'flux_Halpha_6562.85_direct_or_forced_sec', 'dv_Halpha_2c', 'flux_Halpha_total_2c',
             'frac_Halpha_sec', 'flux_[NII]_6583.45_total_2c', 'flux_[SII]_6716.44_total_2c')
 
@@ -158,9 +159,10 @@ def component_markers(ax, cols, i):
     def value(name):
         arr = cols.get(name)
         return np.nan if arr is None else arr[i]
+    primary, secondary_key = best_suffixes(f'vel_{HA}_best_c01' in cols)
     for v,color,style,y0,y1 in (
-        (value(f'vel_{HA}_best'),PRIMARY_COLOR,'-',0.,1.),
-        (value(f'vel_{HA}_best_sec'),SECONDARY_COLOR,'--',0.,1.),
+        (value(f'vel_{HA}{primary}'),PRIMARY_COLOR,'-',0.,1.),
+        (value(f'vel_{HA}{secondary_key}'),SECONDARY_COLOR,'--',0.,1.),
         *((value(f'vcomp_scan_{j}'),'grey','-',.96,1.) for j in (1,2,3))):
         if color==SECONDARY_COLOR:
             if not secondary:
@@ -262,17 +264,16 @@ def _aligned_numeric(dap_file, pt, patterns, wanted=None, *, methods=False):
                 order=[lookup[k] for k in keys]
             except KeyError as err:
                 raise ValueError(f'Unknown PT ID in {ext.name}: {err.args[0]}') from err
-            for raw_key in ext.columns.names:
-                key = legacy_component_column(raw_key)
+            for key in ext.columns.names:
                 if wanted is not None and key not in wanted:
                     continue
                 if methods:
                     if key.startswith('best_method_'):
                         value = np.full(len(ids), '', dtype='U3')
-                        value[order] = _text(data[raw_key])
+                        value[order] = _text(data[key])
                         result[key] = value
                     continue
-                a=data[raw_key]
+                a=data[key]
                 if a.ndim!=1 or a.dtype.kind not in 'fiub' or key in ('id_fib','fiberid'):
                     continue
                 if key in result:
@@ -289,10 +290,15 @@ def read_secondary(dap_file, pt):
     return _aligned_numeric(dap_file,pt,SEC_EXT)
 
 
-def derived_columns(cols):
+def best_suffixes(compact):
+    return ('_best_c01', '_best_c02') if compact else ('_best', '_best_sec')
+
+
+def derived_columns(cols, *, compact=False):
     out={}
+    primary, secondary = best_suffixes(compact)
     def paired(line, field, op):
-        a,b=(cols.get(f'{field}_{line}{s}') for s in ('_best','_best_sec'))
+        a,b=(cols.get(f'{field}_{line}{s}') for s in (primary, secondary))
         if a is None or b is None:
             return None
         valid=np.isfinite(a)&np.isfinite(b)
@@ -307,7 +313,7 @@ def derived_columns(cols):
         if f is not None:
             out['flux_Halpha_total_2c' if line==HA else f'flux_{line}_total_2c']=f
             if line==HA:
-                out['frac_Halpha_sec']=np.divide(cols[f'flux_{line}_best_sec'],f,
+                out['frac_Halpha_sec']=np.divide(cols[f'flux_{line}{secondary}'],f,
                     out=np.full_like(f,np.nan),where=np.isfinite(f)&(f!=0))
     return out
 
@@ -322,8 +328,7 @@ def _read_dap_simple(dap_file: str) -> Table:
                     'PEK_ELINES_B', 'PEK_ELINES_R', 'PEK_ELINES_I', 'ELINES_SIGMA_CHI')
         compact = hdul[0].header.get('OUTPROF') == 'compact'
         if compact:
-            extensions += tuple(h.name for h in hdul if re.fullmatch(
-                r'(?:NP|PEK|BEST)_ELINES_[BRI](?:_C01\d*|_\d+_C01)', h.name))
+            extensions += tuple(h.name for h in hdul if PRIMARY_COMPACT_EXT.fullmatch(h.name))
         elif any(SEC_EXT.fullmatch(h.name) for h in hdul):
             extensions += tuple(h.name for h in hdul if h.name.startswith('BEST_ELINES_') and '_SEC' not in h.name)
         for ext in extensions:
@@ -341,10 +346,6 @@ def _read_dap_simple(dap_file: str) -> Table:
                 ok = rows >= 0
                 v[ok] = np.asarray(t[c], dtype=float)[rows[ok]]
                 name = f'{c}_st' if ext == 'RSP' else c
-                if compact:
-                    name = legacy_component_column(name)
-                    if name in tab.colnames:
-                        continue
                 tab[name if name not in tab.colnames else c] = v
     return tab
 
@@ -356,7 +357,10 @@ def read_dap(dap_file: str) -> tuple[Table, dict[str, np.ndarray]]:
     Why: read_DAP_file joins on 'id', which sorts the rows by the string id,
     while the MODEL cube rows follow the PT order.
     """
-    pt = Table(fits.getdata(dap_file, 'PT'))
+    with fits.open(dap_file, memmap=True) as hdus:
+        compact = hdus[0].header.get('OUTPROF') == 'compact'
+        pt = Table(hdus['PT'].data)
+    pt.meta['compact_components'] = compact
     tab = read_DAP_file(dap_file) if read_DAP_file is not None else _read_dap_simple(dap_file)
 
     pos = {k: i for i, k in enumerate(_text(tab['id']))}
@@ -372,6 +376,19 @@ def read_dap(dap_file: str) -> tuple[Table, dict[str, np.ndarray]]:
         out = np.full(len(pt), np.nan)
         out[ok] = v[order[ok]]
         cols[c] = out
+    if compact:
+        # The public reader returns legacy line names. The viewer displays the
+        # exact FITS names and retains the reader's stellar and PT columns.
+        primary = _aligned_numeric(dap_file, pt, PRIMARY_COMPACT_EXT)
+        for key in primary:
+            legacy = legacy_component_column(key)
+            cols.pop(legacy, None)
+            match = re.search(r'_(\d+(?:\.\d+)?)(_pek|_best)?$', legacy)
+            if match:
+                normalized = (legacy[:match.start(1)] + f'{float(match[1]):.2f}'
+                              + (match[2] or ''))
+                cols.pop(normalized, None)
+        cols.update(primary)
     primary_best = re.compile(r'BEST_ELINES_[BRI](?:\d*|_C01\d*|_\d+_C01)')
     secondary_best = re.compile(r'BEST_ELINES_[BRI](?:_(?:SEC|C02)\d*|_\d+_C02)')
     pt.meta['best_methods'] = {
@@ -387,8 +404,8 @@ def read_dap(dap_file: str) -> tuple[Table, dict[str, np.ndarray]]:
         wanted = {f'{field}_{name}_best'
                   for name in (HA,'[NII]_6583.45','[SII]_6716.44')
                   for field in ('flux','e_flux','vel') if f'{field}_{name}_best' not in cols}
-        if wanted:
-            cols.update(_aligned_numeric(dap_file,pt,re.compile(r'BEST_ELINES_[BRI](?:\d*|_C01\d*|_\d+_C01)'),wanted))
+        if wanted and not compact:
+            cols.update(_aligned_numeric(dap_file, pt, primary_best, wanted))
         for key,value in secondary.items():
             if key in cols:
                 warnings.warn(f'Secondary column {key} collides with existing column')
@@ -411,11 +428,11 @@ def read_dap(dap_file: str) -> tuple[Table, dict[str, np.ndarray]]:
         for key, value in forced.items():
             if not key.startswith(('flux_', 'e_flux_')) or not key.endswith('_forced'):
                 continue
-            best = cols.get(key.removesuffix('_forced') + '_best_sec')
+            best = cols.get(key.removesuffix('_forced') + best_suffixes(compact)[1])
             if best is not None:
                 cols[key.removesuffix('_forced') + '_direct_or_forced_sec'] = np.where(
                     np.isfinite(best), best, value)
-        derived = derived_columns(cols)
+        derived = derived_columns(cols, compact=compact)
         for key in derived.keys() & cols.keys():
             warnings.warn(f'Derived column {key} collides with existing column')
         cols={**derived,**cols}
@@ -979,7 +996,9 @@ class DAPViewApp(tk.Tk):
                     lines.append(f"  Hα-only: {display('second_halpha_only')} · detected v₂: {display('second_vel_det')} km/s")
                 lines.append(f"  Primary seed fallback: {display('primary_seed_fallback')}")
                 lines.append(f"  Scan ({display('ncomp_scan')}): {scan} km/s")
-                pv, sv, dv = (display(k) for k in (f'vel_{HA}_best',f'vel_{HA}_best_sec','dv_Halpha_2c'))
+                suffixes = best_suffixes(self.pt.meta.get('compact_components', False))
+                pv, sv = (display(f'vel_{HA}{suffix}') for suffix in suffixes)
+                dv = display('dv_Halpha_2c')
                 lines.append(f"  Hα v₁ / v₂ / Δv: {pv} / {sv} / {dv} km/s")
                 methods = self.pt.meta.get('best_methods', {})
                 if 'refined_oii' in self.cols and self.cols['refined_oii'][i] == 2:
@@ -987,7 +1006,7 @@ class DAPViewApp(tk.Tk):
                 if 'forced_vel' in self.cols:
                     lines.append(f"  Forced v₂: {display('forced_vel')} km/s · "
                                  f"Hα: {display(f'flux_{HA}_forced')} ± {display(f'e_flux_{HA}_forced')}")
-                for label,suffix in (('Primary','_best'),('Secondary','_best_sec')):
+                for label, suffix in zip(('Primary', 'Secondary'), suffixes):
                     flux, error = (display(f'{k}_{HA}{suffix}') for k in ('flux','e_flux'))
                     names = {key.removeprefix('best_method_').removesuffix(suffix): values[i]
                              for key, values in methods.items() if key.endswith(suffix) and values[i]}
@@ -1017,7 +1036,7 @@ class DAPViewApp(tk.Tk):
             self.col_list.insert(tk.END, n)
 
     def _select_default_column(self) -> None:
-        for cand in ('flux_Halpha_6562.85', 'flux_pe_6562.85', 'flux_Halpha_6562.85_pm', 'med_flux_st'):
+        for cand in ('flux_Halpha_6562.85_c01', 'flux_Halpha_6562.85', 'flux_pe_6562.85', 'flux_Halpha_6562.85_pm', 'med_flux_st'):
             if cand in self.cols:
                 self._set_dap_column(cand)
                 return
