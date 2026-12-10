@@ -3505,7 +3505,7 @@ def read_DAP_file(dap_file, verbose=False):
         measurements, and SSP-template coefficients merged on 'id'.
     """
 
-    from lvmdap.production_products import legacy_component_column
+    from lvmdap.production_products import compact_extension_name, legacy_component_column
 
     def renamed(tab, mapping):
         for before, after in mapping.items():
@@ -3561,12 +3561,19 @@ def read_DAP_file(dap_file, verbose=False):
                 tab.rename_column(col, new)
         return tab
 
-    def read_wide_emission_band(hdus, ext_name, suffix=''):
+    def emission_extension(hdus, stem):
+        if not compact:
+            return stem
+        name = compact_extension_name(stem, 1, 1)
+        return name if name in hdus else f'{stem}_C01'
+
+    def read_wide_emission_band(hdus, stem, suffix=''):
         """Reassemble FITS-safe chunks of an emission-line band table.
 
         A single-extension (legacy) band is read unchanged. For a chunked
         table, every identity column must match in the same row order.
         """
+        ext_name = emission_extension(hdus, stem)
         if ext_name not in hdus:
             raise KeyError(f'Missing emission table extension {ext_name}')
         table = Table(hdus[ext_name].data)
@@ -3575,7 +3582,10 @@ def read_DAP_file(dap_file, verbose=False):
             raise ValueError(f'{ext_name}: invalid NCHUNKS={n_chunks}')
         identity = ('id', 'id_fib', 'fiberid', 'ID')
         for part in range(2, n_chunks + 1):
-            chunk_name = f'{ext_name}{part}'
+            if compact and ext_name == compact_extension_name(stem, 1, 1):
+                chunk_name = compact_extension_name(stem, part, 1)
+            else:
+                chunk_name = f'{ext_name}{part}'
             if chunk_name not in hdus:
                 raise KeyError(f'{ext_name}: missing chunk {chunk_name}')
             chunk = Table(hdus[chunk_name].data)
@@ -3693,7 +3703,6 @@ def read_DAP_file(dap_file, verbose=False):
         # Propagate the original correction; do not alter any fitted velocity.
         header = dap_hdu[0].header
         compact = header.get('OUTPROF') == 'compact'
-        component = '_C01' if compact else ''
         helio = next((header[key] for key in
                       ('WAVE HELIORV_SCI', 'HELIORV_SCI', 'HVCOR')
                       if key in header), np.nan)
@@ -3710,9 +3719,9 @@ def read_DAP_file(dap_file, verbose=False):
         tab_COEFFS = Table(dap_hdu['COEFFS'].data)
         tab_PE = (Table(dap_hdu['PM_ELINES'].data)
                   if 'PM_ELINES' in dap_hdu else None)
-        tab_NPE_B = read_wide_emission_band(dap_hdu, f'NP_ELINES_B{component}')
-        tab_NPE_R = read_wide_emission_band(dap_hdu, f'NP_ELINES_R{component}')
-        tab_NPE_I = read_wide_emission_band(dap_hdu, f'NP_ELINES_I{component}')
+        tab_NPE_B = read_wide_emission_band(dap_hdu, 'NP_ELINES_B')
+        tab_NPE_R = read_wide_emission_band(dap_hdu, 'NP_ELINES_R')
+        tab_NPE_I = read_wide_emission_band(dap_hdu, 'NP_ELINES_I')
 
         # The long SPS PM_ELINES extension is optional for 2.x files; it is
         # not the same product as the wide PM_ELINES_B/R/I measurements.
@@ -3752,16 +3761,16 @@ def read_DAP_file(dap_file, verbose=False):
         # Optional BEST measurements, chosen per line and fiber using X_sq.
         tab_BEST_bands = {}
         for band in ('B', 'R', 'I'):
-            ext = f'BEST_ELINES_{band}{component}'
-            if ext in dap_hdu:
+            ext = f'BEST_ELINES_{band}'
+            if emission_extension(dap_hdu, ext) in dap_hdu:
                 tab_BEST_bands[band] = read_wide_emission_band(
                     dap_hdu, ext, suffix='_best')
 
         # Optional PEK second-pass output (wide, suffix '_pek').
         tab_PEK_bands = {}
         for band in ('B', 'R', 'I'):
-            ext = f'PEK_ELINES_{band}{component}'
-            if ext in dap_hdu:
+            ext = f'PEK_ELINES_{band}'
+            if emission_extension(dap_hdu, ext) in dap_hdu:
                 tab_PEK_bands[band] = read_wide_emission_band(
                     dap_hdu, ext, suffix='_pek')
 

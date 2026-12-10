@@ -41,6 +41,12 @@ def combined_secondary_best(direct, forced, pointing):
             rows[f'{field}_{line}_best'] = forced[source][indices]
     if direct is None:
         return rows
+    # FITS integer, logical and text columns need explicit missing values.
+    fills = {'i': -1, 'u': 0, 'b': False, 'S': '', 'U': ''}
+    for name in direct.colnames:
+        dtype = direct[name].dtype
+        if name not in rows.colnames and dtype.kind in fills:
+            rows[name] = np.full(len(rows), fills[dtype.kind], dtype=dtype)
     return vstack([direct, rows], metadata_conflicts='silent')
 
 
@@ -83,10 +89,14 @@ def legacy_component_column(name):
     return name
 
 
+def compact_extension_name(stem, chunk, component):
+    return f'{stem}_{chunk}_C{component:02d}'
+
+
 def component_extension(name, match):
     component = 2 if match[2] else 1
     stem = name[:match.start(2)] if match[2] else name[:match.start(3)]
-    return f'{stem}_C{component:02d}{match[3]}', component
+    return compact_extension_name(stem, int(match[3] or 1), component), component
 
 
 def compact_parameter_tables(tables):

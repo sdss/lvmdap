@@ -100,7 +100,7 @@ CHANNEL_LABELS = {
 HA = 'Halpha_6562.85'
 C_KMS = 299792.458
 MARKER_LINES = np.array([4861.36,5006.84,6548.05,6562.85,6583.45,6716.44,6730.82])
-SEC_EXT = re.compile(r'(?:NP|PM|PEK|BEST)_ELINES_[BRI]_(?:SEC|C02)\d*$')
+SEC_EXT = re.compile(r'(?:NP|PM|PEK|BEST)_ELINES_[BRI](?:_(?:SEC|C02)\d*|_\d+_C02)$')
 QUICK_2C = ('flux_Halpha_6562.85_best_sec', 'flux_Halpha_6562.85_forced',
             'flux_Halpha_6562.85_direct_or_forced_sec', 'dv_Halpha_2c', 'flux_Halpha_total_2c',
             'frac_Halpha_sec', 'flux_[NII]_6583.45_total_2c', 'flux_[SII]_6716.44_total_2c')
@@ -323,7 +323,7 @@ def _read_dap_simple(dap_file: str) -> Table:
         compact = hdul[0].header.get('OUTPROF') == 'compact'
         if compact:
             extensions += tuple(h.name for h in hdul if re.fullmatch(
-                r'(?:NP|PEK|BEST)_ELINES_[BRI]_C01\d*', h.name))
+                r'(?:NP|PEK|BEST)_ELINES_[BRI](?:_C01\d*|_\d+_C01)', h.name))
         elif any(SEC_EXT.fullmatch(h.name) for h in hdul):
             extensions += tuple(h.name for h in hdul if h.name.startswith('BEST_ELINES_') and '_SEC' not in h.name)
         for ext in extensions:
@@ -372,8 +372,8 @@ def read_dap(dap_file: str) -> tuple[Table, dict[str, np.ndarray]]:
         out = np.full(len(pt), np.nan)
         out[ok] = v[order[ok]]
         cols[c] = out
-    primary_best = re.compile(r'BEST_ELINES_[BRI](?:_C01)?\d*')
-    secondary_best = re.compile(r'BEST_ELINES_[BRI]_(?:SEC|C02)\d*')
+    primary_best = re.compile(r'BEST_ELINES_[BRI](?:\d*|_C01\d*|_\d+_C01)')
+    secondary_best = re.compile(r'BEST_ELINES_[BRI](?:_(?:SEC|C02)\d*|_\d+_C02)')
     pt.meta['best_methods'] = {
         **_aligned_numeric(dap_file, pt, primary_best, methods=True),
         **_aligned_numeric(dap_file, pt, secondary_best, methods=True),
@@ -388,7 +388,7 @@ def read_dap(dap_file: str) -> tuple[Table, dict[str, np.ndarray]]:
                   for name in (HA,'[NII]_6583.45','[SII]_6716.44')
                   for field in ('flux','e_flux','vel') if f'{field}_{name}_best' not in cols}
         if wanted:
-            cols.update(_aligned_numeric(dap_file,pt,re.compile(r'BEST_ELINES_[BRI](?:_C01)?\d*'),wanted))
+            cols.update(_aligned_numeric(dap_file,pt,re.compile(r'BEST_ELINES_[BRI](?:\d*|_C01\d*|_\d+_C01)'),wanted))
         for key,value in secondary.items():
             if key in cols:
                 warnings.warn(f'Secondary column {key} collides with existing column')
