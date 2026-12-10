@@ -96,3 +96,6 @@ gas_map_spatial_flux_n_sigma: 4
 gas_map_spatial_iterations: 3
 gas_map_halpha_weighted_seed: true
 gzip: True
+
+# Enable the pilot for paired sequential fits; automatic selection is unavailable.
+do_pilot_fit: false

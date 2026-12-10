@@ -68,6 +68,27 @@ class Stage1Test(unittest.TestCase):
         np.testing.assert_array_equal(set_ratio_flag(t,'_pek',.1),[False,False,True])
         np.testing.assert_allclose(t['flux_HeII_6560.10_pek'],[.05,.1,np.nan])
 
+    def test_pilot_config_yaml_and_cli(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from lvmdap.dap_core import parse_dap_arguments
+
+        with TemporaryDirectory() as directory:
+            config = Path(directory) / 'config.yaml'
+            argv = ['input.fits', 'pilot-test', str(config), '--debug']
+            for text, expected in (('{}', False), ('do_pilot_fit: false', False),
+                                   ('do_pilot_fit: true', True)):
+                with self.subTest(text=text):
+                    config.write_text(text)
+                    self.assertIs(parse_dap_arguments(argv).do_pilot_fit, expected)
+            config.write_text('{}')
+            self.assertIs(parse_dap_arguments(argv + ['--do-pilot-fit', 'true']).do_pilot_fit, True)
+            for value in ('null', '~', "'None'"):
+                with self.subTest(value=value):
+                    config.write_text(f'do_pilot_fit: {value}')
+                    with self.assertRaisesRegex(ValueError, 'automatic selection is not implemented'):
+                        parse_dap_arguments(argv)
+
     def test_native_tables_and_model_for_halpha_only(self):
         from types import SimpleNamespace
         from astropy.io import fits
@@ -81,20 +102,22 @@ class Stage1Test(unittest.TestCase):
         err=np.full_like(wave,.003)
         h=fits.Header({'CRVAL1':wave[0],'CRPIX1':1.,'CDELT1':.25,
                    'NAXIS1':len(wave),'NAXIS2':1})
-        for mode in ('sequential','joint'):
-            with self.subTest(mode=mode):
-                args=SimpleNamespace(secondary=True,strong_priority=True,multicomp_fit_mode=mode,
+        for mode, pilot in (('sequential', False), ('sequential', True), ('joint', True)):
+            with self.subTest(mode=mode, pilot=pilot):
+                args=SimpleNamespace(secondary=True,strong_priority=True,multicomp_fit_mode=mode,do_pilot_fit=pilot,
                     heii6560_max_ratio=.1,pek_max_cluster_span=75.,pek_max_adjacent_distance=25.,
                     N_MC=30,w_range_FE=30,pm_fit_engine='scipy',pek_velocity_tolerance=50.,
                     pek_dispersion_tolerance=3.,pek_velocity_start='np_weighted',
                     pek_np_weighted_halfwidth=20.)
                 pt=Table({'id':['fiber'],'fiberid':[5]})
                 primary=tuple(blank_row(pt,0,line_keys(cat),s) for s in ('','_pm','_pek'))
+                pilot_qa = {}
                 first,sec,model,_,_=run_two_component(
                     wave,gas[None],err[None],lsf[None],np.ones_like(gas)[None],bad[None],
                     cat,cat,pt,h,args,primary,np.array([[0,250,np.nan]]),
                     np.array([[False,True,False]]),np.array([[500,100,np.nan]]),np.array([0.]),
-                    [cat[:3],cat[3:]])
+                    [cat[:3],cat[3:]],pilot_qa=pilot_qa)
+                self.assertEqual(pilot_qa['count'], int(pilot and mode == 'sequential'))
                 self.assertTrue(pt['second'][0] and pt['second_halpha_only'][0])
                 self.assertEqual('PM' in sec,mode=='joint')
                 ha=sec['BEST']['flux_Halpha_6562.85_best'][0]

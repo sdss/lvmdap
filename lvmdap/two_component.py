@@ -376,13 +376,13 @@ def subtract_component(wave, observed, error, bad, row, keys, groups, *, qa=None
 
 
 def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, pt,
-                      hdr, args, primary_tables, velocities, kinds, scores, seeds, el_clusters, bounds=(-np.inf,np.inf), elapsed=None, *, best_table=None):
+                      hdr, args, primary_tables, velocities, kinds, scores, seeds, el_clusters, bounds=(-np.inf,np.inf), elapsed=None, *, best_table=None, pilot_qa=None):
     """Replace qualifying primary fibers and create sparse secondary tables.
 
     With best_table, update it in place and return the changed-row count.
     Callers without a destination receive the historical mapping of BEST rows.
     """
-    from lvmdap.dap_core import create_best_emission_model
+    from lvmdap.dap_core import create_best_emission_model, resolve_pilot_fit
     from lvmdap import memory_diagnostics as _mem
 
     from collections import Counter, defaultdict
@@ -396,6 +396,8 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
     index={k:i for i,k in enumerate(keys)}
     pm_groups=[[index[k] for k in line_keys(g)] for g in el_clusters]
     joint=args.multicomp_fit_mode=='joint'
+    do_pilot_fit = resolve_pilot_fit(getattr(args, 'do_pilot_fit', False))
+    pilot_count = 0
     retain_partial = str(getattr(args, 'retain_partial', True)).lower() == 'true'
     ratio=float(args.heii6560_max_ratio)
     priority=args.strong_priority or args.secondary
@@ -515,7 +517,8 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
                 wave,_as_best_model(rows1[2],'_pek'))[0]
         else:
             best0_input = gas[i]
-            if pair:
+            if pair and do_pilot_fit:
+                pilot_count += 1
                 initial_np, initial_pek = _fit_sequential_secondary(
                     wave, gas[i], error[i], s_bad, inst, stellar[i], catalog, strong,
                     flags[1], s, pt, i, hdr, args, only)
@@ -591,6 +594,8 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
         print(f"# Component subtraction: {subtraction_qa['lines_missing_errors']} line uses "
               f"with incomplete errors; {subtraction_qa['pek_diagonal_groups']} PEK group "
               "uses with diagonal covariance fallback")
+    if pilot_qa is not None:
+        pilot_qa['count'] = pilot_count
     pt['primary_seed_fallback']=fallback_rows
     if args.secondary:
         pt['second']=detected

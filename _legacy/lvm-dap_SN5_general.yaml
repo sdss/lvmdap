@@ -107,6 +107,8 @@ output_float_precision: 64
 multicomp_continuum_mask: false
 secondary: false
 multicomp_fit_mode: sequential
+# Enable the pilot for paired sequential fits; automatic selection is unavailable.
+do_pilot_fit: false
 multicomp_refine: false
 multicomp_scipy_experiment: true
 multicomp_forced: false

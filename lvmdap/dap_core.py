@@ -1711,6 +1711,16 @@ def str_to_bool(value):
         f"Invalid Boolean value: {value}"
     )
 
+def resolve_pilot_fit(value):
+    """Validate the configured sequential secondary pilot setting."""
+    if value is None or str(value).strip().lower() in ('none', 'null', '~'):
+        raise ValueError('do_pilot_fit: automatic selection is not implemented; use true or false')
+    try:
+        return str_to_bool(value)
+    except argparse.ArgumentTypeError as exc:
+        raise ValueError('do_pilot_fit must be true or false') from exc
+
+
 def parse_dap_arguments(cmd_args=None):
     """
     Parse command-line arguments and load the YAML configuration.
@@ -1833,6 +1843,11 @@ def parse_dap_arguments(cmd_args=None):
         help='FITS output profile (default: full with debug, otherwise compact)',
     )
 
+    parser.add_argument(
+        '--do-pilot-fit', '--do_pilot_fit', default=False,
+        help='Fit a secondary pilot before the primary in paired sequential fits (true/false)',
+    )
+
     # ---------------------------------------------------------
     # 2. First pass: obtain the YAML filename
     # ---------------------------------------------------------
@@ -1887,6 +1902,7 @@ def parse_dap_arguments(cmd_args=None):
     # ---------------------------------------------------------
 
     args = parser.parse_args(cmd_args)
+    args.do_pilot_fit = resolve_pilot_fit(args.do_pilot_fit)
 
     print(cmd_args)
     print(args)

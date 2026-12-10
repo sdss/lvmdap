@@ -27,6 +27,11 @@ def _resolve_multicomp_forced(args, secondary):
     return str_to_bool(getattr(args, 'multicomp_forced', secondary))
 
 
+def _stamp_pilot_header(header, configured, qa):
+    header['PILOTFIT'] = (configured, 'Secondary pilot configured')
+    header['NPILOT'] = (qa.get('count', 0), 'Number of spectra fitted with a pilot')
+
+
 def _main(cmd_args=sys.argv[1:]):
     print("########################################")
     print("### Do nothing")
@@ -699,6 +704,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         bad_pixel_mask=bad_m_best,
         el_clusters=integrated_line_clusters, retain_partial=args.retain_partial)
     m_pt = None
+    integrated_pilot_qa = {}
     m_second_model = None
     m_second_tables = {}
     m_extra_planes = []
@@ -733,7 +739,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             integrated_lines, configured_strong_lines, m_pt, hdr_flux, m_args,
             (tab_m_fe, tab_m_PM, tab_m_PEK), m_velocities, m_kinds, m_scores,
             np.array([z_gas * 299792.458]), integrated_line_clusters,
-            bounds=(center - half_range, center + half_range))
+            bounds=(center - half_range, center + half_range), pilot_qa=integrated_pilot_qa)
         if changed:
             tab_m_best = changed[0]
             hdu_m_sps[0].data[6] = rebuild_model(wl__w, tab_m_fe, '')[0]
@@ -872,7 +878,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     hdr_0['dap_date']=dap_date   
     hdr_0['INTWGT'] = ('uniform', 'Integrated science-fiber weighting')
     hdr_0['ZCWFBACK'] = (cw_fallback, 'Unweighted fallback for stellar redshift')
-    hdu_m_hdr_0 = fits.PrimaryHDU(header=hdr_0) 
+    hdu_m_hdr_0 = fits.PrimaryHDU(header=hdr_0)
+    _stamp_pilot_header(hdu_m_hdr_0.header, args.do_pilot_fit, integrated_pilot_qa)
     tab_m_best_B, tab_m_best_R, tab_m_best_I = split_fe_table(
         tab_m_best, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
     hdu_m_RSP = fits.BinTableHDU(tab_m_rsp,name='RSP')
@@ -936,6 +943,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     if args.dump_model == True:
         out_file_m_model = os.path.join(args.output_path, f"m_{args.label}.model{fits_suffix}")
         integrated_model_header = hdu_m_sps[0].header.copy()
+        _stamp_pilot_header(integrated_model_header, args.do_pilot_fit, integrated_pilot_qa)
         integrated_model_header['DAP_VER'] = dap_ver
         integrated_model_header['INTWGT'] = hdr_0['INTWGT']
         integrated_model_header['ZCWFBACK'] = cw_fallback
@@ -1567,6 +1575,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         retain_partial=args.retain_partial)
     second_tables = {}
     second_model = None
+    rss_pilot_qa = {}
     if stage1:
         stage_times['preliminary_BEST'] += perf_counter()-best_start
         from lvmdap.two_component import run_two_component, pick_pair, mw_result, mw_lsr_outside
@@ -1600,7 +1609,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             wl__w,best_input_gas,rss_eflux,stage_lsf,output_model[1],bad_pixels,
             tab_el,configured_strong_lines,tab_PT,hdr_flux,args,(tab_fe,tab_PM,tab_PEK),
             multicomp_velocities,multicomp_kinds,multicomp_scores,seeds,el_clusters,
-            bounds=primary_bounds,elapsed=stage_times,best_table=tab_best)
+            bounds=primary_bounds,elapsed=stage_times,best_table=tab_best,pilot_qa=rss_pilot_qa)
         _mem.report('after_component_loop', arrays={
             'output_model': output_model, 'best_input_gas': best_input_gas,
             'second_model': second_model, 'tab_best': tab_best,
@@ -1781,7 +1790,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         mw = mw_result(mw_rule)
         hdr_0['MWRESULT'] = mw
         hdr_0['MWRULE'] = mw_rule
-    hdu_hdr_0 = fits.PrimaryHDU(header=hdr_0) 
+    _stamp_pilot_header(hdr_0, args.do_pilot_fit, rss_pilot_qa)
+    hdu_hdr_0 = fits.PrimaryHDU(header=hdr_0)
     # Averages of all scalar measurements with an associated error column.
     # COEFFS is split by template (rsp); source tables are not modified.
     tab_avg_param_stats = build_average_measurement_statistics_table(
@@ -2018,6 +2028,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     if second_model is not None:
         model_extra_planes.insert(0, ('gas_model_second', second_model))
     model_header = hdu_i_sps[0].header
+    _stamp_pilot_header(model_header, args.do_pilot_fit, rss_pilot_qa)
     n_base_planes = output_model.shape[0]
     n_mean_planes = n_base_planes + len(model_extra_planes)
     if model_extra_planes or reserve_primary:
