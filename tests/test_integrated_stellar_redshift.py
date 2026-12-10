@@ -16,9 +16,11 @@ class IntegratedStellarRedshiftTest(unittest.TestCase):
         error = np.ones_like(wave)
         step = 5. / dap_core.__c__
         ca_velocity = 15.
+        velocity_tolerance = 150.
         rsp_redshift = 8. / dap_core.__c__
         args = SimpleNamespace(
             redshift=[0., step, -.001, .001], plot=False, mask_file=None,
+            velocity_tolerance=velocity_tolerance,
             rsp_file='rsp.fits', rsp_nl_file='rsp_nl.fits', config_file='fit.config',
             w_range=(3890., 4050.), w_range_nl=(3890., 4050.), flux_scale=(-1, 1),
             emission_lines_file=None, ignore_gas=False, single_gas_fit=True,
@@ -43,9 +45,9 @@ class IntegratedStellarRedshiftTest(unittest.TestCase):
         rsp.assert_called_once()
         opts = rsp.call_args.kwargs
         self.assertAlmostEqual(opts['input_redshift'] * dap_core.__c__, ca_velocity)
-        self.assertAlmostEqual(opts['min_redshift'] * dap_core.__c__, ca_velocity - 30.)
-        self.assertAlmostEqual(opts['max_redshift'] * dap_core.__c__, ca_velocity + 30.)
-        self.assertAlmostEqual(opts['delta_redshift'] * dap_core.__c__, 30. / 5.)
+        self.assertAlmostEqual(opts['min_redshift'] * dap_core.__c__, ca_velocity - velocity_tolerance / 3)
+        self.assertAlmostEqual(opts['max_redshift'] * dap_core.__c__, ca_velocity + velocity_tolerance / 3)
+        self.assertAlmostEqual(opts['delta_redshift'] * dap_core.__c__, velocity_tolerance / 30)
         self.assertTrue(opts['strict_redshift_bounds'])
         self.assertFalse(opts['fit_gas'])
         np.testing.assert_array_equal(rsp.call_args.args[1], flux)
