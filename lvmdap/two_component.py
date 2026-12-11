@@ -36,6 +36,40 @@ def pick_pair(velocities, kinds, scores, seed, wave, lsf, bounds=(-np.inf, np.in
     return primary,velocities[secondary],bool(kinds[secondary]),fallback
 
 
+def pick_cloud_pair(velocities, kinds, scores, seed, wave, lsf, cloud, mw):
+    """Classify a distinct Cloud/MW pair or retain a lone peak as C01."""
+    in_cloud = (velocities >= cloud[0]) & (velocities <= cloud[1])
+    in_mw = (velocities >= mw[0]) & (velocities <= mw[1])
+    if not np.any(in_cloud | in_mw):
+        primary, secondary, only, fallback = pick_pair(
+            np.asarray([]), np.asarray([]), np.asarray([]), seed, wave, lsf, cloud)
+        return primary, secondary, only, fallback, 0, cloud
+    choice = np.flatnonzero(in_cloud & ~in_mw)
+    if len(choice):
+        i = choice[np.argmin(abs(velocities[choice] - seed))]
+        v = velocities[i]
+        center = HALPHA*(1+v/C_KMS)
+        width = np.hypot(np.interp(center,wave,lsf),center*30/C_KMS)
+        remaining = np.flatnonzero(in_mw & (abs(velocities-v) > 2.5*width*C_KMS/center))
+        if len(remaining):
+            j = remaining[np.argmax(scores[remaining])]
+            return v, velocities[j], bool(kinds[j]), False, 2, cloud
+        return v, np.nan, False, False, -1, cloud
+    candidates = np.flatnonzero(in_cloud | in_mw)
+    j = candidates[np.argmax(scores[candidates])]
+    if len(candidates) > 1:
+        # Without a distinct Cloud anchor, rank by scan strength and leave
+        # the Galactic identity unknown.
+        limits = cloud if in_cloud[j] else mw
+        primary, secondary, only, fallback = pick_pair(
+            velocities[candidates], kinds[candidates], scores[candidates],
+            velocities[j], wave, lsf, limits)
+        return primary, secondary, only, fallback, 0, limits
+    if in_cloud[j]:
+        return velocities[j], np.nan, False, False, 0, cloud
+    return velocities[j], np.nan, False, False, 1, mw
+
+
 def component_bad(wave, lsf, strong, velocity):
     if not np.isfinite(velocity):
         return np.zeros(wave.shape,dtype=bool)
@@ -162,7 +196,7 @@ def linked_clusters(wave, gas, err, bad, lsf, stellar, catalog, groups,
 
 
 def _fit_sequential_secondary(wave, gas, err, bad, lsf, stellar, catalog,
-                              strong, flag, v, pt, i, hdr, args, only):
+                              strong, flag, v, pt, i, hdr, args, only, bounds=None):
     from lvmdap.pek_tools import fit_pek_rss
 
     keys=line_keys(catalog)
@@ -172,11 +206,14 @@ def _fit_sequential_secondary(wave, gas, err, bad, lsf, stellar, catalog,
     if not len(idx): return row,pek
     flux_lower_nsigma = getattr(args, 'pek_flux_lower_nsigma', None)
     cat=catalog[idx]
+    window = (v - 33, v + 33)
+    if bounds is not None:
+        window = (max(window[0], bounds[0]), min(window[1], bounds[1]))
     if only:
         rest=np.asarray(catalog['wl'],float)
         ha=np.flatnonzero(abs(rest-HALPHA)<.05)
         if not len(ha): return row,pek
-        h=_linfit(wave,gas,err,bad,lsf,rest[ha],[v],[0],
+        h=_linfit(wave,gas,err,bad,lsf,rest[ha],[v],[0],primary_bounds=bounds,
                   flux_lower_nsigma=flux_lower_nsigma)
         anchor=_kinematics(wave,lsf,h,0,rest[ha[0]])
         if anchor is None: return row,pek
@@ -198,7 +235,7 @@ def _fit_sequential_secondary(wave, gas, err, bad, lsf, stellar, catalog,
             gas[None],err[None],[v],[.8],cat,no_pm,active,wl=wave,lsf_spectrum=lsf,
             bad_pixel_mask=bad[None],velocity_tolerance=args.pek_velocity_tolerance,
             dispersion_tolerance=args.pek_dispersion_tolerance,velocity_start=args.pek_velocity_start,
-            map_velocity_bounds=[v-33,v+33],np_weighted_halfwidth=args.pek_np_weighted_halfwidth,
+            map_velocity_bounds=window,np_weighted_halfwidth=args.pek_np_weighted_halfwidth,
             max_cluster_span=args.pek_max_cluster_span,
             max_adjacent_distance=args.pek_max_adjacent_distance,
             strong_members=strong[idx],
@@ -376,7 +413,7 @@ def subtract_component(wave, observed, error, bad, row, keys, groups, *, qa=None
 
 
 def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, pt,
-                      hdr, args, primary_tables, velocities, kinds, scores, seeds, el_clusters, bounds=(-np.inf,np.inf), elapsed=None, *, best_table=None, pilot_qa=None):
+                      hdr, args, primary_tables, velocities, kinds, scores, seeds, el_clusters, bounds=(-np.inf,np.inf), elapsed=None, *, best_table=None, pilot_qa=None, mw_bounds=None):
     """Replace qualifying primary fibers and create sparse secondary tables.
 
     With best_table, update it in place and return the changed-row count.
@@ -406,6 +443,7 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
     second_only=detected.copy()
     nlines=np.zeros(len(pt),int)
     fallback_rows=np.zeros(len(pt),bool)
+    mw_component = np.zeros(len(pt), dtype=np.int16)
     primary_best = {} if best_table is None else None
     n_changed = 0
 
@@ -424,9 +462,15 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
     for i in range(len(pt)):
         print_progress_bar(i,len(pt),label='Stage 1 gas-component fits')
         inst=lsf[i]
-        p,s,only,fallback=pick_pair(velocities[i],kinds[i],scores[i],seeds[i],wave,inst,bounds)
+        fit_bounds = bounds
+        if mw_bounds is None:
+            p,s,only,fallback=pick_pair(velocities[i],kinds[i],scores[i],seeds[i],wave,inst,bounds)
+        else:
+            p,s,only,fallback,mw_component[i],fit_bounds = pick_cloud_pair(
+                velocities[i],kinds[i],scores[i],seeds[i],wave,inst,bounds,mw_bounds)
         fallback_rows[i]=fallback
         pair=args.secondary and np.isfinite(s)
+        secondary_bounds = mw_bounds if mw_component[i] == 2 else None
         if not np.isfinite(p) or (fallback and not pair):
             # Keep the legacy fit when no secondary needs to be separated.
             # Undefined or out-of-prior kinematics cannot be reclassified as
@@ -438,7 +482,7 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
             for suffix,row in zip(suffixes,rows):
                 from lvmdap.strong_priority import heii_ratio_limit
                 changed |= bool(np.any(heii_ratio_limit(row,suffix,ratio)))
-                changed |= _remove_outside_prior(row,keys,suffix,bounds)
+                changed |= _remove_outside_prior(row,keys,suffix,fit_bounds)
             if changed:
                 best0 = _best(wave,gas[i],error[i],bad[i],catalog,pm_groups,
                               flag,rows,ratio,priority,retain_partial=retain_partial)
@@ -521,7 +565,10 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
                 pilot_count += 1
                 initial_np, initial_pek = _fit_sequential_secondary(
                     wave, gas[i], error[i], s_bad, inst, stellar[i], catalog, strong,
-                    flags[1], s, pt, i, hdr, args, only)
+                    flags[1], s, pt, i, hdr, args, only, bounds=secondary_bounds)
+                if secondary_bounds is not None:
+                    _remove_outside_prior(initial_np, keys, '', secondary_bounds)
+                    _remove_outside_prior(initial_pek, keys, '_pek', secondary_bounds)
                 excluded = flags[1] | (~strong if only else False)
                 initial_best = _best(
                     wave, gas[i], error[i], s_bad, catalog, pm_groups, excluded,
@@ -529,10 +576,10 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
                 best0_input, p_error = subtract_component(
                     wave, gas[i], error[i], p_bad, initial_best, keys, groups, qa=subtraction_qa)
             rows0=_primary_sequential(wave,best0_input,p_error,inst,stellar[i],p_bad,
-                catalog,groups,pm_groups,strong,flags[0],p,pt,i,hdr,args,old,bounds,elapsed)
+                catalog,groups,pm_groups,strong,flags[0],p,pt,i,hdr,args,old,fit_bounds,elapsed)
         started=perf_counter()
         for table,suffix in zip(rows0,suffixes):
-            _remove_outside_prior(table,keys,suffix,bounds)
+            _remove_outside_prior(table,keys,suffix,fit_bounds)
         best0=_best(wave,best0_input,p_error,p_bad,catalog,pm_groups,flags[0],rows0,ratio,priority,
                     retain_partial=retain_partial)
         elapsed['primary_BEST']+=perf_counter()-started
@@ -559,9 +606,13 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
                 wave, gas[i], error[i], s_bad, best0, keys, groups, qa=subtraction_qa)
             np_second,pek_second=_fit_sequential_secondary(
                 wave,best1_input,s_error,s_bad,inst,stellar[i],catalog,strong,flags[1],s,
-                pt,i,hdr,args,only)
+                pt,i,hdr,args,only,bounds=secondary_bounds)
             pm_second=blank_row(pt,i,keys,'_pm') if joint else None
             rows1=np_second,pm_second,pek_second
+        if secondary_bounds is not None:
+            for table, suffix in zip(rows1, suffixes):
+                if table is not None:
+                    _remove_outside_prior(table, keys, suffix, secondary_bounds)
         suppressed=flags[1] | (~strong if only else False)
         best1=_best(wave,best1_input,s_error,s_bad,catalog,pm_groups,suppressed,rows1,ratio,priority,
                     retain_partial=retain_partial)
@@ -596,6 +647,9 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
               "uses with diagonal covariance fallback")
     if pilot_qa is not None:
         pilot_qa['count'] = pilot_count
+    if mw_bounds is not None:
+        pt['MWCOMP'] = mw_component
+        pt['MWCOMP'].description = 'MW component: 0 unknown, 1 C01, 2 C02, -1 absent'
     pt['primary_seed_fallback']=fallback_rows
     if args.secondary:
         pt['second']=detected

@@ -12,6 +12,7 @@ from astropy.io import fits
 from astropy.table import Table
 import numpy as np
 
+from lvmdap import __version__
 from lvmdap.dap_core import parse_dap_arguments, split_fits_emission_hdus
 from lvmdap.dap_tools import read_DAP_file
 from lvmdap.output_precision import write_dap_tables
@@ -52,7 +53,7 @@ class ProductionProducts(unittest.TestCase):
 
     def test_full_and_compact_tables(self):
         viewer = load_viewer('LVMview_DAP_model')
-        header = fits.Header({'DAP_VER': '2.1.3', 'HVCOR': 15., 'MWRESULT': 2})
+        header = fits.Header({'DAP_VER': __version__, 'HVCOR': 15., 'MWRESULT': 2})
         pt = Table({'id': ['fiber-b', 'fiber-a'], 'ra': [11., 12.], 'dec': [1., 2.],
                     'fiberid': [2, 1], 'second': [False, True], 'forced_status': [2, 1]})
         rsp = Table({'id': pt['id'], 'Av': [0.2, 0.3]})

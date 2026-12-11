@@ -15,7 +15,7 @@ MASK_DEFAULTS = {
 
 
 def scan_before_continuum(wave, spectra, errors, bad, lsf, strong, prior, *,
-                          half_range, halpha_sn, return_scores=False, negate=False):
+                          half_range, halpha_sn, return_scores=False, negate=False, windows=None):
     """Subtract a broad median trend solely for peak discovery."""
     window = 2 * int(np.ceil(100 / np.median(np.diff(wave)) / 2)) + 1
     signal = np.full_like(spectra, np.nan, dtype=float)
@@ -30,7 +30,7 @@ def scan_before_continuum(wave, spectra, errors, bad, lsf, strong, prior, *,
     baseline = np.zeros((1, len(wave)))
     result = scan_components(
         wave, signal, errors, bad, lsf, strong, prior, baseline, half_range=half_range, halpha_sn=halpha_sn,
-        return_halpha_only=True, return_scores=return_scores)
+        return_halpha_only=True, return_scores=return_scores, windows=windows)
     return (signal, *result)
 
 
@@ -71,13 +71,14 @@ def continuum_mask(wave, signal, error, bad, lsf, rest, components, *,
     return known | line_windows(wave, lsf, unidentified, nsigma=nsigma, sigma_int=sigma_int)
 
 
-def make_masks(wave, spectra, errors, bad, lsf, rest, strong, stellar_z, gas_z, settings, *, return_scan_metadata=False):
+def make_masks(wave, spectra, errors, bad, lsf, rest, strong, stellar_z, gas_z, settings, *, return_scan_metadata=False, windows=None):
     """Keep the legacy stellar windows and add the gas and observed peaks."""
     prior = stellar_z if gas_z is None else gas_z
     signal, multi, only, *scores = scan_before_continuum(
         wave, spectra, errors, bad, lsf, strong, prior*C_KMS,
         half_range=settings['multicomp_scan_half_range_kms'],
-        halpha_sn=settings['multicomp_scan_sn_cut'], return_scores=return_scan_metadata)
+        halpha_sn=settings['multicomp_scan_sn_cut'], return_scores=return_scan_metadata,
+        windows=windows)
     nsigma = settings['multicomp_mask_nsigma']
     sigma_int = settings['multicomp_sigma_int_kms']
     masks = np.zeros_like(bad, dtype=bool)

@@ -72,7 +72,7 @@ def doublet_consistency(rest, flux, error):
 
 
 def scan_components(wave, gas, errors, bad, lsf, rest, prior, median_model, *,
-                    half_range=400., halpha_sn=5., return_halpha_only=False, return_scores=False):
+                    half_range=400., halpha_sn=5., return_halpha_only=False, return_scores=False, windows=None):
     """Return up to three strong-line velocities, optionally with separate Hα-only peaks."""
     if not (np.isfinite(half_range) and half_range >= 10 and np.isfinite(prior)
             and np.isfinite(halpha_sn) and halpha_sn > 0):
@@ -90,8 +90,14 @@ def scan_components(wave, gas, errors, bad, lsf, rest, prior, median_model, *,
     ha = np.flatnonzero(np.abs(rest - HALPHA) < 0.05)
     if ha.size == 0:
         return result
+    if windows is not None:
+        half_range = max(half_range, 15 + max(abs(bound-prior) for window in windows for bound in window))
     offsets = 5 * np.arange(-int(half_range / 5), int(half_range / 5) + 1)
     grid = prior + offsets
+    partitions = None
+    if windows is not None:
+        cloud, mw = ((grid >= low) & (grid <= high) for low, high in windows)
+        partitions = (cloud & ~mw, mw & ~cloud, cloud & mw) + (cloud | mw,) * 2
     invalid = (np.asarray(bad, bool) | ~np.isfinite(gas) | ~np.isfinite(errors)
                | (errors <= 0) | ~np.isfinite(lsf) | (lsf <= 0))
     effective = residual_error_floor(gas, errors, invalid, median_model)
@@ -107,7 +113,7 @@ def scan_components(wave, gas, errors, bad, lsf, rest, prior, median_model, *,
         # Score maxima can extend across neighbouring grid points.
         peaks = (score >= np.r_[np.inf, score[:-1]]) & (score >= np.r_[score[1:], np.inf])
         eligible &= peaks
-        _pick_components(grid, score, eligible, wave, lsf[i], components[i], scores=scores[i])
+        _pick_components(grid, score, eligible, wave, lsf[i], components[i], scores=scores[i], partitions=partitions)
         if return_halpha_only:
             ha_score = np.where(np.isfinite(sn[ha[0]]), sn[ha[0]], -np.inf)
             eligible = (ha_score >= halpha_sn) & (
@@ -115,12 +121,12 @@ def scan_components(wave, gas, errors, bad, lsf, rest, prior, median_model, *,
                 ha_score >= np.r_[ha_score[1:], np.inf])
             eligible[:2] = eligible[-2:] = False
             _pick_components(grid, ha_score, eligible, wave, lsf[i], halpha_only[i],
-                             exclude=components[i], scores=ha_scores[i])
+                             exclude=components[i], scores=ha_scores[i], partitions=partitions)
         print_progress_bar(i, len(gas), label='Strong-line component scan')
     return result
 
 
-def _pick_components(grid, score, eligible, wave, lsf, output, *, exclude=(), scores=None):
+def _pick_components(grid, score, eligible, wave, lsf, output, *, exclude=(), scores=None, partitions=None):
     """Use the same velocity separation for all candidates."""
     def outside(velocity):
         center = HALPHA * (1 + velocity / C_KMS)
@@ -129,11 +135,18 @@ def _pick_components(grid, score, eligible, wave, lsf, output, *, exclude=(), sc
 
     for velocity in np.asarray(exclude)[np.isfinite(exclude)]:
         eligible &= outside(velocity)
-    for j in range(len(output)):
-        if not eligible.any():
-            break
-        best = np.argmax(np.where(eligible, score, -np.inf))
+    if partitions is None:
+        partitions = (np.ones_like(eligible),) * len(output)
+    j = 0
+    for partition in partitions:
+        candidates = eligible & partition
+        if not candidates.any():
+            continue
+        best = np.argmax(np.where(candidates, score, -np.inf))
         output[j] = grid[best]
         if scores is not None:
             scores[j] = score[best]
         eligible &= outside(grid[best])
+        j += 1
+        if j == len(output):
+            break

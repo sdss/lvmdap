@@ -66,6 +66,34 @@ def gas_region_prior(rules, ra, dec, gaia_velocity, gaia_sigma, correction):
   return gaia_velocity + correction, float(np.clip(factor*gaia_sigma, lo, hi)), source
 
 
+# Cloud-map footprints, with the established first-match precedence.
+CLOUD_FOOTPRINTS = (
+  ('LMC', 1, 81.28, -69.78, 12.0),
+  ('SMC', 2, 13.19, -72.83, 6.0),
+  ('MagBridge', 5, 45.0, -73.5, 7.0),
+)
+
+
+def cloud_map_region(ra, dec):
+  """Return the Cloud label inside the approved map footprints."""
+  ra_rad, dec_rad = np.deg2rad([ra, dec])
+  for name, _, center_ra, center_dec, radius in CLOUD_FOOTPRINTS:
+    center_ra, center_dec = np.deg2rad([center_ra, center_dec])
+    hav = (np.sin((dec_rad-center_dec)/2)**2 +
+           np.cos(dec_rad)*np.cos(center_dec)*np.sin((ra_rad-center_ra)/2)**2)
+    if np.rad2deg(2*np.arcsin(np.sqrt(np.clip(hav, 0, 1)))) <= radius:
+      return name
+  return None
+
+
+def cloud_map_windows(gaia_velocity, gaia_sigma, correction):
+  """Return the Cloud centre and half-width, plus the observed MW limits."""
+  if not np.all(np.isfinite([gaia_velocity, gaia_sigma, correction])) or gaia_sigma < 0:
+    raise ValueError('A finite Gaia velocity and nonnegative dispersion are required for Cloud windows')
+  return (gaia_velocity + correction, float(np.clip(2*gaia_sigma, 40, 100)),
+          -60.0 + correction, 80.0 + correction)
+
+
 def _no_traceback(type, value, traceback):
   print(value)
 
@@ -346,7 +374,23 @@ def _main(cmd_args=sys.argv[1:]):
     "auto_z_del": float(auto_z_del),
   }
 
-  if args.gas_regions is not None:
+  cloud = cloud_map_region(ra_sci, dec_sci) if "prior_source" in cell else None
+  if "prior_source" in cell:
+    overrides["gaia_prior_source"] = int(cell["prior_source"])
+    print(f"# Gaia cell prior source: {overrides['gaia_prior_source']}")
+
+  if cloud is not None:
+    gas_v, gas_half, mw_min, mw_max = cloud_map_windows(
+        a_vel_pos[0], v_std, args.hvcor_sign * HVCOR)
+    overrides.update({
+        "gas_prior_source": cloud,
+        "gas_prior_sigma_gaia_kms": a_vel_pos[1] if np.isfinite(a_vel_pos[1]) else None,
+        "gas_prior_secondary_min_kms": mw_min,
+        "gas_prior_secondary_max_kms": mw_max,
+    })
+    print(f"# Gas priors: {cloud} {gas_v:+.2f} ± {gas_half:.2f} km/s; "
+          f"MW [{mw_min:+.2f}, {mw_max:+.2f}] km/s")
+  elif args.gas_regions is not None:
     with open(args.gas_regions) as stream:
       rules = yaml.safe_load(stream)
     gas_v, gas_half, source = gas_region_prior(
@@ -367,7 +411,7 @@ def _main(cmd_args=sys.argv[1:]):
   elif args.gas_velocity_scale is not None:
     gas_v = args.gas_velocity_scale * a_vel_pos[0] + args.hvcor_sign * HVCOR
     gas_half = args.gas_half_range_kms
-  if args.gas_regions is not None or args.gas_velocity_scale is not None:
+  if cloud is not None or args.gas_regions is not None or args.gas_velocity_scale is not None:
     overrides.update({
         "gas_prior_redshift": float(gas_v / __c__),
         "gas_map_velocity_half_range_kms": float(gas_half),
@@ -396,7 +440,8 @@ def _main(cmd_args=sys.argv[1:]):
     return 0
 
   edit_yaml(args.config_yaml, args.output_yaml, overrides,
-            create_missing=args.create_missing or args.gas_regions is not None or hvcor_zero)
+            create_missing=args.create_missing or args.gas_regions is not None or hvcor_zero
+            or "gaia_prior_source" in overrides)
   print(f"# Written: {args.output_yaml}")
   print("##############################################")
 

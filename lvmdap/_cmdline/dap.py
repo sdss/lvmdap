@@ -32,6 +32,34 @@ def _stamp_pilot_header(header, configured, qa):
     header['NPILOT'] = (qa.get('count', 0), 'Number of spectra fitted with a pilot')
 
 
+def _cloud_scan_windows(args):
+    """Use the two observed velocity windows stamped for a Cloud pointing."""
+    if getattr(args, 'gas_prior_source', None) not in ('LMC', 'SMC', 'MagBridge'):
+        return None
+    limits = (getattr(args, 'gas_prior_secondary_min_kms', None),
+              getattr(args, 'gas_prior_secondary_max_kms', None))
+    if limits == (None, None):
+        return None
+    mw = tuple(map(float, limits))
+    if not np.all(np.isfinite(mw)) or mw[0] >= mw[1]:
+        raise ValueError('Cloud secondary bounds must be finite and increasing')
+    center = float(args.gas_prior_redshift) * 299792.458
+    width = float(args.gas_map_velocity_half_range_kms)
+    return (center - width, center + width), mw
+
+
+def _cap_cloud_refinement(win, capped, primary, secondary, cloud_windows, mw_component):
+    """Keep the existing symmetric Step 3 search inside both stamped limits."""
+    if cloud_windows is None:
+        return
+    starts = np.column_stack((primary[0], secondary[0]))
+    limits = np.asarray(cloud_windows)
+    room = np.minimum(starts - limits[:, 0], limits[:, 1] - starts)
+    available = np.isfinite(room) & (room >= 0) & (np.asarray(mw_component)[:, None] == 2)
+    capped |= np.any(available & (win > room), axis=1)
+    np.minimum(win, room, out=win, where=available)
+
+
 def _main(cmd_args=sys.argv[1:]):
     print("########################################")
     print("### Do nothing")
@@ -91,6 +119,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         two_settings[key] = str_to_bool(two_settings[key])
     secondary = two_settings['secondary']
     args.multicomp_forced = _resolve_multicomp_forced(args, secondary)
+    cloud_windows = _cloud_scan_windows(args) if secondary else None
+    mw_bounds = None if cloud_windows is None else cloud_windows[1]
     strong_priority = two_settings['strong_priority']
     stage1 = secondary or strong_priority
     if stage1:
@@ -324,7 +354,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         scan_result = make_masks(
             wl__w, rss_flux, rss_eflux, bad_pixels, mask_lsf, tab_el['wl'],
             configured_strong_lines['wl'], stellar_prior_z, gas_prior_z, mask_settings,
-            return_scan_metadata=stage1)
+            return_scan_metadata=stage1, windows=cloud_windows)
         multicomp_masks, reference_mask, multicomp_velocities = scan_result[:3]
         if stage1:
             multicomp_kinds, multicomp_scores = scan_result[3:]
@@ -480,7 +510,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             wl__w, int_fit_flux[None], int_fit_eflux[None], bad_integrated[None],
             lsf_mean[None], tab_el['wl'], configured_strong_lines['wl'],
             float(args.redshift[0]), gas_prior_z, mask_settings,
-            return_scan_metadata=True)
+            return_scan_metadata=True, windows=cloud_windows)
         integrated_continuum_mask = masks[0]
         if stage1: stage_times['V1_integrated_scan_and_mask'] += perf_counter()-scan_start
 
@@ -739,7 +769,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             integrated_lines, configured_strong_lines, m_pt, hdr_flux, m_args,
             (tab_m_fe, tab_m_PM, tab_m_PEK), m_velocities, m_kinds, m_scores,
             np.array([z_gas * 299792.458]), integrated_line_clusters,
-            bounds=(center - half_range, center + half_range), pilot_qa=integrated_pilot_qa)
+            bounds=(center - half_range, center + half_range), pilot_qa=integrated_pilot_qa,
+            mw_bounds=mw_bounds)
         if changed:
             tab_m_best = changed[0]
             hdu_m_sps[0].data[6] = rebuild_model(wl__w, tab_m_fe, '')[0]
@@ -771,6 +802,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             starts_p = step3.spectrum_columns(tab_m_best, '_best', 1, slice(None))
             starts_s = step3.spectrum_columns(m_sec, '_best', 1, np.flatnonzero(m_pt['second']))
             win, capped, _ = step3.windows(step3.coordinates(m_pt), starts_p, starts_s, m_args)
+            _cap_cloud_refinement(win, capped, starts_p, starts_s, cloud_windows, m_pt['MWCOMP'] if mw_bounds else None)
             m_refine_qa = step3.refine(
                 wl__w, m_gas, m_error, m_bad, m_stellar, m_pt, integrated_lines,
                 tab_m_best, tab_m_PEK, m_second_tables, starts_p, starts_s, win, capped, m_args, lsf=lsf_mean[None])
@@ -1578,7 +1610,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     rss_pilot_qa = {}
     if stage1:
         stage_times['preliminary_BEST'] += perf_counter()-best_start
-        from lvmdap.two_component import run_two_component, pick_pair, mw_result, mw_lsr_outside
+        from lvmdap.two_component import run_two_component, pick_pair, pick_cloud_pair, mw_result, mw_lsr_outside
         from lvmdap.multicomp_continuum import scan_before_continuum
         stage_lsf = np.where(np.isfinite(LSF_rss) & (LSF_rss>0),LSF_rss,lsf_mean)
         seeds = (gas_map['z_gas_interpolated'] * 299792.458 if gas_map is not None
@@ -1609,7 +1641,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             wl__w,best_input_gas,rss_eflux,stage_lsf,output_model[1],bad_pixels,
             tab_el,configured_strong_lines,tab_PT,hdr_flux,args,(tab_fe,tab_PM,tab_PEK),
             multicomp_velocities,multicomp_kinds,multicomp_scores,seeds,el_clusters,
-            bounds=primary_bounds,elapsed=stage_times,best_table=tab_best,pilot_qa=rss_pilot_qa)
+            bounds=primary_bounds,elapsed=stage_times,best_table=tab_best,pilot_qa=rss_pilot_qa,
+            mw_bounds=mw_bounds)
         _mem.report('after_component_loop', arrays={
             'output_model': output_model, 'best_input_gas': best_input_gas,
             'second_model': second_model, 'tab_best': tab_best,
@@ -1640,7 +1673,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             negative_signal,neg_multi,neg_ha,ms,hs = scan_before_continuum(
                 wl__w,best_input_gas,rss_eflux,bad_pixels,stage_lsf,configured_strong_lines['wl'],
                 gas_prior*299792.458,half_range=args.multicomp_scan_half_range_kms,
-                halpha_sn=args.multicomp_scan_sn_cut,return_scores=True, negate=True)
+                halpha_sn=args.multicomp_scan_sn_cut,return_scores=True, negate=True, windows=cloud_windows)
             del negative_signal
             args.secondary_negative_input = 'observed_minus_stellar'
             args.secondary_negative_count = 0
@@ -1648,8 +1681,12 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             for i, (multi,ha) in enumerate(zip(neg_multi,neg_ha)):
                 cat=np.r_[multi,ha]
                 active=np.flatnonzero(np.isfinite(cat))[:3]
-                _,negative,only,_=pick_pair(cat[active],active>=len(multi),
-                    np.r_[ms[i],hs[i]**2][active],seeds[i],wl__w,stage_lsf[i],primary_bounds)
+                candidates = (cat[active], active>=len(multi), np.r_[ms[i],hs[i]**2][active],
+                              seeds[i], wl__w, stage_lsf[i], primary_bounds)
+                if mw_bounds is None:
+                    _,negative,only,_ = pick_pair(*candidates)
+                else:
+                    _,negative,only,*_ = pick_cloud_pair(*candidates, mw_bounds)
                 args.secondary_negative_count += int(np.isfinite(negative))
                 args.secondary_negative_halpha_only_count += int(np.isfinite(negative) and only)
             stage_times['negative_control'] += perf_counter()-negative_start
@@ -1688,6 +1725,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         prior_best = step3.spectrum_columns(tab_best,'_best',len(tab_PT),slice(None))
         prior_sec = step3.spectrum_columns(sec,'_best',len(tab_PT),rows)
         win,capped,record = step3.windows(xyz,prior_best,prior_sec,args)
+        _cap_cloud_refinement(win, capped, prior_best, prior_sec, cloud_windows, tab_PT['MWCOMP'] if mw_bounds else None)
         step3_info.update(values,**record)
         if args.multicomp_refine:
             args.pek_flux_lower_nsigma = getattr(args, 'pek_flux_lower_nsigma', None)

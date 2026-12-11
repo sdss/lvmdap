@@ -46,3 +46,13 @@ class TestGasRegions(unittest.TestCase):
     def test_missing_dispersion_outside_regions(self):
         with self.assertRaisesRegex(ValueError, 'raw Gaia dispersion'):
             gas_region_prior(self.rules, 97., 5., 30., np.nan, -22.)
+
+
+class CloudMemberMapWindowsTest(unittest.TestCase):
+    def test_new_lmc_footprint_and_frame_conversion(self):
+        from lvmdap._cmdline.set_dap_redshift import cloud_map_region, cloud_map_windows
+
+        self.assertEqual(cloud_map_region(81.28, -58.78), 'LMC')
+        self.assertIsNone(cloud_map_region(81.28, -57.68))
+        self.assertEqual(cloud_map_windows(266, 10, -22), (244, 40, -82, 58))
+        self.assertEqual(cloud_map_windows(146, 70, 5), (151, 100, -55, 85))
