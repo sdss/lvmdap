@@ -286,22 +286,6 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             rss_eflux = np.asarray(rss_eflux, dtype=float).copy()
             rss_flux[bad_pixels] = np.nan
             rss_eflux[bad_pixels] = np.nan
-    if gaia_enabled:
-        from types import SimpleNamespace
-        from lvmdap import gaia_live
-
-        for key in ('gaia_refresh', 'gaia_offline'):
-            gaia_options[key] = str_to_bool(gaia_options[key])
-        gaia_args = SimpleNamespace(**gaia_options, lvm_file=args.lvm_file,
-                                    output_path=args.output_path)
-        gaia_flags, gaia_hdus, gaia_info = gaia_live.annotate(
-            gaia_args, tab_PT, wl__w, rss_flux, rss_eflux, bad_pixels,
-            flux_scaling, f'{dap_ver}+{dap_sha}')
-        gaia_live.write_header(hdr_0, gaia_info)
-        gaia_settings = {key: value for key, value in gaia_options.items()
-                         if key not in ('gaia_refresh', 'gaia_offline')}
-        hdu_info = create_dap_info_hdu(args, extra={**smooth_metadata,
-                                                   **gaia_settings, **gaia_info})
     print(f'# General wavelength mask: {np.count_nonzero(general_wave_mask)} '
           f'/ {general_wave_mask.size} wavelength samples excluded')
     hdr_flux['NAXIS2']=len(tab_PT)
@@ -989,15 +973,41 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             hdu_m_dap.extend(split_fits_emission_hdus(sub, f'{method}_ELINES_{band}_SEC'))
     if m_refine_qa is not None:
         hdu_m_dap.append(fits.BinTableHDU(m_refine_qa, name='REFINE_QA'))
-    if gaia_enabled:
-        gaia_pt = tab_PT[['id', 'fiberid']].copy()
-        for key, values in gaia_flags.items():
-            gaia_pt[key] = values
-        hdu_m_dap.append(gaia_live.status_table(gaia_pt, 'GAIA_PT'))
-        hdu_m_dap.extend(gaia_hdus)
     out_file_m_dap = os.path.join(args.output_path, f"m_{args.label}.dap{fits_suffix}")
-    write_dap_tables(dap_product_hdus(hdu_m_dap, output_profile),
-                     out_file_m_dap, args.output_float_precision)
+
+    def append_gaia(stellar):
+        from types import SimpleNamespace
+        from lvmdap import gaia_live
+
+        for key in ('gaia_refresh', 'gaia_offline'):
+            gaia_options[key] = str_to_bool(gaia_options[key])
+        gaia_args = SimpleNamespace(**gaia_options, lvm_file=args.lvm_file,
+                                    output_path=args.output_path)
+        values, hdus, info = gaia_live.annotate(
+            gaia_args, tab_PT, wl__w, rss_flux, rss_eflux, bad_pixels,
+            flux_scaling, f'{dap_ver}+{dap_sha}', stellar=stellar)
+        settings = {key: value for key, value in gaia_options.items()
+                    if key not in ('gaia_refresh', 'gaia_offline')}
+        metadata = Table(rows=[(key, str(value)) for key, value in {**settings, **info}.items()],
+                         names=('param', 'value'))
+        gaia_live.write_header(hdr_0, info)
+        gaia_live.write_header(hdu_m_dap[0].header, info)
+        hdu_m_dap['INFO'] = fits.BinTableHDU(
+            tab_vstack([Table(hdu_m_dap['INFO'].data), metadata]), name='INFO')
+        gaia_pt = tab_PT[['id', 'fiberid']].copy()
+        for key, value in values.items():
+            gaia_pt[key] = value
+        hdu_m_dap.append(gaia_live.status_table(gaia_pt, 'GAIA_PT'))
+        hdu_m_dap.extend(hdus)
+        write_dap_tables(dap_product_hdus(hdu_m_dap, output_profile),
+                         out_file_m_dap, args.output_float_precision)
+        return values, hdus, metadata
+
+    if gaia_enabled and only_integrated:
+        append_gaia(None)
+    elif not gaia_enabled:
+        write_dap_tables(dap_product_hdus(hdu_m_dap, output_profile),
+                         out_file_m_dap, args.output_float_precision)
 
     if args.dump_model == True:
         out_file_m_model = os.path.join(args.output_path, f"m_{args.label}.model{fits_suffix}")
@@ -1468,6 +1478,13 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
                   f'fixed/refined median flux={np.median(f_fixed):.3g}/'
                   f'{np.median(f_free):.3g}')
             print('# Halpha comparison is diagnostic only: no second PM pass')
+
+    if gaia_enabled:
+        from lvmdap import gaia_live
+
+        gaia_flags, gaia_hdus, gaia_metadata = append_gaia(output_model[1])
+        hdu_info = fits.BinTableHDU(
+            tab_vstack([Table(hdu_info.data), gaia_metadata]), name='INFO')
 
     _mem.report('after_rss_fits_before_stack', arrays={'rss_flux': rss_flux}, lists={'output_model': output_model, 'gas_spectra_for_pek': gas_spectra_for_pek, 'tab_rsp': tab_rsp, 'tab_coeffs': tab_coeffs, 'tab_elines': tab_elines, 'tab_PM': tab_PM, 'tab_fe': tab_fe}, sps=SPS)
     if stage1: stage_times['preliminary_RSS_stellar_NP_PM'] += perf_counter()-rss_start

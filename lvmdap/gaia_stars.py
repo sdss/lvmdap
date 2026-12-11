@@ -135,7 +135,7 @@ def match(fibers, stars, continuum, stat, scat, radius=17.65, seeing=2., dominat
         return np.divide(num, denom, out=np.full(len(fibers),np.nan), where=denom>0)
     member = (np.asarray(stars['member_class']).astype('U7') if 'member_class' in stars.colnames
               else cloud_members(stars))
-    fraction = divide(np.where(identified,total,np.nan), continuum)
+    fraction = divide(total, continuum)
     mw = divide(count(weight*(member[si]=='MW')), total)
     mw[count(weight*(member[si]!='unknown')) == 0] = np.nan
     fiber = {k: np.asarray(fibers[k]) for k in ('id','fiberid')}

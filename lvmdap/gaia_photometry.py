@@ -11,8 +11,6 @@ from lvmdap import gaia_stars as gs
 # v3.4 zero points to recover the same electron rates from stored magnitudes.
 ZERO = np.array([25.3313, 24.7747])
 TO_DAP = np.array([3.08514e-21, 1.59466e-21]) * 1e18
-TYPICAL_MAG_ERROR = 0.002
-FRAC_ERROR = 0.4 * np.log(10.) * TYPICAL_MAG_ERROR
 HC_OVER_K_ANGSTROM = 1.438776877e8
 
 
@@ -24,28 +22,39 @@ def passbands():
     return wave, response
 
 
-def scale_shape(observed, synthetic, synthetic_error):
+def scale_shape(observed, synthetic):
     if not (np.all(np.isfinite(observed) & (observed > 0))
-            and np.all(np.isfinite(synthetic) & (synthetic > 0))
-            and np.all(np.isfinite(synthetic_error))):
+            and np.all(np.isfinite(synthetic) & (synthetic > 0))):
         return np.nan
-    ratios = observed / synthetic
-    variance = ratios**2 * (FRAC_ERROR**2 + (synthetic_error / synthetic)**2)
-    return np.average(ratios, weights=1 / variance)
+    # The geometric mean of the two flux ratios is the plain mean
+    # of their magnitude offsets expressed as a multiplicative scale.
+    return np.exp(np.mean(np.log(observed) - np.log(synthetic)))
 
 
-def synthetic_bands(wave, spectrum, error, valid, response):
-    # Photon-weighted flux density and its propagated diagonal variance.
-    # For LVM use the measured passband overlap and exclude masked samples.
-    width = np.gradient(wave)
-    weight = np.where(valid, response * wave * width, 0.)
+def synthetic_bands(wave, spectrum, valid, response):
+    weight = np.where(valid, response * wave * np.gradient(wave), 0.)
     total = weight.sum(axis=1)
-    if np.any(total <= 0):
-        return np.full(2, np.nan), np.full(2, np.nan)
-    weight /= total[:, None]
-    flux = weight @ np.where(valid, spectrum, 0.)
-    variance = (weight**2) @ np.where(valid, error**2, 0.)
-    return flux, np.sqrt(variance)
+    return np.divide(weight @ np.where(valid, spectrum, 0.), total,
+                     out=np.full(total.shape, np.nan), where=total > 0)
+
+
+@lru_cache(maxsize=1)
+def extinction_curve():
+    return np.loadtxt(Path(__file__).with_name('etc')/'gaia_dr4_g23_r31.dat').T
+
+
+def reddened_blackbody(wave, temperature, a0):
+    extinction_wave, extinction = extinction_curve()
+    with np.errstate(over='ignore'):
+        shape = (6400 / wave)**5 / np.expm1(HC_OVER_K_ANGSTROM / (wave * temperature))
+    return shape * 10**(-0.4 * a0 * np.interp(wave, extinction_wave, extinction))
+
+
+def continuum_snr(continuum, error, valid):
+    # Gaussian statistical approximation for the median from independent pixels.
+    n = np.count_nonzero(valid)
+    sigma = np.sqrt(np.pi / 2) * np.linalg.norm(error[valid]) / n if n else np.nan
+    return continuum / sigma if np.isfinite(sigma) and sigma > 0 else np.nan
 
 
 def mean_bands(wave, spectrum, valid):
@@ -65,13 +74,13 @@ def predict_pairs(stars, wave, spectra, errors, bad, continuum, fi, si):
 
     wavelengths, response = passbands()
     finite_model = np.ones(wavelengths.size, bool)
-    zero_error = np.zeros(wavelengths.size)
     response_on_lvm = np.array([np.interp(wave, wavelengths, band, left=0., right=0.)
                                 for band in response])
     magnitudes = np.column_stack([gs.values(stars, f'phot_{band}_mean_mag')
                                  for band in ('bp', 'rp')])
     observed = 10**(0.4 * (ZERO - magnitudes)) * TO_DAP
     temperatures = gs.values(stars, 'teff_gspphot')
+    extinction = gs.values(stars, 'azero_gspphot')
     red = (wave >= 6000) & (wave <= 6800)
     blackbody, fiber_shape = {}, {}
     for pair, (fiber, star) in enumerate(zip(fi, si)):
@@ -79,38 +88,34 @@ def predict_pairs(stars, wave, spectra, errors, bad, continuum, fi, si):
             continue
         temperature = temperatures[star]
         if np.isfinite(temperature) and temperature > 0:
+            if not np.isfinite(extinction[star]):
+                methods[pair] = 'missing_a0'
+                continue
             if star not in blackbody:
-                with np.errstate(over='ignore'):
-                    shape = (6400 / wavelengths)**5 / np.expm1(
-                        HC_OVER_K_ANGSTROM / (wavelengths * temperature))
-                synthetic, uncertainty = synthetic_bands(
-                    wavelengths, shape, zero_error, finite_model, response)
-                scale = scale_shape(observed[star], synthetic, uncertainty)
+                shape = reddened_blackbody(wavelengths, temperature, extinction[star])
+                synthetic = synthetic_bands(wavelengths, shape, finite_model, response)
+                scale = scale_shape(observed[star], synthetic)
                 blackbody[star] = scale * mean_bands(wavelengths, shape, finite_model)
             result[pair] = blackbody[star]
             methods[pair] = 'blackbody'
         else:
+            if spectra is None:
+                methods[pair] = 'no_fiber_stellar_model'
+                continue
             if fiber not in fiber_shape:
                 spectrum, error = spectra[fiber], errors[fiber]
                 valid = ~bad[fiber] & np.isfinite(spectrum) & np.isfinite(error) & (error > 0)
-                usable = valid & red
-                # Gaussian statistical uncertainty of the median, with
-                # independent pixel errors and no weight for masked pixels.
-                n = np.count_nonzero(usable)
-                sigma = (np.sqrt(np.pi / 2) * np.linalg.norm(error[usable]) / n
-                         if n else np.nan)
-                if not (np.isfinite(sigma) and sigma > 0 and continuum[fiber] / sigma >= 3):
+                if not continuum_snr(continuum[fiber], error, valid & red) >= 3:
                     fiber_shape[fiber] = None
                 else:
-                    synthetic, uncertainty = synthetic_bands(
-                        wave, spectrum, error, valid, response_on_lvm)
-                    fiber_shape[fiber] = synthetic, uncertainty, mean_bands(wave, spectrum, valid)
+                    synthetic = synthetic_bands(wave, spectrum, valid, response_on_lvm)
+                    fiber_shape[fiber] = synthetic, mean_bands(wave, spectrum, valid)
             parts = fiber_shape[fiber]
             if parts is None:
                 methods[pair] = 'fiber_snr_below_3'
                 continue
-            synthetic, uncertainty, bands = parts
-            result[pair] = scale_shape(observed[star], synthetic, uncertainty) * bands
+            synthetic, bands = parts
+            result[pair] = scale_shape(observed[star], synthetic) * bands
             methods[pair] = 'fiber shape'
         if not np.isfinite(result[pair, 2]):
             methods[pair] = 'invalid_synthetic_bp_rp'

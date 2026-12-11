@@ -294,7 +294,7 @@ SETTINGS = dict(gaia_foreground=True, gaia_star_gmax=16., gaia_star_nmax=20000,
                 gaia_footprint=None, gaia_radius=gs.RADIUS_DEG)
 
 
-def annotate(args, pt, wave, flux, error, bad, flux_scaling, code_version):
+def annotate(args, pt, wave, flux, error, bad, flux_scaling, code_version, *, stellar):
     start = perf_counter()
     info = dict(gaia_status='failed', gaia_error='', gaia_incomplete=False,
                 gaia_truncated=False, G_lim_stat=np.nan, G_lim_scat=np.nan,
@@ -323,7 +323,9 @@ def annotate(args, pt, wave, flux, error, bad, flux_scaling, code_version):
             raise ValueError('Invalid Gaia magnitude or row limit')
         band = (wave >= 6000) & (wave <= 6800)
         scale = 1e16 / flux_scaling
-        continuum, limits = gs.limits(flux[:, band]*scale, error[:, band]*scale, bad[:, band])
+        _, limits = gs.limits(flux[:, band]*scale, error[:, band]*scale, bad[:, band])
+        if stellar is not None:
+            continuum, _ = gs.limits(stellar[:, band]*scale, error[:, band]*scale, bad[:, band])
         info.update(limits, gaia_incomplete=bool(limits['G_lim_stat'] > gmax))
         rows, status, provenance = acquire(args, expnum, ra, dec, code_version)
         truncated = len(rows) >= nmax
@@ -332,7 +334,7 @@ def annotate(args, pt, wave, flux, error, bad, flux_scaling, code_version):
         from lvmdap.gaia_photometry import predict_pairs
 
         def predict(fi, si):
-            return predict_pairs(rows, wave, flux, error, bad, continuum / scale, fi, si)
+            return predict_pairs(rows, wave, stellar, error, bad, continuum / scale, fi, si)
 
         pairs, fibers = gs.match(pt, rows, continuum, limits['F_stat'], limits['F_scat'],
                                  seeing=seeing, dominated=float(args.gaia_frac_dominated),
@@ -350,6 +352,7 @@ def annotate(args, pt, wave, flux, error, bad, flux_scaling, code_version):
         warnings.warn(f"Gaia annotation unavailable: {info['gaia_error']}")
         rows = empty_rows()
         pairs, fibers = gs.match(pt, rows, continuum, np.nan, np.nan)
+        fibers['gaia_frac'][:] = np.nan
         for key in ('n_gaia', 'n_gaia_scat'):
             fibers[key][:] = -1
     flags = {key: (np.asarray(fibers[key], dtype=np.int8) if info['gaia_status'] != 'failed'
@@ -358,6 +361,7 @@ def annotate(args, pt, wave, flux, error, bad, flux_scaling, code_version):
         del fibers[key]
     fibers['gaia_fg_dominated'] = flags['gaia_fg_dominated']
     fibers['continuum_6000_6800'] = continuum
+    flags['gaia_frac'] = np.asarray(fibers['gaia_frac'])
     print(f"# Gaia annotation completed in {perf_counter() - start:.2f} s "
           f"({info['gaia_status']})", flush=True)
     hdus = [fits.BinTableHDU(pairs, name='GAIA_STARS'), status_table(fibers, 'GAIA_FIBER')]
