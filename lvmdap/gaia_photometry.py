@@ -62,9 +62,14 @@ def load_rsp(filename):
 
 def linear_extrapolate(wave, native, spectrum):
     result = np.interp(wave, native, spectrum)
-    for left, end, neighbor in ((True, 0, 1), (False, -1, -2)):
+    for left, end in ((True, 0), (False, -1)):
         outside = wave < native[end] if left else wave > native[end]
-        slope = (spectrum[neighbor] - spectrum[end]) / (native[neighbor] - native[end])
+        if not np.any(outside):
+            continue
+        offset = native - native[end]
+        edge = np.abs(offset) <= 200.
+        # Fit the slope over the edge window, and join at the native endpoint.
+        slope = np.polyfit(offset[edge], spectrum[edge], 1)[0]
         result[outside] = spectrum[end] + slope * (wave[outside] - native[end])
     return result
 
