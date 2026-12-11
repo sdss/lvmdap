@@ -149,7 +149,7 @@ def dap_product_hdus(hdus, profile):
     """Select the serialized product without mutating its measurement tables."""
     stamp_product(hdus[0].header, profile)
     result = [hdus[0]]
-    keep = {'PT', 'RSP', 'COEFFS', 'INFO', 'GAIA_FIBER', 'GAIA_PT', 'GAIA_STARS', 'GAIA_XP', 'NVALID', 'BADPIX', 'FORCED_SEC'}
+    keep = {'PT', 'RSP', 'COEFFS', 'INFO', 'GAIA_FIBER', 'GAIA_PT', 'GAIA_STARS', 'NVALID', 'BADPIX', 'FORCED_SEC'}
     for hdu in hdus[1:]:
         match = EMISSION_EXTENSION.fullmatch(hdu.name)
         if match:

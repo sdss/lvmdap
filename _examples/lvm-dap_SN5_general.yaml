@@ -99,3 +99,6 @@ gzip: True
 
 # Enable the pilot for paired sequential fits; automatic selection is unavailable.
 do_pilot_fit: false
+
+# Annotate Gaia foreground stars without changing the fit.
+gaia_foreground: true

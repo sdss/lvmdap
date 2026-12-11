@@ -108,11 +108,25 @@ def cloud_members(table):
     return out
 
 
-def match(fibers, stars, continuum, stat, scat, radius=17.65, seeing=2., dominated=.5):
+def match(fibers, stars, continuum, stat, scat, radius=17.65, seeing=2., dominated=.5,
+          *, predict_pairs=None):
     fi, si, sep, light = pairs(fibers, stars, radius, seeing)
-    pred = values(stars, REF)[si]*light
+    if predict_pairs is None:
+        bands = np.empty((0, len(BANDS)))
+        methods = np.empty(0, dtype='U24')
+    else:
+        bands, methods = predict_pairs(fi, si)
+    predicted = bands * light[:, None]
+    pred = predicted[:, FLUX.index(REF)]
     include = np.isfinite(pred) & (pred > 0) & (pred >= stat)
-    fi, si, sep, light, weight = (a[include] for a in (fi,si,sep,light,pred))
+    recorded = include | ~np.isfinite(pred)
+    pf, ps = fi[recorded], si[recorded]
+    pair = {k: np.asarray(fibers[k])[pf] for k in ('id', 'fiberid')}
+    pair.update({k: np.asarray(stars[k])[ps] for k in stars.colnames if k not in FLUX})
+    pair.update({key+'_pred': predicted[recorded, j] for j, key in enumerate(FLUX)})
+    pair.update(sep_arcsec=sep[recorded], light_frac=light[recorded],
+                above_scat=pred[recorded] >= scat, flux_source=methods[recorded])
+    fi, si, light, weight = (a[include] for a in (fi, si, light, pred))
     above = weight >= scat
     count = lambda w=None: np.bincount(fi, weights=w, minlength=len(fibers))
     total = count(weight)
@@ -159,8 +173,5 @@ def match(fibers, stars, continuum, stat, scat, radius=17.65, seeing=2., dominat
                       ('bright_light_frac',light[chosen])):
         fiber[key] = np.full(len(fibers),np.nan)
         fiber[key][dst] = data
-    pair = {k: np.asarray(fibers[k])[fi] for k in ('id','fiberid')}
-    pair.update({k: np.asarray(stars[k])[si] for k in stars.colnames if k not in FLUX})
-    pair.update({k+'_pred':light*values(stars,k)[si] for k in FLUX})
-    pair.update(sep_arcsec=sep,light_frac=light,above_scat=above,member_class=member[si])
+    pair['member_class'] = member[ps]
     return Table(pair), Table(fiber)

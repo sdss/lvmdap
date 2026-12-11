@@ -4,7 +4,6 @@ import argparse
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 import csv
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from time import perf_counter, sleep
 
 from lvmdap import __version__
@@ -25,7 +24,7 @@ def prefetch_frame(frame, exposure, options):
         if expnum == '':
             expnum, ra, dec, _ = exposure_geometry(frame)
         row['expnum'] = expnum
-        stars, _, status, _ = acquire(options, expnum, ra, dec, str(__version__))
+        stars, status, _ = acquire(options, expnum, ra, dec, str(__version__))
         row.update(status=status, archive=stars.meta['ARCHIVE'],
                    query_date=stars.meta['DATE'], stars=len(stars))
     except Exception as exc:
@@ -81,9 +80,7 @@ def prefetch(options):
 
     if not frames:
         raise ValueError('No lvmSFrame files found')
-    with TemporaryDirectory(prefix='lvmdap-gaia-xp-') as session, ProcessPoolExecutor(
-            max_workers=options.jobs) as executor:
-        options.xp_bulk_session = session
+    with ProcessPoolExecutor(max_workers=options.jobs) as executor:
         pending = set()
         last_submit = None
         while jobs or pending:
