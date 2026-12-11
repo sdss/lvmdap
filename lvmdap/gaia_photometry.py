@@ -1,6 +1,7 @@
 """Predict stellar flux density from DR4 BP/RP and the approved spectral shapes."""
 
 from functools import lru_cache
+import warnings
 from pathlib import Path
 
 from astropy.io import fits
@@ -131,6 +132,18 @@ def mean_bands(wave, spectrum, valid):
     return np.asarray(result)
 
 
+def mean_line_free(wave, spectra, bad):
+    """Mean of the fitted (line-free) stellar spectra of the exposure."""
+    values = np.where(bad | ~np.isfinite(spectra), np.nan, spectra)
+    with np.errstate(invalid='ignore'), warnings.catch_warnings():
+        warnings.simplefilter('ignore', RuntimeWarning)
+        shape = np.nanmean(values, axis=0)
+    good = np.isfinite(shape)
+    if good.sum() < 2:
+        return None
+    return np.interp(wave, wave[good], shape[good])
+
+
 def predict_pairs(stars, wave, spectra, errors, bad, continuum, fi, si, *, library):
     """Return one prediction per star/fiber pair, before aperture weighting."""
     result = np.full((len(fi), len(gs.BANDS)), np.nan)
@@ -147,8 +160,12 @@ def predict_pairs(stars, wave, spectra, errors, bad, continuum, fi, si, *, libra
     temperatures = gs.values(stars, 'teff_gspphot')
     extinction = gs.values(stars, 'azero_gspphot')
     gravity = gs.values(stars, 'logg_gspphot')
-    red = (wave >= 6000) & (wave <= 6800)
-    rsp, fiber_shape = {}, {}
+    known = np.isfinite(temperatures) & (temperatures > 0) & np.isfinite(gravity) & np.isfinite(extinction)
+    # Owner rule (2026-12-11): stars without Gaia Teff and log g take the field means of
+    # Teff, log g and A0; if no star has them, the mean line-free spectrum of the exposure.
+    field = ((np.mean(temperatures[known]), np.mean(gravity[known]), np.mean(extinction[known]))
+             if np.any(known) else None)
+    rsp, average = {}, {}
     for pair, (fiber, star) in enumerate(zip(fi, si)):
         if not np.all(np.isfinite(observed[star]) & (observed[star] > 0)):
             continue
@@ -164,25 +181,31 @@ def predict_pairs(stars, wave, spectra, errors, bad, continuum, fi, si, *, libra
                 rsp[star] = mean_bands(wave, shape, np.isfinite(shape))
             result[pair] = rsp[star]
             methods[pair] = 'RSP template'
+        elif field is not None:
+            if star not in rsp:
+                fitted = fit_rsp_spectrum(library, *field, observed[star])
+                shape = evaluate_rsp(wave, fitted)
+                rsp[star] = mean_bands(wave, shape, np.isfinite(shape))
+            result[pair] = rsp[star]
+            methods[pair] = 'RSP field mean'
         else:
             if spectra is None:
                 methods[pair] = 'no_fiber_stellar_model'
                 continue
-            if fiber not in fiber_shape:
-                spectrum, error = spectra[fiber], errors[fiber]
-                valid = ~bad[fiber] & np.isfinite(spectrum) & np.isfinite(error) & (error > 0)
-                if not continuum_snr(continuum[fiber], error, valid & red) >= 3:
-                    fiber_shape[fiber] = None
-                else:
-                    synthetic = synthetic_bands(wave, spectrum, valid, response_on_lvm)
-                    fiber_shape[fiber] = synthetic, mean_bands(wave, spectrum, valid)
-            parts = fiber_shape[fiber]
-            if parts is None:
-                methods[pair] = 'fiber_snr_below_3'
+            if 'shape' not in average:
+                average['shape'] = mean_line_free(wave, spectra, bad)
+            if average['shape'] is None:
+                methods[pair] = 'no_line_free_spectrum'
                 continue
-            synthetic, bands = parts
-            result[pair] = scale_shape(observed[star], synthetic) * bands
-            methods[pair] = 'fiber shape'
+            if star not in rsp:
+                shape = average['shape']
+                gaia_wave, response = passbands()
+                extended = linear_extrapolate(gaia_wave, wave, shape)
+                a, b = match_bp_rp(gaia_wave, extended, response, observed[star])
+                model = shape * (a + b * (wave - 6500.) / 1000.)
+                rsp[star] = mean_bands(wave, model, np.isfinite(model))
+            result[pair] = rsp[star]
+            methods[pair] = 'mean line-free spectrum'
         if not np.isfinite(result[pair, 2]):
             methods[pair] = 'invalid_synthetic_bp_rp'
     return result, methods
