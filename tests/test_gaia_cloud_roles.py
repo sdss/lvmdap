@@ -17,6 +17,13 @@ class CloudRolesTest(unittest.TestCase):
                                np.array([1., 9.]), 240., wave, lsf, (100., 300.), (-60., 80.))
         self.assertEqual(pair, (240., 35., True, False, 2, (100., 300.)))
 
+    def test_mw_only_scan_keeps_cloud_prior_and_assigns_mw_to_secondary(self):
+        wave = np.arange(6500., 6750., .5)
+        lsf = np.full_like(wave, .8)
+        pair = pick_cloud_pair(np.array([5.]), np.array([True]), np.array([9.]),
+                               278., wave, lsf, (227., 330.), (-60., 80.))
+        self.assertEqual(pair, (278., 5., True, True, 2, (227., 330.)))
+
     def test_lone_overlap_peak_is_primary_with_unknown_mw_identity(self):
         wave = np.arange(6500., 6750., .5)
         lsf = np.full_like(wave, .8)

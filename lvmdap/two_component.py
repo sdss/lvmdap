@@ -37,7 +37,7 @@ def pick_pair(velocities, kinds, scores, seed, wave, lsf, bounds=(-np.inf, np.in
 
 
 def pick_cloud_pair(velocities, kinds, scores, seed, wave, lsf, cloud, mw):
-    """Classify a distinct Cloud/MW pair or retain a lone peak as C01."""
+    """Use the Cloud prior for C01 and classify scan peaks by identity."""
     in_cloud = (velocities >= cloud[0]) & (velocities <= cloud[1])
     in_mw = (velocities >= mw[0]) & (velocities <= mw[1])
     if not np.any(in_cloud | in_mw):
@@ -55,6 +55,10 @@ def pick_cloud_pair(velocities, kinds, scores, seed, wave, lsf, cloud, mw):
             j = remaining[np.argmax(scores[remaining])]
             return v, velocities[j], bool(kinds[j]), False, 2, cloud
         return v, np.nan, False, False, -1, cloud
+    if not np.any(in_cloud):
+        primary, secondary, only, fallback = pick_pair(
+            velocities[in_mw], kinds[in_mw], scores[in_mw], seed, wave, lsf, cloud)
+        return primary, secondary, only, fallback, 2 if np.isfinite(secondary) else -1, cloud
     candidates = np.flatnonzero(in_cloud | in_mw)
     j = candidates[np.argmax(scores[candidates])]
     if len(candidates) > 1:
@@ -65,9 +69,7 @@ def pick_cloud_pair(velocities, kinds, scores, seed, wave, lsf, cloud, mw):
             velocities[candidates], kinds[candidates], scores[candidates],
             velocities[j], wave, lsf, limits)
         return primary, secondary, only, fallback, 0, limits
-    if in_cloud[j]:
-        return velocities[j], np.nan, False, False, 0, cloud
-    return velocities[j], np.nan, False, False, 1, mw
+    return velocities[j], np.nan, False, False, 0, cloud
 
 
 def component_bad(wave, lsf, strong, velocity):
