@@ -30,6 +30,8 @@ matplotlib = "=3.7.3"
 seaborn = "^0.11.2"
 tqdm = "^4.64.0"
 astropy = "^5.1"
+astroquery = {version = ">=0.4.11,<0.5", python = ">=3.11"}
+gaiaxpy = {version = ">=3.0,<4", python = ">=3.11"}
 specutils = "^1.7.0"
 joblib = "^1.1.0"
 pyPipe3D = "^1.1.5"
@@ -46,6 +48,7 @@ jupyterlab-widgets = "*"
 ipywidgets = "*"
 
 [tool.poetry.scripts]
+lvm-dap-gaia-stars = "lvmdap._cmdline.gaia_stars:main"
 lvm-dap-outdate = "lvmdap._cmdline.dap_v120:_main"
 lvm-dap-cube2map = "lvmdap._cmdline.cube2map:_main"
 lvm-dap-coadd-cubes = "lvmdap._cmdline.coadd_cubes:_main"

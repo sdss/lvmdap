@@ -1870,6 +1870,17 @@ def parse_dap_arguments(cmd_args=None):
 
     lvmdap_dir = dap_config_args.get('lvmdap_dir', '')
 
+    for key in ('gaia_foreground', 'gaia_refresh', 'gaia_offline'):
+        parser.add_argument('--' + key, '--' + key.replace('_', '-'),
+                            type=str_to_bool, nargs='?', const=True,
+                            default=argparse.SUPPRESS)
+    for key, kind in (('gaia_star_gmax', float), ('gaia_star_nmax', int),
+                      ('gaia_star_seeing_arcsec', float), ('gaia_frac_dominated', float),
+                      ('gaia_tap_url', str), ('gaia_cache_dir', str), ('gaia_footprint', str),
+                      ('gaia_radius', float), ('gaia_timeout', float)):
+        parser.add_argument('--' + key, '--' + key.replace('_', '-'),
+                            type=kind, default=argparse.SUPPRESS)
+
     existing_options = set(parser._option_string_actions)
 
     for key, value in dap_config_args.items():

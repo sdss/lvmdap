@@ -115,3 +115,6 @@ multicomp_forced: false
 # Step 3 defaults to a 1-sigma flux floor. Leaving this key unset keeps the
 # preliminary PEK fits at their existing settings.
 # pek_flux_lower_nsigma: 1
+
+# Annotate Gaia foreground stars without changing the fit.
+gaia_foreground: true

@@ -192,6 +192,11 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             raise ValueError('pek_flux_lower_nsigma must be finite and positive or null')
         args.pek_flux_lower_nsigma = flux_lower_nsigma
         args.pek_flux_sigma_definition = DEFINITION
+    # Consume Gaia options before the legacy INFO snapshot, preserving
+    # disabled-mode output even when the YAML spells out the options.
+    from lvmdap.gaia_live import SETTINGS as gaia_defaults
+    gaia_options = {key: vars(args).pop(key, default) for key, default in gaia_defaults.items()}
+    gaia_enabled = str_to_bool(gaia_options.pop('gaia_foreground'))
     hdu_info = create_dap_info_hdu(args, extra=smooth_metadata)
 
     ny_range = args.ny_range
@@ -281,6 +286,22 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             rss_eflux = np.asarray(rss_eflux, dtype=float).copy()
             rss_flux[bad_pixels] = np.nan
             rss_eflux[bad_pixels] = np.nan
+    if gaia_enabled:
+        from types import SimpleNamespace
+        from lvmdap import gaia_live
+
+        for key in ('gaia_refresh', 'gaia_offline'):
+            gaia_options[key] = str_to_bool(gaia_options[key])
+        gaia_args = SimpleNamespace(**gaia_options, lvm_file=args.lvm_file,
+                                    output_path=args.output_path)
+        gaia_flags, gaia_hdus, gaia_info = gaia_live.annotate(
+            gaia_args, tab_PT, wl__w, rss_flux, rss_eflux, bad_pixels,
+            flux_scaling, f'{dap_ver}+{dap_sha}')
+        gaia_live.write_header(hdr_0, gaia_info)
+        gaia_settings = {key: value for key, value in gaia_options.items()
+                         if key not in ('gaia_refresh', 'gaia_offline')}
+        hdu_info = create_dap_info_hdu(args, extra={**smooth_metadata,
+                                                   **gaia_settings, **gaia_info})
     print(f'# General wavelength mask: {np.count_nonzero(general_wave_mask)} '
           f'/ {general_wave_mask.size} wavelength samples excluded')
     hdr_flux['NAXIS2']=len(tab_PT)
@@ -968,6 +989,12 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             hdu_m_dap.extend(split_fits_emission_hdus(sub, f'{method}_ELINES_{band}_SEC'))
     if m_refine_qa is not None:
         hdu_m_dap.append(fits.BinTableHDU(m_refine_qa, name='REFINE_QA'))
+    if gaia_enabled:
+        gaia_pt = tab_PT[['id', 'fiberid']].copy()
+        for key, values in gaia_flags.items():
+            gaia_pt[key] = values
+        hdu_m_dap.append(gaia_live.status_table(gaia_pt, 'GAIA_PT'))
+        hdu_m_dap.extend(gaia_hdus)
     out_file_m_dap = os.path.join(args.output_path, f"m_{args.label}.dap{fits_suffix}")
     write_dap_tables(dap_product_hdus(hdu_m_dap, output_profile),
                      out_file_m_dap, args.output_float_precision)
@@ -1903,8 +1930,14 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         )
         print(f'# Wrote WCS-registered parameter cubes: {out_file_dap}')
     else:
-        hdu_PT = (step3.status_hdu(tab_PT,'PT') if step3_info
-                  else fits.BinTableHDU(tab_PT,name='PT'))
+        if gaia_enabled:
+            gaia_pt = tab_PT.copy(copy_data=False)
+            for key, values in gaia_flags.items():
+                gaia_pt[key] = values
+            hdu_PT = gaia_live.status_table(gaia_pt)
+        else:
+            hdu_PT = (step3.status_hdu(tab_PT,'PT') if step3_info
+                      else fits.BinTableHDU(tab_PT,name='PT'))
         if secondary:
             hdu_PT.header['MWRESULT'] = mw
             hdu_PT.header['MWRULE'] = mw_rule
@@ -1950,6 +1983,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         if hdu_gas_seeds is not None:
             hdu_dap.append(hdu_gas_seeds)
         hdu_dap.extend(step3_hdus)
+        if gaia_enabled:
+            hdu_dap.extend(gaia_hdus)
         if step3_info:
             for key in ('forced_err_scale','forced_null_n'):
                 if key in step3_info:

@@ -1,0 +1,166 @@
+"""Offline Gaia catalogue and per-exposure fiber matching."""
+from functools import lru_cache
+
+import numpy as np
+from astropy.table import Table
+from scipy.interpolate import RegularGridInterpolator
+from scipy.spatial import cKDTree
+from scipy.stats import ncx2
+
+G_ZERO = 2.5e7  # 10^-16 erg s^-1 cm^-2 Å^-1
+BANDS = ((3700, 4500), (4500, 5500), (6000, 6800), (8000, 9000))
+FLUX = tuple(f'F{lo}_{hi}' for lo, hi in BANDS)
+REF = FLUX[2]
+SOURCE_COLUMNS = ('source_id ra dec phot_g_mean_mag phot_bp_mean_mag phot_rp_mean_mag bp_rp '
+                  'parallax parallax_error pmra pmdec ruwe radial_velocity radial_velocity_error '
+                  'has_xp_continuous phot_variable_flag non_single_star').split()
+PHYSICAL = ('teff_gspphot logg_gspphot mh_gspphot distance_gspphot ag_gspphot '
+            'azero_gspphot ebpminrp_gspphot teff_gspspec logg_gspspec mh_gspspec '
+            'feh_gspspec alphafe_gspspec').split()
+AP_COLUMNS = [k+s for k in PHYSICAL for s in ('', '_lower', '_upper')] + ['flags_gspspec']
+RADIUS_DEG = 15.1/60 + 1/60
+
+
+def unit_vectors(ra, dec):
+    ra, dec = np.deg2rad(ra), np.deg2rad(dec)
+    return np.column_stack((np.cos(dec)*np.cos(ra), np.cos(dec)*np.sin(ra), np.sin(dec)))
+
+
+def chord(degrees):
+    return 2*np.sin(np.deg2rad(degrees)/2)
+
+
+@lru_cache(maxsize=1)
+def aperture_lookup():
+    relative_offset = np.linspace(-10., 10., 2001)
+    radius = np.linspace(0., 100., 2001)
+    values = np.empty((len(relative_offset),len(radius)),dtype=np.float32)
+    for start in range(0,len(relative_offset),100):
+        block = slice(start,start+100)
+        offset = np.maximum(relative_offset[block,None]+radius[None,:],0.)
+        values[block] = ncx2.cdf(radius[None,:]**2,2,offset**2)
+    return RegularGridInterpolator((relative_offset, radius), values)
+
+
+def light_fraction(sep, radius, seeing):
+    sigma = seeing/np.sqrt(8*np.log(2))
+    offset, r = np.broadcast_arrays(np.asarray(sep)/sigma-radius/sigma, radius/sigma)
+    if r.size and r.max() > 100:
+        raise ValueError('Aperture radius exceeds the supported PSF lookup domain')
+    points = np.stack((np.clip(offset,-10,10), r),axis=-1)
+    return aperture_lookup()(points)
+
+
+def pairs(fibers, stars, radius, seeing):
+    if not np.isfinite(radius+seeing) or min(radius, seeing) <= 0:
+        raise ValueError('Fiber radius and seeing must be positive and finite')
+    f = unit_vectors(fibers['ra'], fibers['dec'])
+    s = unit_vectors(stars['ra'], stars['dec'])
+    fi = np.flatnonzero(np.isfinite(f).all(axis=1))
+    si = np.flatnonzero(np.isfinite(s).all(axis=1))
+    limit = (radius+3*seeing)/3600
+    neighborhoods = cKDTree(s[si]).query_ball_point(f[fi], chord(limit))
+    counts = np.fromiter(map(len, neighborhoods), dtype=np.intp, count=len(fi))
+    if not np.any(counts):
+        empty = np.empty(0,np.intp)
+        return empty, empty, empty.astype(float), empty.astype(float)
+    fiber = np.repeat(fi,counts)
+    star = si[np.concatenate(neighborhoods).astype(np.intp)]
+    distance = np.linalg.norm(f[fiber]-s[star],axis=1)
+    sep = np.rad2deg(2*np.arcsin(distance/2))*3600
+    frac = light_fraction(sep, radius, seeing)
+    keep = (frac >= .01) & (sep < limit*3600)
+    return fiber[keep],star[keep],sep[keep],frac[keep]
+
+
+def limits(flux, error, bad):
+    valid = ~bad & np.isfinite(flux) & np.isfinite(error) & (error > 0)
+    values = np.where(valid, flux, np.nan)
+    n = valid.sum(axis=1)
+    continuum = np.full(len(n), np.nan)
+    good = n > 0
+    continuum[good] = np.nanmedian(values[good], axis=1)
+    if not good.any():
+        return continuum, dict(F_stat=np.nan, F_scat=np.nan, G_lim_stat=np.nan, G_lim_scat=np.nan)
+    stat = 3*np.median(np.nanmedian(np.where(valid[good], error[good], np.nan), axis=1)/np.sqrt(n[good]))
+    faint = continuum[good & (continuum <= np.nanquantile(continuum,.9))]
+    scat = 3*1.4826*np.median(abs(faint-np.median(faint)))
+    mag = lambda f: -2.5*np.log10(f/G_ZERO) if f > 0 else np.nan
+    return continuum, dict(F_stat=stat, F_scat=scat, G_lim_stat=mag(stat), G_lim_scat=mag(scat))
+
+
+def values(table, col):
+    return np.ma.asarray(table[col], dtype=float).filled(np.nan) if col in table.colnames else np.full(len(table), np.nan)
+
+
+def cloud_members(table):
+    star = unit_vectors(table['ra'], table['dec'])
+    out = np.full(len(table), 'unknown', dtype='U7')
+    par, er, pmra, pmdec = (values(table,k) for k in ('parallax','parallax_error','pmra','pmdec'))
+    for name, ra, dec, radius, mx, my, r in (
+        ('LMC',81.28,-69.78,12,1.85,.30,1.5), ('SMC',13.19,-72.83,6,.69,-1.24,1.)):
+        inside = np.linalg.norm(star-unit_vectors([ra],[dec]),axis=1) < chord(radius)
+        pm = np.hypot(pmra-mx,pmdec-my)
+        nearby = (er > 0) & (par >= 5*er)
+        weak = (er > 0) & (par < 5*er)
+        out[inside & (nearby | (pm >= r))] = 'MW'
+        out[inside & weak & (pm < r)] = name
+    return out
+
+
+def match(fibers, stars, continuum, stat, scat, radius=17.65, seeing=2., dominated=.5):
+    fi, si, sep, light = pairs(fibers, stars, radius, seeing)
+    pred = values(stars, REF)[si]*light
+    include = np.isfinite(pred) & (pred > 0) & (pred >= stat)
+    fi, si, sep, light, weight = (a[include] for a in (fi,si,sep,light,pred))
+    above = weight >= scat
+    count = lambda w=None: np.bincount(fi, weights=w, minlength=len(fibers))
+    total = count(weight)
+    identified = total > 0
+    def divide(num, denom):
+        return np.divide(num, denom, out=np.full(len(fibers),np.nan), where=denom>0)
+    member = (np.asarray(stars['member_class']).astype('U7') if 'member_class' in stars.colnames
+              else cloud_members(stars))
+    fraction = divide(np.where(identified,total,np.nan), continuum)
+    mw = divide(count(weight*(member[si]=='MW')), total)
+    mw[count(weight*(member[si]!='unknown')) == 0] = np.nan
+    fiber = {k: np.asarray(fibers[k]) for k in ('id','fiberid')}
+    fiber.update(n_gaia=count().astype(int), n_gaia_scat=count(above).astype(int),
+                 gaia_flux_pred=np.where(identified,total,np.nan), gaia_frac=fraction,
+                 mw_weight_frac=mw, gaia_star=identified, gaia_star_scat=count(above)>0,
+                 gaia_fg_dominated=(fraction >= dominated)&(mw >= .5))
+    props = dict(teff='teff_gspphot',logg='logg_gspphot',mh='mh_gspphot',
+                 ag='ag_gspphot',log_distance='distance_gspphot',rv='radial_velocity')
+    props.update({name+'_w':name for name in PHYSICAL
+                  if name != 'distance_gspphot'})
+    props.update(log_distance_gspphot_w='distance_gspphot', rv_w='radial_velocity')
+    for k, name in props.items():
+        x = values(stars,name)[si]
+        if name == 'distance_gspphot':
+            x = np.log10(np.where(x>0,x,np.nan))
+        good = np.isfinite(x)
+        denom = count(weight*good)
+        fiber[k] = divide(count(weight*np.where(good,x,0.)), denom)
+        fiber[k+'_wcov'] = divide(denom,total)
+    err = values(stars,'radial_velocity_error')[si]
+    good = np.isfinite(err) & (err >= 0) & np.isfinite(values(stars,'radial_velocity')[si])
+    fiber["rv_error"] = divide(np.sqrt(count(np.where(good,(weight*err)**2,0.))), count(weight*good))
+    fiber['rv_error_wcov'] = divide(count(weight*good),total)
+    order = np.lexsort((-weight,fi))
+    _, first = np.unique(fi[order], return_index=True)
+    chosen = order[first]
+    dst, src = fi[chosen], si[chosen]
+    fiber['bright_source_id'] = np.full(len(fibers),-1,np.int64)
+    fiber['bright_source_id'][dst] = np.asarray(stars['source_id'],np.int64)[src]
+    fiber['bright_member_class'] = np.full(len(fibers),'unknown',dtype='U7')
+    fiber['bright_member_class'][dst] = member[src]
+    for key, data in (('bright_g',values(stars,'phot_g_mean_mag')[src]),
+                      ('bright_rv',values(stars,'radial_velocity')[src]),
+                      ('bright_light_frac',light[chosen])):
+        fiber[key] = np.full(len(fibers),np.nan)
+        fiber[key][dst] = data
+    pair = {k: np.asarray(fibers[k])[fi] for k in ('id','fiberid')}
+    pair.update({k: np.asarray(stars[k])[si] for k in stars.colnames if k not in FLUX})
+    pair.update({k+'_pred':light*values(stars,k)[si] for k in FLUX})
+    pair.update(sep_arcsec=sep,light_frac=light,above_scat=above,member_class=member[si])
+    return Table(pair), Table(fiber)

@@ -696,10 +696,10 @@ def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped
                              dtype=('U32','i4','f8','bool','f8','f8','f8','f8')))
 
 
-def status_hdu(table,name):
+def status_hdu(table, name, *, extra_signed=()):
     """Encode signed byte status via FITS B with TZERO = -128."""
     from astropy.io import fits
-    signed=[key for key in ('refined','forced_status') if key in table.colnames]
+    signed=[key for key in ('refined', 'forced_status', *extra_signed) if key in table.colnames]
     copy=table.copy(copy_data=False)
     for key in signed:
         copy[key]=(np.asarray(table[key],dtype='i2')+128).astype('u1')
