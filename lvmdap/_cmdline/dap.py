@@ -985,7 +985,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
                                     output_path=args.output_path)
         values, hdus, info = gaia_live.annotate(
             gaia_args, tab_PT, wl__w, rss_flux, rss_eflux, bad_pixels,
-            flux_scaling, f'{dap_ver}+{dap_sha}', stellar=stellar)
+            flux_scaling, f'{dap_ver}+{dap_sha}', stellar=stellar, rsp_file=args.rsp_file)
         settings = {key: value for key, value in gaia_options.items()
                     if key not in ('gaia_refresh', 'gaia_offline')}
         metadata = Table(rows=[(key, str(value)) for key, value in {**settings, **info}.items()],

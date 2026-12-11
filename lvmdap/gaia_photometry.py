@@ -3,6 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 
+from astropy.io import fits
 import numpy as np
 
 from lvmdap import gaia_stars as gs
@@ -38,16 +39,76 @@ def synthetic_bands(wave, spectrum, valid, response):
                      out=np.full(total.shape, np.nan), where=total > 0)
 
 
+def match_bp_rp(wave, spectrum, response, observed):
+    """Solve both passband constraints for a linear spectral multiplier."""
+    valid = np.isfinite(spectrum)
+    # Center and scale lambda for conditioning. The multiplier is still a+b*lambda.
+    x = (wave - 6500.) / 1000.
+    moments = np.column_stack((synthetic_bands(wave, spectrum, valid, response),
+                               synthetic_bands(wave, spectrum * x, valid, response)))
+    return np.linalg.solve(moments, observed)
+
+
+def load_rsp(filename):
+    with fits.open(filename) as hdus:
+        spectra = np.asarray(hdus[0].data, dtype=float)
+        header = hdus[0].header
+        wave = header['CRVAL1'] + header['CDELT1'] * (
+            np.arange(spectra.shape[1]) + 1 - header.get('CRPIX1', 1))
+        parameters = hdus['PARAMETERS'].data
+        grid = np.column_stack((parameters['TEFF'], parameters['LOGG'])).astype(float)
+    return wave, spectra, grid
+
+
+def linear_extrapolate(wave, native, spectrum):
+    result = np.interp(wave, native, spectrum)
+    for left, end, neighbor in ((True, 0, 1), (False, -1, -2)):
+        outside = wave < native[end] if left else wave > native[end]
+        slope = (spectrum[neighbor] - spectrum[end]) / (native[neighbor] - native[end])
+        result[outside] = spectrum[end] + slope * (wave[outside] - native[end])
+    return result
+
+
+def nearest_templates(grid, temperature, gravity):
+    target = np.array([np.log10(temperature), gravity])
+    widths = np.ptp(grid, axis=0)
+    delta = np.divide(grid - target, widths, out=np.zeros_like(grid), where=widths > 0)
+    distance = np.linalg.norm(delta, axis=1)
+    indices = np.argsort(distance, kind='stable')[:2]
+    return indices, distance[indices]
+
+
+def fit_rsp_spectrum(library, temperature, gravity, a0, observed):
+    native, spectra, grid = library
+    indices, distance = nearest_templates(grid, temperature, gravity)
+    exact = distance == 0
+    weights = exact if np.any(exact) else 1. / distance
+    shape = np.average(spectra[indices], axis=0, weights=weights)
+    wave, response = passbands()
+    reddened = redden(wave, linear_extrapolate(wave, native, shape), a0)
+    return native, shape, a0, match_bp_rp(wave, reddened, response, observed)
+
+
+def evaluate_rsp(wave, model):
+    native, spectrum, a0, (a, b) = model
+    shape = linear_extrapolate(wave, native, spectrum)
+    return redden(wave, shape, a0) * (a + b * (wave - 6500.) / 1000.)
+
+
 @lru_cache(maxsize=1)
 def extinction_curve():
     return np.loadtxt(Path(__file__).with_name('etc')/'gaia_dr4_g23_r31.dat').T
 
 
-def reddened_blackbody(wave, temperature, a0):
+def redden(wave, spectrum, a0):
     extinction_wave, extinction = extinction_curve()
+    return spectrum * 10**(-0.4 * a0 * np.interp(wave, extinction_wave, extinction))
+
+
+def reddened_blackbody(wave, temperature, a0):
     with np.errstate(over='ignore'):
         shape = (6400 / wave)**5 / np.expm1(HC_OVER_K_ANGSTROM / (wave * temperature))
-    return shape * 10**(-0.4 * a0 * np.interp(wave, extinction_wave, extinction))
+    return redden(wave, shape, a0)
 
 
 def continuum_snr(continuum, error, valid):
@@ -65,7 +126,7 @@ def mean_bands(wave, spectrum, valid):
     return np.asarray(result)
 
 
-def predict_pairs(stars, wave, spectra, errors, bad, continuum, fi, si):
+def predict_pairs(stars, wave, spectra, errors, bad, continuum, fi, si, *, library):
     """Return one prediction per star/fiber pair, before aperture weighting."""
     result = np.full((len(fi), len(gs.BANDS)), np.nan)
     methods = np.full(len(fi), 'missing_bp_rp', dtype='U24')
@@ -73,7 +134,6 @@ def predict_pairs(stars, wave, spectra, errors, bad, continuum, fi, si):
         return result, methods
 
     wavelengths, response = passbands()
-    finite_model = np.ones(wavelengths.size, bool)
     response_on_lvm = np.array([np.interp(wave, wavelengths, band, left=0., right=0.)
                                 for band in response])
     magnitudes = np.column_stack([gs.values(stars, f'phot_{band}_mean_mag')
@@ -81,23 +141,24 @@ def predict_pairs(stars, wave, spectra, errors, bad, continuum, fi, si):
     observed = 10**(0.4 * (ZERO - magnitudes)) * TO_DAP
     temperatures = gs.values(stars, 'teff_gspphot')
     extinction = gs.values(stars, 'azero_gspphot')
+    gravity = gs.values(stars, 'logg_gspphot')
     red = (wave >= 6000) & (wave <= 6800)
-    blackbody, fiber_shape = {}, {}
+    rsp, fiber_shape = {}, {}
     for pair, (fiber, star) in enumerate(zip(fi, si)):
         if not np.all(np.isfinite(observed[star]) & (observed[star] > 0)):
             continue
         temperature = temperatures[star]
-        if np.isfinite(temperature) and temperature > 0:
+        if np.isfinite(temperature) and temperature > 0 and np.isfinite(gravity[star]):
             if not np.isfinite(extinction[star]):
                 methods[pair] = 'missing_a0'
                 continue
-            if star not in blackbody:
-                shape = reddened_blackbody(wavelengths, temperature, extinction[star])
-                synthetic = synthetic_bands(wavelengths, shape, finite_model, response)
-                scale = scale_shape(observed[star], synthetic)
-                blackbody[star] = scale * mean_bands(wavelengths, shape, finite_model)
-            result[pair] = blackbody[star]
-            methods[pair] = 'blackbody'
+            if star not in rsp:
+                fitted = fit_rsp_spectrum(library, temperature, gravity[star],
+                                          extinction[star], observed[star])
+                shape = evaluate_rsp(wave, fitted)
+                rsp[star] = mean_bands(wave, shape, np.isfinite(shape))
+            result[pair] = rsp[star]
+            methods[pair] = 'RSP template'
         else:
             if spectra is None:
                 methods[pair] = 'no_fiber_stellar_model'

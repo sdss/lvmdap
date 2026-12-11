@@ -294,7 +294,7 @@ SETTINGS = dict(gaia_foreground=True, gaia_star_gmax=16., gaia_star_nmax=20000,
                 gaia_footprint=None, gaia_radius=gs.RADIUS_DEG)
 
 
-def annotate(args, pt, wave, flux, error, bad, flux_scaling, code_version, *, stellar):
+def annotate(args, pt, wave, flux, error, bad, flux_scaling, code_version, *, stellar, rsp_file):
     start = perf_counter()
     info = dict(gaia_status='failed', gaia_error='', gaia_incomplete=False,
                 gaia_truncated=False, G_lim_stat=np.nan, G_lim_scat=np.nan,
@@ -331,10 +331,12 @@ def annotate(args, pt, wave, flux, error, bad, flux_scaling, code_version, *, st
         truncated = len(rows) >= nmax
         if truncated:
             warnings.warn(f'Gaia DR4 query reached TOP {nmax} for exposure {expnum}')
-        from lvmdap.gaia_photometry import predict_pairs
+        from lvmdap.gaia_photometry import load_rsp, predict_pairs
+
+        library = load_rsp(rsp_file)
 
         def predict(fi, si):
-            return predict_pairs(rows, wave, stellar, error, bad, continuum / scale, fi, si)
+            return predict_pairs(rows, wave, stellar, error, bad, continuum / scale, fi, si, library=library)
 
         pairs, fibers = gs.match(pt, rows, continuum, limits['F_stat'], limits['F_scat'],
                                  seeing=seeing, dominated=float(args.gaia_frac_dominated),
