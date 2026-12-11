@@ -2,18 +2,25 @@
 
 LVM-DAP analyzes spectra from the SDSS-V Local Volume Mapper. It fits the integrated spectrum, models the stellar continuum, measures emission lines, and writes spectral models and fit diagnostics. The YAML-driven pipeline accepts LVM exposures, generic row-stacked spectra (RSS), LVM simulations, and reconstructed 3DCubeGen FITS cubes.
 
-## Install from source
+## Install LVM-DAP 2.1.3
 
-Use an isolated Python environment. The project's setup example uses Python 3.11. Install pyPipe3D if it is unavailable to your package installer.
+The installation below uses Python 3.11 in an isolated environment. The
+2.1.3 package pins NumPy 1.26.4 on Python 3.10 and later and requires
+SciPy 1.10 or later. A normal pip install resolves dependencies. If you reuse
+an environment or install with `--no-deps`, verify the imported NumPy version.
 
 ```sh
-conda create -n lvmdap python=3.11
-conda activate lvmdap
-git clone https://github.com/sdss/lvmdap.git
+conda create -n lvmdap-2.1.3 python=3.11 pip
+conda activate lvmdap-2.1.3
+git clone --branch 2.1.3 https://github.com/sdss/lvmdap.git
 cd lvmdap
 python -m pip install .
-lvm-dap-conf --help
+lvm-dap-conf --version
+python -c 'import numpy, scipy; print(numpy.__version__, scipy.__version__)'
 ```
+
+`lvm-dap-conf --version` prints the release number and the path of the imported
+package. Use `lvm-dap-conf --help` for command options.
 
 ## Directory structure
 
@@ -74,6 +81,7 @@ config.update({
     "rsp-file": str(Path("_rsp/rsp-4.fits").resolve()),
     "rsp-nl-file": str(Path("_rsp/rsp-36.fits").resolve()),
     "use_gaia_vel": False,
+    "output_profile": "compact",
     "clear_outputs": False,
 })
 Path("fit.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
@@ -97,7 +105,8 @@ Use `--in_rss` for generic RSS or `--lvmsim` for LVM simulator input.
 From the test directory, open the DAP table and its companion spectral model in the interactive viewer.
 
 ```sh
-../lvmdap/cmdline_tools/LVMview_DAP_model.py results/run-4297.dap.fits.gz results/run-4297.model.fits.gz
+python "$lvmdap_checkout/cmdline_tools/LVMview_DAP_model.py" \
+  results/run-4297.dap.fits.gz results/run-4297.model.fits.gz
 ```
 
 ### Common YAML settings
@@ -120,6 +129,9 @@ only-integrated: false
 | `emission-lines-file`, `emission-lines-file-long`, `config-file` | Line catalogues and strong-line fit configuration |
 | `ny_range` | Optional RSS row selection. Review sample configurations before running a full exposure. |
 | `only-integrated` | Stop after the integrated fit when true |
+| `output_profile` | `compact` for routine use or `full` for additional tables, fit diagnostics and model planes. With the key omitted, `--debug` selects `full` and ordinary runs select `compact`. |
+| `dump_model` | Write the companion RSS MODEL and its integrated counterpart when enabled. |
+| `do_plots` | Use `1` for diagnostic figures and final RSS maps. |
 | `gzip` | Write compressed `.fits.gz` when true. Default is uncompressed `.fits`. You can also pass `--gzip`. |
 | `out-plot-format` | PNG by default. Choose `pdf` for plots that support it. Plot generation is controlled separately. |
 | `flux-scale-org` | Plot flux range `[min, max]`. Use `[-1, 1]` for automatic scaling. Supply this YAML key when `--flux-scale` is omitted or left at its default. |
@@ -198,6 +210,53 @@ Enable `gas_map_spatial_peak_seed: true` with the gas map enabled. Supply a posi
 
 A narrow fit interval can limit recovery from an incorrect seed. Check the seed map and line residuals when testing these options.
 
+## Two-component RSS fitting
+
+Add these keys to a working YAML to fit a primary and secondary gas component
+with sequential fits and joint refinement. Set a primary gas velocity prior
+appropriate to the pointing.
+
+```yaml
+multicomp_continuum_mask: true
+secondary: true
+fit_PEK: true
+multicomp_fit_mode: sequential
+multicomp_refine: true
+do_pilot_fit: false
+```
+
+Sequential fitting subtracts the fitted primary BEST model before fitting the
+secondary, and propagates the available model uncertainty into that fit.
+Set `do_pilot_fit: true` to fit a preliminary secondary model and subtract it
+before fitting the primary as well. The same setting is available as
+`--do-pilot-fit true` on the CLI. Version 2.1.3 accepts `true` and `false`.
+Automatic selection is deferred to 2.1.4. YAML `null`, `~`, and the string
+`None` raise a configuration error.
+
+For a region-dependent primary gas prior, pass `--gas-regions path/to/gas_regions.yaml`
+to `lvm-dap-yaml-set-z` with your region rules. The helper records
+`gas_prior_redshift`, `gas_map_velocity_half_range_kms`, and `gas_prior_source`.
+These settings constrain which velocity system the pipeline treats as primary.
+
+Joint refinement of eligible fits uses bounded doublet ratios. The defaults are
+`oii_doublet_ratio: [0.35, 1.50]` for [O II] 3728.82/3726.03 and
+`sii_doublet_ratio: [0.44, 1.45]` for [S II] 6716.44/6730.82.
+The `rbound_*` flag is `-1` when no ratio was fitted, `0` for an interior
+fit, and `1` or `2` at the lower or upper limit. Treat a ratio at a bound
+as a limit. For nearly coincident lines the data can constrain the combined
+feature more tightly than the individual component fluxes.
+
+BEST keeps a complete-group winner when available. `retain_partial: true`
+allows local scoring of measurements when the group has no winner. The
+effective value is recorded in INFO and the `RETPART` header. The full
+profile includes sequential measurements and errors in `_seq` fields before
+the component suffix.
+
+With `do_plots: 1`, RSS runs write a BEST Hα map and a [N II]/Hα/[O III]
+RGB map for each available component. The C02 maps use forced measurements
+for forced-only rows when present. Hα and the single stellar median-flux map
+use the plasma colormap.
+
 ## FITS products and utilities
 
 NP emission-line bands include `vel_w_<line>` and `e_vel_w_<line>` in km/s.
@@ -214,6 +273,21 @@ line weights used by the upstream gas prepass. BEST uses
 the selected estimator's measurements and its existing common-pixel scoring.
 
 
+In 2.1.3, both output profiles use emission extensions such as
+`BEST_ELINES_R_1_C01` and columns such as `flux_Halpha_6562.85_best_C01`.
+The suffix is always last. MODEL examples include `gas_model_best_C01`,
+`gas_model_best_C02`, and `gas_model_best_seq_C01`. Use the full profile
+for wide PM tables, sequential measurements, and additional diagnostics and model planes.
+`lvmdap.dap_tools.read_DAP_file` supports earlier RSS products, including
+the `PRODVER=2.0` schema. Inspect column names when combining files from
+different versions.
+
+The DAP and MODEL primary headers report `DAP_VER=PRODVER=2.1.3`,
+the source commit in `DAP_SHA`, the output profile in `OUTPROF`,
+the configured pilot switch in `PILOTFIT`, and the actual pilot count in
+`NPILOT`. The integrated products count their integrated spectrum. The
+averaged products report the count from the RSS fit.
+
 - `LABEL.dap.fits` contains PT, stellar results, emission-line tables by method and arm, fit diagnostics and masks. Wide tables can span several extensions. When spatial-seed diagnostics are written in RSS mode, `GAS_SPATIAL_SEED` appears before the final `INFO` extension. Access extensions by name and use `lvmdap.dap_tools.read_DAP_file` for version-aware RSS table reading.
 - `LABEL.model.fits` contains the observed spectra and model components. Inspect the plane metadata before indexing the arrays.
 - `m_LABEL.dap.fits` contains integrated products. `avg_LABEL.dap.fits` contains averaged-fiber products from full runs. Each can have a companion model product.
@@ -222,6 +296,18 @@ the selected estimator's measurements and its existing common-pixel scoring.
 - For Gaia-assisted foreground cleaning, run `lvm-dap-conf` with `gzip: true`, then run `lvm-dap-gen-out-mod` with the same label. Place `LABEL.output.fits.gz` next to `LABEL.dap.fits.gz`. The cleaner infers the companion path from the DAP filename, including its compression suffix. Run `lvm-dap-clean-st-mw outputfile dap_file m_lim n_spec SN_spec`, where `SN_spec` is the minimum continuum S/N used to estimate the MW ISM contribution.
 - The source checkout includes `cmdline_tools/LVMview_DAP_model.py` for model spectra and `cmdline_tools/LVMcompare_two_DAP_files.py` for product comparisons. Run each script with `--help` for usage.
 - `lvm-dap-conf-v120` and `lvm-dap-outdate` are legacy entry points. Auxiliary commands include `lvm-dap-cube2map`, `lvm-dap-coadd-cubes`, `lvm-dap-gas-cube-extractor`, `lvm-dap-preprocess-muse`, `lvm-dap-preprocess-manga`, `lvm-dap-mwm-dap`, and `lvm-dap-clean-outputs`. See their command-specific help.
+
+## Residual continuum
+
+The residual continuum uses a 25 Å inverse-variance weighted spline by
+default, with upward 3σ clipping and up to three clipping passes. Omit
+`smooth_method` to use this default. In that case, `n_medium` still controls
+the emission-line prepass decomposition width in pixels.
+
+An explicit `smooth_method: wspline` uses `n_medium` as the residual spline
+scale in Å when supplied. Explicit `smooth_method: spline` and
+`smooth_method: legendre` select the previous residual-continuum methods.
+The weighted spline requires SciPy 1.10 or newer.
 
 ## References
 
@@ -244,53 +330,3 @@ These YouTube tutorials cover the workflow and data products. Use the quickstart
 7. [LVM-DAP YAML and configuration files](https://www.youtube.com/watch?v=qoudb9Th7WA)
 8. [Generating a spectral model from DAP outputs](https://www.youtube.com/watch?v=8QoLYO2F0VY)
 9. [RSP template format, use, and construction](https://www.youtube.com/watch?v=d5CtkOs3-qE)
-
-### Residual continuum
-
-The residual continuum uses a 25 Å inverse-variance weighted spline by
-default, with upward 3σ clipping and up to three clipping passes. Omit
-`smooth_method` to use this default. In that case, `n_medium` still controls
-the emission-line prepass decomposition width in pixels.
-
-An explicit `smooth_method: wspline` uses `n_medium` as the residual spline
-scale in Å when supplied. Explicit `smooth_method: spline` and
-`smooth_method: legendre` select the previous residual-continuum methods.
-The weighted spline requires SciPy 1.10 or newer. Check the SciPy version in
-the node environments, including Ofelia's non-conda environment, before installing.
-
-### Two-component RSS fitting in 2.1.0
-
-For a two-component run, enable `multicomp_continuum_mask`, `secondary`,
-and `multicomp_refine` and use `multicomp_fit_mode: sequential`.
-The last step uses bounded SciPy joint refinement by default for eligible
-pairs. The flux floor is −1 times the local noise-based line-flux scale.
-Set `multicomp_scipy_experiment: false` to select the grid optimizer.
-Sequential measurements remain available in the `_seq` fields.
-
-BEST keeps the complete-group winner when available. `retain_partial: true`
-allows local scoring of measurements when the group has no winner. This
-setting is independent of joint refinement. Set it to false for legacy BEST
-selection. The effective value is in INFO and the FITS `RETPART` header.
-
-### 2.1.0rc1 installation and joint-fit errors
-
-Before installing, check SciPy and NumPy on every node, including Ofelia's
-non-conda environment.
-
-```bash
-python -c "import scipy, numpy; print(scipy.__version__, numpy.__version__)"
-```
-
-The weighted residual spline requires SciPy ≥ 1.10. A normal `pip install .`
-resolves package dependencies. An install using `--no-deps` uses the versions
-already installed. Use Conda to update the binary dependencies in a Conda
-environment. The Poetry lock declares the resolved versions.
-
-For refined lines, the reported joint errors use the analytic Gaussian
-expressions with noise scaled by the measured cluster residual. For
-overlapping lines they also account for the free-width joint linearisation.
-The `_raw` flux error is the original conditional covariance error.
-The `_raw` velocity and width errors are the unscaled free-width linearised
-values when identifiable. The `_analytic_seq` columns are diagnostics for
-the sequential inputs of refined groups. The sequential values and
-errors remain in `_seq` fields.
