@@ -1,0 +1,6 @@
+5775 5800 
+7520 7570
+# Night-sky [OI] residuals (added 2026-12-11; remove nebular [OI] 6300/6363 for v ~ 0 targets)
+5575.0 5580.0
+6298.0 6302.5
+6361.5 6365.5

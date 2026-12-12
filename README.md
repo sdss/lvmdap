@@ -22,7 +22,7 @@ lvm-dap-conf --help
 | [`lvmdap/`](lvmdap/) | Python package, fitting routines, and command entry points |
 | [`_examples/`](_examples/) | Example scripts and analysis files |
 | [`_legacy/`](_legacy/) | YAML configurations, emission-line catalogues, wavelength masks, and Gaia velocity map |
-| [`_rsp/`](_rsp/) | Bundled DESI resolved stellar population (RSP) templates used in the quickstart |
+| [`_rsp/`](_rsp/) | Bundled small DESI resolved stellar population (RSP) libraries |
 | [`_fitting-data/`](_fitting-data/) | Bundled MaStar templates for earlier examples |
 | [`cmdline_tools/`](cmdline_tools/) | Standalone viewers and comparison tools |
 | [`notebooks/`](notebooks/) | Worked examples for fitting, template building, and product inspection |
@@ -37,68 +37,79 @@ lvm-dap-conf --help
 - Download reduced spectra such as the quickstart `lvmSFrame` from the DRP archive. [DR20 LVM DRP archive](https://dr20.sdss.org/sas/dr20/spectro/lvm/redux/1.2.0/)
 - Download the released DAP measurement tables and their companion spectral models from the DAP archive. The DR20 archive uses DAP version `1.2.0.251218`. [DR20 LVM DAP archive](https://dr20.sdss.org/sas/dr20/spectro/lvm/analysis/1.2.0/1.2.0.251218/)
 
-## Quickstart with DR20 exposure 00004297
+## Quickstart with two bundled RSS spectra
 
-Run these commands from the root of the LVM-DAP source checkout after installation. Keep the checkout available because the fit uses its line lists and mask. The quickstart uses the DESI RSPs bundled in the checkout and fits the full exposure. Gaia matching is optional.
-
-### 1. Prepare a work directory and download the exposure
+Install LVM-DAP from `main` using the steps above. This example uses the two spectra and their uncertainties already in `_examples/data/`. Run the following setup commands from the root of your checkout.
 
 ```sh
 lvmdap_checkout="$(pwd -P)"
-mkdir -p ../lvmdap-fit-test
-cp -R _examples _legacy _rsp ../lvmdap-fit-test/
-cd ../lvmdap-fit-test
-mkdir -p results
-
-curl --fail --location --output lvmSFrame-00004297.fits \
-  'https://dr20.sdss.org/sas/dr20/spectro/lvm/redux/1.2.0/0011XX/11111/60191/lvmSFrame-00004297.fits'
+mkdir -p ../lvmdap-example/run/rsp
+ln -s "$lvmdap_checkout/_legacy" ../lvmdap-example/_legacy
+cp _examples/lvm-dap_6109_end_to_end.yaml ../lvmdap-example/run/fit.yaml
+cd ../lvmdap-example/run
 ```
 
-You can also download the exposure in a browser and save it as `lvmSFrame-00004297.fits` in the test directory. Allow about 489 MiB for the input and additional space for the fit products. [SDSS DR20 LVM data access](https://www.sdss.org/dr20/lvm/data/)
+Keep `_legacy/` one level above the directory where you run `lvm-dap-conf`. The strong-line configuration uses `../_legacy/` internally, even when the YAML's `lvmdap_dir` points elsewhere. For a run inside the source checkout, a directory such as `lvmdap/run/` already has that layout.
 
-### 2. Create a local YAML from the SN5 configuration
+Download `desi-d48ts-obs-cl-342.fits` and `desi-d48ts-obs-cl-36.fits` into `run/rsp/` (about 255 MB combined). [DESI RSP library on Zenodo](https://doi.org/10.5281/zenodo.24582771)
 
-The source configuration is [`_legacy/lvm-dap_SN5_general.yaml`](_legacy/lvm-dap_SN5_general.yaml). Its operational paths refer to a separate installation and template store. The following command writes a local `fit.yaml` with the results directory, the path to your source checkout, and the bundled templates. Run it in the same shell as step 1.
+In [`fit.yaml`](_examples/lvm-dap_6109_end_to_end.yaml), edit these paths:
+
+| Key | What to set |
+| --- | --- |
+| `lvmdap_dir` | Absolute path to your checkout, the value printed by `printf '%s\n' "$lvmdap_checkout"`. This resolves the YAML paths beginning with `../_legacy/`. |
+| `rsp-file`, `rsp-nl-file` | Paths to the two Zenodo files. Keep the example values if both downloads are in `./rsp/`. |
+| `output_path`, `gaia_cache_dir` | Defaults are `./results` and `./gaia_cache`, relative to your run directory. Change them if you want to write elsewhere. |
+
+### Prepare and fit the RSS
+
+Put the two existing FITS arrays in one generic RSS with an `ERR` extension so both runs use the supplied uncertainties.
 
 ```sh
 python - "$lvmdap_checkout" <<'PYTHON'
 from pathlib import Path
 import sys
-import yaml
+from astropy.io import fits
 
-source = Path("_legacy/lvm-dap_SN5_general.yaml")
-config = yaml.safe_load(source.read_text())
-config.update({
-    "output_path": str(Path("results").resolve()),
-    "lvmdap_dir": sys.argv[1],
-    "rsp-file": str(Path("_rsp/rsp-4.fits").resolve()),
-    "rsp-nl-file": str(Path("_rsp/rsp-36.fits").resolve()),
-    "use_gaia_vel": False,
-    "clear_outputs": False,
-})
-Path("fit.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
+data = Path(sys.argv[1]) / "_examples" / "data"
+flux_path = data / "m_lvmSCFrame-00006109.fits"
+err_path = data / "e_m_lvmSCFrame-00006109.fits"
+flux = fits.PrimaryHDU(fits.getdata(flux_path), header=fits.getheader(flux_path))
+error = fits.ImageHDU(fits.getdata(err_path), name="ERR")
+fits.HDUList([flux, error]).writeto("example-6109-rss.fits")
 PYTHON
+
+lvm-dap-conf --in_rss example-6109-rss.fits rss-compact fit.yaml --output-profile compact
+lvm-dap-conf --in_rss example-6109-rss.fits rss-full fit.yaml --output-profile full
 ```
 
-The example keeps `sigma-inst: 0.01` and the SN5 settings. It uses the bundled `rsp-4.fits` for stellar decomposition and `rsp-36.fits` for the nonlinear parameters. The 342-template production library in the source YAML is a separate asset. Run from the test directory so the component files referenced by the strong-line configuration are available under `_legacy/`.
-
-### 3. Fit the exposure
+Each run writes a DAP measurement table and a companion MODEL file under `results/`, plus the integrated (`m_`) and averaged (`avg_`) pairs. For example, open `results/rss-full.dap.fits.gz` and `results/rss-full.model.fits.gz` in the viewer.
 
 ```sh
-lvm-dap-conf lvmSFrame-00004297.fits run-4297 fit.yaml
+python "$lvmdap_checkout/cmdline_tools/LVMview_DAP_model.py" \
+  results/rss-full.dap.fits.gz results/rss-full.model.fits.gz
 ```
 
-The three positional arguments are the input FITS file, an output label, and the YAML configuration. The example writes gzip-compressed products. In `results/`, look for `run-4297.dap.fits.gz`, `run-4297.model.fits.gz`, and their integrated and averaged counterparts prefixed with `m_` and `avg_`. The full fit can take substantially longer than a small subset. To test a subset, copy `fit.yaml`, add `ny_range: [0, 5]` to the copy, and fit with a fresh label.
+The example YAML includes PEK, sequential two-component fitting, refinement and forced secondary measurements. A run can finish with zero detected secondary components. The optional pilot fit stays off unless you set `do_pilot_fit: true`.
 
-Use `--in_rss` for generic RSS or `--lvmsim` for LVM simulator input.
+### Run Gaia foreground matching with a native LVM SFrame
 
-### 4. Visualize the results
-
-From the test directory, open the DAP table and its companion spectral model in the interactive viewer.
+The bundled RSS arrays contain flux and errors without fiber sky positions. For a spatial Gaia match, use a native LVM SFrame with a `SLITMAP`. You can use your own file or download the public DR20 exposure below. The YAML's `ny_range: [0, 2]` still limits the fit to two rows.
 
 ```sh
-../lvmdap/cmdline_tools/LVMview_DAP_model.py results/run-4297.dap.fits.gz results/run-4297.model.fits.gz
+curl --fail --location --output lvmSFrame-00004297.fits \
+  'https://dr20.sdss.org/sas/dr20/spectro/lvm/redux/1.2.0/0011XX/11111/60191/lvmSFrame-00004297.fits'
+cp fit.yaml fit-gaia.yaml
 ```
+
+In `fit-gaia.yaml`, set `flux_scaling: 1.0e+16` for the native LVM flux units and `gaia_foreground: true` for Gaia DR4 foreground annotation. Set `use_gaia_vel: true` if you also want the Gaia velocity-map prior. These are separate settings. Keep `gaia_offline: false` for the first query. To reuse an existing catalog without a network connection, set `gaia_offline: true` and retain the same cache directory and query settings.
+
+```sh
+lvm-dap-conf lvmSFrame-00004297.fits gaia-compact fit-gaia.yaml --output-profile compact
+lvm-dap-conf lvmSFrame-00004297.fits gaia-full fit-gaia.yaml --output-profile full
+```
+
+Check `GAIASTAT` in the DAP primary header for the query or cache status. Both profiles include `GAIA_STARS`, `GAIA_FIBER` and the Gaia columns in `PT` when annotation succeeds. The foreground annotation measures contamination without changing the stellar fit.
 
 ### Common YAML settings
 
@@ -130,12 +141,12 @@ Keep hyphens and underscores as shown. Use YAML booleans such as `true` and `fal
 
 ## Optional: match the pointing to a Gaia redshift prior
 
-The direct quickstart runs with the redshift settings in the example YAML. For a Gaia-based prior, run these commands from the same work directory after preparing `fit.yaml`. `lvm-dap-yaml-set-z` finds the nearest populated cell in a Gaia radial-velocity map (FITS or ECSV). It uses the good-fiber pointing from the input LVM exposure unless RA and Dec are overridden. For standard LVM SFrames, the default conversion to the observed spectral frame is `v_Gaia - HVCOR`, with HVCOR read from the primary header keyword `HIERARCH WAVE HELIORV_SCI`. The command derives the redshift prior and bounds from the cell velocity and dispersion.
+The direct quickstart runs with the redshift settings in the example YAML. For a Gaia-based prior, run these commands from the same work directory after preparing the native-SFrame `fit-gaia.yaml` above. `lvm-dap-yaml-set-z` finds the nearest populated cell in a Gaia radial-velocity map (FITS or ECSV). It uses the good-fiber pointing from the input LVM exposure unless RA and Dec are overridden. For standard LVM SFrames, the default conversion to the observed spectral frame is `v_Gaia - HVCOR`, with HVCOR read from the primary header keyword `HIERARCH WAVE HELIORV_SCI`. The command derives the redshift prior and bounds from the cell velocity and dispersion.
 
 ```sh
-lvm-dap-yaml-set-z --dry-run lvmSFrame-00004297.fits _legacy/gaia_rv_map.fits fit.yaml fit-gaia.yaml
-lvm-dap-yaml-set-z lvmSFrame-00004297.fits _legacy/gaia_rv_map.fits fit.yaml fit-gaia.yaml
-lvm-dap-conf lvmSFrame-00004297.fits run-4297-gaia fit-gaia.yaml
+lvm-dap-yaml-set-z --dry-run lvmSFrame-00004297.fits ../_legacy/gaia_rv_map.fits fit-gaia.yaml fit-gaia-prior.yaml
+lvm-dap-yaml-set-z lvmSFrame-00004297.fits ../_legacy/gaia_rv_map.fits fit-gaia.yaml fit-gaia-prior.yaml
+lvm-dap-conf lvmSFrame-00004297.fits run-4297-gaia fit-gaia-prior.yaml
 ```
 
 This writes the four-element `redshift` array, sets `auto-redshift: true`, and updates `auto_z_min`, `auto_z_max` and `auto_z_del`. Use `--create-missing` if the base configuration lacks those entries. The helper computes a suggested step by dividing the range into 40 intervals. The default bounds span ±3 cell dispersions, with a dispersion floor of 20 km/s. Options include `--min-stars`, `--max-sep` (degrees), `--weighted`, `--nsigma`, and `--sigma-max`. Use `--hvcor` or `--hvcor-sign` only after verifying the wavelength frame.
