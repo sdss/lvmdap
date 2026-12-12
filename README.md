@@ -44,12 +44,9 @@ Install LVM-DAP from `main` using the steps above. This example uses the two spe
 ```sh
 lvmdap_checkout="$(pwd -P)"
 mkdir -p ../lvmdap-example/run/rsp
-ln -s "$lvmdap_checkout/_legacy" ../lvmdap-example/_legacy
 cp _examples/lvm-dap_6109_end_to_end.yaml ../lvmdap-example/run/fit.yaml
 cd ../lvmdap-example/run
 ```
-
-Keep `_legacy/` one level above the directory where you run `lvm-dap-conf`. The strong-line configuration uses `../_legacy/` internally, even when the YAML's `lvmdap_dir` points elsewhere. For a run inside the source checkout, a directory such as `lvmdap/run/` already has that layout.
 
 Download `desi-d48ts-obs-cl-342.fits` and `desi-d48ts-obs-cl-36.fits` into `run/rsp/` (about 255 MB combined). [DESI RSP library on Zenodo](https://doi.org/10.5281/zenodo.24582771)
 
@@ -57,7 +54,7 @@ In [`fit.yaml`](_examples/lvm-dap_6109_end_to_end.yaml), edit these paths:
 
 | Key | What to set |
 | --- | --- |
-| `lvmdap_dir` | Absolute path to your checkout, the value printed by `printf '%s\n' "$lvmdap_checkout"`. This resolves the YAML paths beginning with `../_legacy/`. |
+| `lvmdap_dir` | Absolute path to your checkout, the value printed by `printf '%s\n' "$lvmdap_checkout"`. LVM-DAP resolves `../_legacy/` paths in both the YAML and the strong-line configuration from this directory. |
 | `rsp-file`, `rsp-nl-file` | Paths to the two Zenodo files. Keep the example values if both downloads are in `./rsp/`. |
 | `output_path`, `gaia_cache_dir` | Defaults are `./results` and `./gaia_cache`, relative to your run directory. Change them if you want to write elsewhere. |
 
