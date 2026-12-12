@@ -2054,6 +2054,29 @@ def initialize_dap_parameters(args):
     return args
 #------------------------------------------------------------------
 
+def _info_yaml_value(value):
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, np.ndarray):
+        return _info_yaml_value(value.tolist())
+    if isinstance(value, (list, tuple)):
+        return [_info_yaml_value(item) for item in value]
+    if isinstance(value, dict):
+        return {_info_yaml_value(key): _info_yaml_value(item) for key, item in value.items()}
+    return value
+
+
+def dap_info_table(values):
+    return Table({
+        'param': np.asarray(list(values), dtype=str),
+        'value': np.asarray([str(value) for value in values.values()], dtype=str),
+        'value_yaml': np.asarray([
+            yaml.safe_dump(_info_yaml_value(value), sort_keys=False)
+            for value in values.values()
+        ], dtype=str),
+    })
+
+
 def create_dap_info_hdu(args, *, extra=None):
     """
     Create a FITS binary table containing the DAP configuration.
@@ -2066,27 +2089,10 @@ def create_dap_info_hdu(args, *, extra=None):
     Returns
     -------
     hdu_info : fits.BinTableHDU
-        FITS extension named INFO with columns 'param' and 'value'.
+        FITS extension named INFO with columns 'param', 'value' and 'value_yaml'.
     """
 
-    param_names = []
-    param_values = []
-
-    for name, value in {**vars(args), **(extra or {})}.items():
-        param_names.append(name)
-        param_values.append(str(value))
-
-    tab_info = Table(
-        [param_names, param_values],
-        names=('param', 'value')
-    )
-
-    hdu_info = fits.BinTableHDU(
-        tab_info,
-        name='INFO'
-    )
-
-    return hdu_info
+    return fits.BinTableHDU(dap_info_table({**vars(args), **(extra or {})}), name='INFO')
 
 # -----------------------------------------------------------------------
 

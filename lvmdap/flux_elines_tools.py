@@ -8,6 +8,7 @@ from astropy.wcs import WCS
 import time
 
 from lvmdap.pyFIT3D.common.io import ReadArguments
+from lvmdap.random_seed import resolve_random_seed
 from lvmdap.pyFIT3D.common.io import get_data_from_fits, array_to_fits
 from lvmdap.pyFIT3D.common.constants import __FWHM_to_sigma__
 #from lvmdap.pyFIT3D.common.tools import flux_elines_cube_EW,momana_spec_wave
@@ -580,7 +581,7 @@ def momana_spec_wave_corrected(
     # Independent Gaussian pixel perturbations. Do NOT include the unperturbed
     # spectrum among the MC realizations (avoids biasing the ensemble).
     rng = (random_state if isinstance(random_state, np.random.Generator)
-           else np.random.default_rng(random_state))
+           else np.random.default_rng(resolve_random_seed(random_state)))
     draws = y[None, :] + rng.normal(size=(n_MC, len(y))) * ey[None, :]
     if use_baseline:
         bg_draws = gas[side_valid][None, :] + (
@@ -672,7 +673,7 @@ def _fit_emission_components_mc(
     """
     from scipy.optimize import least_squares
 
-    rng = np.random.default_rng() if rng is None else rng
+    rng = np.random.default_rng(resolve_random_seed(None)) if rng is None else rng
     centers_rest = np.asarray(centers_rest, dtype=float)
     nlines = len(centers_rest)
     result = np.full((8, nlines), np.nan, dtype=float)
@@ -879,7 +880,7 @@ def flux_elines_RSS_EW_tab(
             hdr[f'NAME{q}'] = f'{label} {names[k]}'
             hdr[f'WAVE{q}'] = f'{float(waves[k]):.2f}'
             hdr[f'UNIT{q}'] = unit
-    rng = np.random.default_rng(random_state)
+    rng = np.random.default_rng(resolve_random_seed(random_state))
 
     for i in range(nx):
         if not (np.isfinite(sig[i]) and sig[i] > 0 and np.isfinite(vel[i])):

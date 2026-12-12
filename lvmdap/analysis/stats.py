@@ -5,6 +5,8 @@ from tqdm import tqdm
 
 from scipy.signal import convolve
 
+_trapezoid = np.trapezoid if hasattr(np, "trapezoid") else np.trapz
+
 
 def weighted_pdf(pdf_params_hdus, ihdu, coeffs):
     """Return the weighted PDF given the HDU list of basis PDFs and the fitting coefficients"""
@@ -26,7 +28,7 @@ def normalize_to_pdf(pdf, x):
     
     if np.all(pdf_==0): return np.nan
 
-    return pdf_ / np.trapz(pdf_, x)
+    return pdf_ / _trapezoid(pdf_, x)
 
 def get_nth_moment(x, pdf, nth, mu=None):
     """Return the nth moment of the given PDF
@@ -56,7 +58,7 @@ def get_nth_moment(x, pdf, nth, mu=None):
     if np.all(pdf_==0): return np.nan
 
     if mu is None:
-        mu_ = np.trapz(x * pdf_, x) / np.trapz(pdf_, x)
+        mu_ = _trapezoid(x * pdf_, x) / _trapezoid(pdf_, x)
         if nth == 1: return mu_
     else:
         if mu < x.min() or mu > x.max():
@@ -64,7 +66,7 @@ def get_nth_moment(x, pdf, nth, mu=None):
         else:
             mu_ = mu
 
-    moment = np.trapz((x - mu_)**nth * pdf_, x) / np.trapz(pdf_, x)
+    moment = _trapezoid((x - mu_)**nth * pdf_, x) / _trapezoid(pdf_, x)
 
     return moment
 
@@ -87,7 +89,7 @@ def get_nth_percentile(x, pdf, percent=50):
     if np.all(np.isnan(pdf_)) or np.all(pdf_==0):
         return np.full_like(percent_, np.nan, dtype=np.double)
 
-    norm = np.trapz(pdf_, x)
+    norm = _trapezoid(pdf_, x)
     if not np.isclose(norm, 1.0):
         raise ValueError(f"[get_nth_percentile] the PDF you provided does not normalize to one ({norm})")
 

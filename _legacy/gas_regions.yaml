@@ -1,0 +1,48 @@
+# PROPOSAL (Claude, 2026-11-26): location-dependent gas window for the primary run.
+# Read by lvm-dap-yaml-set-z (--gas-regions, passed by the scheduler) to set the gas
+# window of each exposure from the mean RA/Dec of its good fibers.
+# All velocities heliocentric (km/s); the setter converts to the observed frame with -HVCOR.
+#
+# Rule: the first region whose circle contains the pointing wins; otherwise "default".
+
+default:
+  # Milky Way fields and Local Group dwarfs beyond the Clouds (IC 1613, Fornax, ...):
+  # primary = Gaia prior. Half-range = clip(2 * sigma_Gaia, 40, 100) km/s.
+  # Checked values: Rosette 6109 +-68, IC 1613 3489 +-50, Fornax1 3610 +-57.
+  # The 100 km/s cap keeps a component >~150 km/s away (e.g. IC 1613 at -250) out of the window.
+  center: gaia            # Gaia mean velocity of the cell
+  half_range_nsigma: 2.0
+  half_range_min_kms: 40.0
+  half_range_max_kms: 100.0
+  sigma_gaia_mixed_kms: 60.0   # if sigma_Gaia exceeds this outside a listed region, the cell
+                               # is probably a population mixture: use the cap and flag the
+                               # exposure (gas_prior_source: gaia-mixed) for inspection
+
+regions:
+  - name: LMC
+    ra_deg: 80.894
+    dec_deg: -69.756
+    radius_deg: 10.0
+    # The Gaia cell mixes MW and LMC stars (9018: 151 +- 138 km/s), so its mean is neither
+    # component. Primary = LMC gas: systemic 262 km/s (van der Marel et al. 2002).
+    # +-150 covers the LMC rotation (9018 Hα observed at +295) and excludes the MW at ~0.
+    center_kms: 262.0
+    half_range_kms: 150.0
+  - name: SMC
+    ra_deg: 13.187
+    dec_deg: -72.829
+    radius_deg: 6.0          # CHANGED 5 -> 6 (owner, 2026-11-26): includes the SMC Wing
+    # Systemic 146 km/s (Harris & Zaritsky 2006). +-100 keeps the MW (~0) outside.
+    center_kms: 146.0
+    half_range_kms: 100.0
+  - name: MagBridge          # NEW (owner, 2026-11-26). Listed after LMC/SMC: overlaps go to the Clouds.
+    ra_deg: 45.0
+    dec_deg: -73.5
+    radius_deg: 7.0          # RA ~20-70 deg at Dec -73.5
+    # H I of the Bridge lies between the SMC and LMC velocities (roughly 150-250 km/s,
+    # e.g. Bruens et al. 2005). PROVISIONAL: Codex checks centre and range against an
+    # H I survey (HI4PI/GASS) at the Bridge pointings before adoption.
+    center_kms: 200.0
+    half_range_kms: 100.0
+  # Magellanic Stream / Leading Arm: not covered; fall to "default".
+  # 9018 trial (2026-11-26): LMC rule validated; SMC not yet tested (exposure 20801).

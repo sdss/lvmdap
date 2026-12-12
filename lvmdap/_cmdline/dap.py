@@ -8,6 +8,7 @@ before any of its NumPy/FIT3D imports.
 
 import re
 import warnings
+from base64 import b64encode
 
 from lvmdap.dap_core import *  # noqa: F401,F403 - preserve original CLI namespace
 
@@ -17,6 +18,7 @@ from lvmdap import memory_diagnostics as _mem
 from lvmdap.cube_io import write_dap_parameter_cubes
 from lvmdap.pek_tools import add_weighted_np_velocities
 from lvmdap.output_precision import resolve_output_precision, write_dap_tables
+from lvmdap.random_seed import resolve_random_seed, run_random_seed
 
 from lvmdap.production_products import (
     combined_secondary_best, dap_product_hdus, model_product_hdus, resolve_output_profile,
@@ -69,6 +71,14 @@ def _main(cmd_args=sys.argv[1:]):
 # MAIN script. Uses the entries from commands lines and the YAML file
 #########################################################################
 def _dap_yaml(cmd_args=sys.argv[1:]):
+    token = run_random_seed.set(None)
+    try:
+        return _run_dap_yaml(cmd_args)
+    finally:
+        run_random_seed.reset(token)
+
+
+def _run_dap_yaml(cmd_args):
     if list(cmd_args) == ['--version']:
         print(f'lvm-dap {__version__} ({lvmdap.__file__})')
         return 0
@@ -82,7 +92,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     # LVM DAP version and date
     #####################################################################
     dap_ver = __version__
-    dap_date = '2026-12-02'
+    dap_date = '2026-12-12'
     from pathlib import Path
     from subprocess import CalledProcessError, check_output
 
@@ -101,6 +111,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     #####################################################################
     _mem.report('after_imports')
     args = parse_dap_arguments(cmd_args)
+    replay_config = {key: value for key, value in vars(args).items()
+                     if key not in ('lvm_file', 'label', 'config_yaml')}
     args = initialize_dap_parameters(args)
     args.output_profile = resolve_output_profile(args.output_profile, args.debug)
     output_profile = args.output_profile
@@ -192,12 +204,22 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             raise ValueError('pek_flux_lower_nsigma must be finite and positive or null')
         args.pek_flux_lower_nsigma = flux_lower_nsigma
         args.pek_flux_sigma_definition = DEFINITION
-    # Consume Gaia options before the legacy INFO snapshot, preserving
-    # disabled-mode output even when the YAML spells out the options.
     from lvmdap.gaia_live import SETTINGS as gaia_defaults
     gaia_options = {key: vars(args).pop(key, default) for key, default in gaia_defaults.items()}
     gaia_enabled = str_to_bool(gaia_options.pop('gaia_foreground'))
+    seed = (args.random_seed if hasattr(args, 'random_seed')
+            else print_time(print_seed=False, get_time_only=True))
+    if type(seed) is not int or not 0 <= seed < 2**32:
+        raise ValueError('random_seed must be an integer from 0 to 4294967295')
+    args.random_seed = seed
+    run_random_seed.set((seed, 0))
+    np.random.seed(resolve_random_seed(None))
+    if not gaia_enabled:
+        smooth_metadata.update(gaia_foreground=gaia_enabled, **gaia_options)
     hdu_info = create_dap_info_hdu(args, extra=smooth_metadata)
+    replay_config.update(random_seed=seed, gaia_foreground=gaia_enabled, **gaia_options)
+    replay_yaml = yaml.safe_dump(_info_yaml_value(replay_config), sort_keys=False)
+    replay_header = b64encode(replay_yaml.encode('utf-8')).decode('ascii')
 
     ny_range = args.ny_range
     nx_range = args.nx_range
@@ -497,11 +519,6 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         clean_preview_results_files(out_file_fe, out_file_elines, out_file_single, out_file_coeffs, out_file_fit)
     # ----------------------------------------------------------------------------------------------
 
-    #
-    # (2) We set the random seed to ensure reproducibility of the fitting results
-    #
-    seed = print_time(print_seed=False, get_time_only=True)
-    np.random.seed(seed)
     #
     # (3) We fit the integrated spectrum with RSPs
     #
@@ -942,13 +959,13 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     if m_calibration:
         previous = Table(hdu_info.data)
         keep = np.array([key not in m_calibration for key in previous['param']])
-        rows = Table(rows=[(key, str(value)) for key, value in m_calibration.items()],
-                     names=('param', 'value'))
+        rows = dap_info_table(m_calibration)
         hdu_m_dap.append(fits.BinTableHDU(tab_vstack([previous[keep], rows]), name='INFO'))
         for key, value in m_calibration.items():
             hdu_m_hdr_0.header['HIERARCH ' + key] = value
     else:
         hdu_m_dap.append(hdu_info)
+    hdu_m_dap['INFO'].header['REPLAY'] = replay_header
     coverage = fits.ImageHDU(data=int_nvalid.astype(np.int32), name='NVALID')
     for key in ('CRPIX1', 'CRVAL1', 'CDELT1', 'CTYPE1', 'CUNIT1'):
         if key in hdr_flux:
@@ -988,12 +1005,16 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             flux_scaling, f'{dap_ver}+{dap_sha}', stellar=stellar, rsp_file=args.rsp_file)
         settings = {key: value for key, value in gaia_options.items()
                     if key not in ('gaia_refresh', 'gaia_offline')}
-        metadata = Table(rows=[(key, str(value)) for key, value in {**settings, **info}.items()],
-                         names=('param', 'value'))
+        metadata = dap_info_table({
+            **settings, **info, 'gaia_foreground': gaia_enabled,
+            'gaia_refresh': gaia_options['gaia_refresh'],
+            'gaia_offline': gaia_options['gaia_offline'],
+        })
         gaia_live.write_header(hdr_0, info)
         gaia_live.write_header(hdu_m_dap[0].header, info)
         hdu_m_dap['INFO'] = fits.BinTableHDU(
-            tab_vstack([Table(hdu_m_dap['INFO'].data), metadata]), name='INFO')
+            tab_vstack([Table(hdu_m_dap['INFO'].data), metadata]),
+            header=hdu_m_dap['INFO'].header.copy(), name='INFO')
         gaia_pt = tab_PT[['id', 'fiberid']].copy()
         for key, value in values.items():
             gaia_pt[key] = value
@@ -1334,9 +1355,9 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         print(f'# V0 continuum pixels unmasked in V1: {args.multicomp_v0_pixels_unmasked}')
         # Append only the diagnostics to the original configuration snapshot.
         info_table = Table(hdu_info.data)
-        rows = [(key,str(value)) for key,value in vars(args).items()
-                if key.startswith('multicomp_') and key not in info_table['param']]
-        info_table = tab_vstack([info_table,Table(rows=rows,names=('param','value'))])
+        rows = {key: value for key, value in vars(args).items()
+                if key.startswith('multicomp_') and key not in info_table['param']}
+        info_table = tab_vstack([info_table, dap_info_table(rows)])
         hdu_info = fits.BinTableHDU(info_table,name='INFO')
 
     tab_rsp = TableAccumulator(batch_size=64)
@@ -1748,9 +1769,9 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         keys_new = ('blend_lines_n','blend_affected_lines','secondary_negative_count',
                     'secondary_negative_halpha_only_count','secondary_negative_input','secondary_n_detected','mw_vlsr_outside_n',
                     'primary_seed_fallback_n','primary_gas_prior_min_kms','primary_gas_prior_max_kms')
-        info_rows = [(key,str(getattr(args,key))) for key in keys_new if hasattr(args,key)]
+        info_rows = {key: getattr(args, key) for key in keys_new if hasattr(args, key)}
         hdu_info = fits.BinTableHDU(tab_vstack(
-            [previous,Table(rows=info_rows,names=('param','value'))]),name='INFO')
+            [previous, dap_info_table(info_rows)]), name='INFO')
     step3_planes = []
     step3_hdus = []
     step3_info = {}
@@ -1820,10 +1841,10 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         # Replace explicitly supplied Step 3 config rows with effective values.
         prior=Table(hdu_info.data)
         keep=np.array([k not in step3_info for k in prior['param']])
-        rows=Table(rows=[(k,str(v)) for k,v in step3_info.items()],names=('param','value'))
+        rows=dap_info_table(step3_info)
         hdu_info=fits.BinTableHDU(tab_vstack([prior[keep],rows]),name='INFO')
         if args.multicomp_refine and 'pek_flux_sigma_definition' not in prior['param']:
-            extra = Table(rows=[('pek_flux_sigma_definition', DEFINITION)], names=('param','value'))
+            extra = dap_info_table({'pek_flux_sigma_definition': DEFINITION})
             hdu_info = fits.BinTableHDU(tab_vstack([Table(hdu_info.data), extra]), name='INFO')
         for k,value in step3_info.items():
             hdr_0['HIERARCH '+k]=str(value) if isinstance(value,float) and not np.isfinite(value) else value
@@ -1904,6 +1925,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         tab_avg_el_fit_qa, name='AVG_EL_FIT_QA')
     hdu_avg_el_fit_qa.header['COMMENT'] = (
         'Mean RSS gas-spectrum quality by line; NP, PM, PEK compared')
+    hdu_info.header['REPLAY'] = replay_header
     if stage1: write_start = perf_counter()
     if getattr(args, 'in_cube', False):
         # Same measured scalar columns as the normal DAP, now arranged as

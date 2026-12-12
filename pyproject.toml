@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "lvmdap"
-version = "2.1.4"
+version = "2.1.5"
 #version = "1.2.0.260421"
 description = "LVM Data Analisys Pipeline"
 license = "MIT"
@@ -23,13 +23,23 @@ include = ["lvmdap/etc"]
 python = ">=3.8,<4.0"
 numpy = [
   {version = "^1.19.5", python = "<3.10"},
-  {version = "1.26.4", python = ">=3.10"},
+  {version = "1.26.4", python = ">=3.10,<3.11"},
+  {version = ">=1.26.4,<=2.4.6", python = ">=3.11"},
 ]
 scipy = "^1.10"
-matplotlib = "=3.7.3"
-seaborn = "^0.11.2"
+matplotlib = [
+  {version = "3.7.3", python = "<3.11"},
+  {version = ">=3.7.3,<=3.11.2", python = ">=3.11"},
+]
+seaborn = [
+  {version = "^0.11.2", python = "<3.11"},
+  {version = "0.13.2", python = ">=3.11"},
+]
 tqdm = "^4.64.0"
-astropy = "^5.1"
+astropy = [
+  {version = "^5.1", python = "<3.11"},
+  {version = "7.2.0", python = ">=3.11"},
+]
 astroquery = {version = ">=0.4.11,<0.5", python = ">=3.11"}
 specutils = "^1.7.0"
 joblib = "^1.1.0"
@@ -50,8 +60,6 @@ ipywidgets = "*"
 lvm-dap-gaia-stars = "lvmdap._cmdline.gaia_stars:main"
 lvm-dap-outdate = "lvmdap._cmdline.dap_v120:_main"
 lvm-dap-cube2map = "lvmdap._cmdline.cube2map:_main"
-lvm-dap-coadd-cubes = "lvmdap._cmdline.coadd_cubes:_main"
-lvm-dap-clean-outputs="lvmdap._cmdline.clean_outputs:_main"
 lvm-dap-preprocess-muse="lvmdap._cmdline.preprocess_muse:_main"
 lvm-dap-preprocess-manga="lvmdap._cmdline.preprocess_manga:_main"
 lvm-dap-gas-cube-extractor="lvmdap._cmdline.gas_cube_extractor:_main"
@@ -61,6 +69,7 @@ lvm-dap-conf="lvmdap._cmdline.dap:_dap_yaml"
 lvm-dap-sim="lvmdap._cmdline.sim_spec_rsp:_main"
 lvm-dap-gen-out-mod="lvmdap._cmdline.gen_output_model:_main"
 lvm-dap-yaml-edit="lvmdap._cmdline.additional_tools:_yaml_edit"
+lvm-dap-info-yaml="lvmdap._cmdline.info_yaml:main"
 lvm-dap-clean-st-mw="lvmdap._cmdline.additional_tools:_gaia_find_stars_cli"
 lvm-dap-yaml-set-z="lvmdap._cmdline.set_dap_redshift:_main"
 

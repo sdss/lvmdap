@@ -11,6 +11,7 @@ from .tools import peak_finder, list_eml_compare
 from .stats import pdl_stats, _STATS_POS, calc_chi_sq
 from .io import get_data_from_fits, get_wave_from_header, array_to_fits
 from .io import print_time, read_masks_file, remove_isfile, print_verbose
+from lvmdap.random_seed import resolve_random_seed
 from .io import trim_waves, sel_waves, read_spectra, output_spectra, write_img_header
 from lvmdap.pyFIT3D.modelling.gas import EmissionLines, EmissionLinesLM, EmissionLinesRND
 from astropy.table import vstack as tab_vstack,Table
@@ -1498,6 +1499,7 @@ def fit_elines(
     """
     out_file = basename(sys.argv[0]).replace('.py', '.out') if out_file is None else out_file
     out_mod_res_final = 'out.fit_spectra' if out_mod_res_final is None else out_mod_res_final
+    seed = resolve_random_seed(seed)
     seed = print_time() if seed is None else print_time(time_ini=seed)
     np.random.seed(seed)
 
@@ -2108,6 +2110,7 @@ def kin_cube_elines(
     :class:`ConfigEmissionModel`, `fit_elines_main`, `kin_cube_elines_main`, `output_emission_lines_parameters`, `output_emission_lines_spectra`
 
     """
+    seed = resolve_random_seed(seed)
     seed = print_time() if seed is None else print_time(time_ini=seed)
     np.random.seed(seed)
     time_ini_run = print_time(print_seed=False, get_time_only=True)
@@ -2777,6 +2780,7 @@ def kin_rss_elines(
 
     """
 
+    seed = resolve_random_seed(seed)
     seed = print_time() if seed is None else print_time(time_ini=seed)
     np.random.seed(seed)
     time_ini_run = print_time(print_seed=False, get_time_only=True)

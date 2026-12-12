@@ -7,6 +7,7 @@ from os.path import basename, isfile
 from lvmdap.pyFIT3D.modelling.stellar import StPopSynt
 
 from .io import read_spectra, print_time, clean_preview_results_files, ReadArguments
+from lvmdap.random_seed import resolve_random_seed
 from .io import array_to_fits, trim_waves, sel_waves, print_verbose, write_img_header
 from .gas_tools import append_emission_lines_parameters
 from .gas_tools import ConfigEmissionModel, create_emission_lines_parameters
@@ -238,6 +239,7 @@ def auto_ssp_spec(
     ):
     time_ini_run = print_time(print_seed=False, get_time_only=True)
     # initial time in seconds since Epoch.
+    seed = resolve_random_seed(seed)
     seed = print_time() if seed is None else print_time(time_ini=seed)
     # initial time used as the seed of the random number generator.
     np.random.seed(seed)
@@ -564,6 +566,7 @@ def auto_ssp_elines_rnd_rss(
     out_file_ps = out_file
     time_ini_run = print_time(print_seed=False, get_time_only=True)
     # initial time in seconds since Epoch.
+    seed = resolve_random_seed(seed)
     seed = print_time() if seed is None else print_time(time_ini=seed)
     np.random.seed(seed)
     guided_nl = False
