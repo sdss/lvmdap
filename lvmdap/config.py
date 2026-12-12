@@ -12,16 +12,16 @@ class ConfigRSP(ConfigAutoSSP):
                  redshift_set=None, sigma_set=None, AV_set=None,
                  w_min=None, w_max=None, nl_w_min=None, nl_w_max=None,
                  mask_list=None, elines_mask_file=None,
-                 sigma_inst=None, verbose=False, gas_fit=True):
+                 sigma_inst=None, verbose=False, gas_fit=True, *, lvmdap_dir=None):
         self.filename = config_file
         self.redshift_set = redshift_set
         self.sigma_set = sigma_set
         self.AV_set = AV_set
         self._verbose = verbose
         self.gas_fit = gas_fit
-        self._load()
+        self._load(lvmdap_dir)
 
-    def _load(self):
+    def _load(self, lvmdap_dir=None):
         """
         Loads the configuration file. Also, reads the configuration file of
         each to-be-fitted system.
@@ -63,6 +63,10 @@ class ConfigRSP(ConfigAutoSSP):
                         'config_file': l[3], 'npoly': eval(l[4]),
                         'mask_poly': l[5], 'nmin': eval(l[6]), 'nmax': eval(l[7])
                     }
+                    if lvmdap_dir:
+                        for key in ('mask_file', 'config_file', 'mask_poly'):
+                            if tmp[key].startswith('../'):
+                                tmp[key] = f"{lvmdap_dir}{tmp[key][2:]}"
                     if tmp['start_w'] < self.start_w:
                         self.start_w = tmp['start_w']
                     if tmp['end_w'] > self.end_w:

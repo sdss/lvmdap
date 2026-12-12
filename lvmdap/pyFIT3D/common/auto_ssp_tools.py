@@ -39,15 +39,15 @@ class ConfigAutoSSP(object):
                  redshift_set=None, sigma_set=None, AV_set=None,
                  w_min=None, w_max=None, nl_w_min=None, nl_w_max=None,
                  mask_list=None, elines_mask_file=None,
-                 sigma_inst=None, verbose=False):
+                 sigma_inst=None, verbose=False, *, lvmdap_dir=None):
         self.filename = config_file
         self.redshift_set = redshift_set
         self.sigma_set = sigma_set
         self.AV_set = AV_set
         self._verbose = verbose
-        self._load()
+        self._load(lvmdap_dir)
 
-    def _load(self):
+    def _load(self, lvmdap_dir=None):
         """
         Loads the configuration file. Also, reads the configuration file of
         each to-be-fitted system.
@@ -105,6 +105,10 @@ class ConfigAutoSSP(object):
                     'config_file': l[3], 'npoly': eval(l[4]),
                     'mask_poly': l[5], 'nmin': eval(l[6]), 'nmax': eval(l[7])
                 }
+                if lvmdap_dir:
+                    for key in ('mask_file', 'config_file', 'mask_poly'):
+                        if tmp[key].startswith('../'):
+                            tmp[key] = f"{lvmdap_dir}{tmp[key][2:]}"
                 if tmp['start_w'] < self.start_w:
                     self.start_w = tmp['start_w']
                 if tmp['end_w'] > self.end_w:
@@ -147,14 +151,15 @@ def auto_ssp_elines_single_main(
     is_guided_sigma=False,
     # guided_sigma=None,
     ratio=True, spec_id=None, y_ratio=None, guided_errors=None, fit_sigma_rnd=True,
-    fit_gas=True, losvd_rnd_medres_merit=False, verbose=None, sps_class=StPopSynt):
+    fit_gas=True, losvd_rnd_medres_merit=False, verbose=None, sps_class=StPopSynt, *, lvmdap_dir=None):
 
     verbose = __verbose__ if verbose is None else verbose
     redshift_set = [input_redshift, delta_redshift, min_redshift, max_redshift]
     sigma_set = [input_sigma, delta_sigma, min_sigma, max_sigma]
     AV_set = [input_AV, delta_AV, min_AV, max_AV]
 
-    cf = ConfigAutoSSP(config_file, redshift_set=redshift_set, sigma_set=sigma_set, AV_set=AV_set)
+    cf = ConfigAutoSSP(config_file, redshift_set=redshift_set, sigma_set=sigma_set,
+                       AV_set=AV_set, lvmdap_dir=lvmdap_dir)
     if plot:
         import matplotlib.pyplot
         import seaborn as sns
@@ -229,7 +234,7 @@ def auto_ssp_spec(
     fit_gas=True, fit_sigma_rnd=True, single_ssp=False,
     plot=None, min=None, max=None, seed=None, ratio=None,
     losvd_rnd_medres_merit=False, verbose=0,
-    R_V=None, extlaw=None,
+    R_V=None, extlaw=None, *, lvmdap_dir=None,
     ):
     time_ini_run = print_time(print_seed=False, get_time_only=True)
     # initial time in seconds since Epoch.
@@ -271,7 +276,7 @@ def auto_ssp_spec(
 
     cf, SPS = auto_ssp_elines_single_main(
         wl__w, f__w, ef__w, ssp_models_file,
-        config_file=config_file,
+        config_file=config_file, lvmdap_dir=lvmdap_dir,
         ssp_nl_fit_file=nl_ssp_models_file, sigma_inst=instrumental_dispersion, out_file=out_file,
         mask_list=mask_list, elines_mask_file=elines_mask_file,
         min=min, max=max, w_min=w_min, w_max=w_max, nl_w_min=nl_w_min, nl_w_max=nl_w_max,
@@ -311,10 +316,10 @@ def auto_ssp_elines_single(
     input_redshift=None, delta_redshift=None, min_redshift=None, max_redshift=None,
     input_sigma=None, delta_sigma=None, min_sigma=None, max_sigma=None,
     input_AV=None, delta_AV=None, min_AV=None, max_AV=None, seed=None, ratio=None,
-    fit_sigma_rnd=True, fit_gas=True):
+    fit_sigma_rnd=True, fit_gas=True, *, lvmdap_dir=None):
     auto_ssp_spec(
         spec_file, ssp_file, out_file, config_file,
-        error_file=error_file, nl_ssp_models_file=ssp_nl_fit_file,
+        lvmdap_dir=lvmdap_dir, error_file=error_file, nl_ssp_models_file=ssp_nl_fit_file,
         instrumental_dispersion=sigma_inst, mask_list=mask_list,
         elines_mask_file=elines_mask_file, plot=plot, min=min, max=max,
         wl_range=[w_min, w_max], nl_wl_range=[nl_w_min, nl_w_max],
@@ -375,10 +380,10 @@ def auto_ssp_elines_rnd(
     input_redshift=None, delta_redshift=None, min_redshift=None, max_redshift=None,
     input_sigma=None, delta_sigma=None, min_sigma=None, max_sigma=None,
     input_AV=None, delta_AV=None, min_AV=None, max_AV=None, seed=None, ratio=None,
-    fit_sigma_rnd=True, variance_error_column=False, fit_gas=True):
+    fit_sigma_rnd=True, variance_error_column=False, fit_gas=True, *, lvmdap_dir=None):
     auto_ssp_spec(
         spec_file, ssp_file, out_file, config_file,
-        error_file=error_file, nl_ssp_models_file=ssp_nl_fit_file,
+        lvmdap_dir=lvmdap_dir, error_file=error_file, nl_ssp_models_file=ssp_nl_fit_file,
         instrumental_dispersion=sigma_inst, mask_list=mask_list,
         elines_mask_file=elines_mask_file, plot=plot, min=min, max=max,
         wl_range=[w_min, w_max], nl_wl_range=[nl_w_min, nl_w_max],
@@ -438,7 +443,7 @@ def auto_ssp_elines_rnd_rss_main(
     input_sigma=None, delta_sigma=None, min_sigma=None, max_sigma=None,
     input_AV=None, delta_AV=None, min_AV=None, max_AV=None,
     R_V=None, extlaw=None, plot=None, is_guided_sigma=False, ratio=True, spec_id=None,
-    input_guided=None, input_guided_errors=None, fit_sigma_rnd=True, verbose=False, sps_class=StPopSynt):
+    input_guided=None, input_guided_errors=None, fit_sigma_rnd=True, verbose=False, sps_class=StPopSynt, *, lvmdap_dir=None):
     """Returns the model spectra, results and coefficient the analysis of a RSS.
     Also, returns the maps of the emission lines analysis."""
     elines_out, coeffs_out, summary_out = output_files
@@ -458,7 +463,7 @@ def auto_ssp_elines_rnd_rss_main(
     ns = rss_flux.shape[0]
     output_el_models = {}
     if not guided_nl:
-        _tmpcf = ConfigAutoSSP(config_file)
+        _tmpcf = ConfigAutoSSP(config_file, lvmdap_dir=lvmdap_dir)
         for i_s in range(_tmpcf.n_systems):
             system = _tmpcf.systems[i_s]
             elcf = _tmpcf.systems_config[i_s]
@@ -512,7 +517,7 @@ def auto_ssp_elines_rnd_rss_main(
             # guided_sigma=guided_sigma,
             spec_id=spec_id,
             guided_errors=guided_errors, ratio=ratio, y_ratio=y_ratio,
-            fit_sigma_rnd=fit_sigma_rnd, sps_class=sps_class
+            fit_sigma_rnd=fit_sigma_rnd, sps_class=sps_class, lvmdap_dir=lvmdap_dir
         )
         y_ratio = SPS.ratio_master
         if not guided_nl:
@@ -549,7 +554,7 @@ def auto_ssp_elines_rnd_rss(
     input_redshift=None, delta_redshift=None, min_redshift=None, max_redshift=None,
     input_sigma=None, delta_sigma=None, min_sigma=None, max_sigma=None,
     input_AV=None, delta_AV=None, min_AV=None, max_AV=None, seed=None, is_guided_sigma=False,
-    ratio=None, guided_nl_file=None, sps_class=StPopSynt):
+    ratio=None, guided_nl_file=None, sps_class=StPopSynt, *, lvmdap_dir=None):
     ratio = True if ratio is None else ratio
     ssp_nl_fit_file = ssp_file if ssp_nl_fit_file is None else ssp_nl_fit_file
     out_file_elines = 'elines_' + out_file
@@ -581,7 +586,7 @@ def auto_ssp_elines_rnd_rss(
         model_spectra, _, _, _ = auto_ssp_elines_rnd_rss_main(
             wavelength=wl__w, rss_flux=rss_f_spectra, rss_eflux=rss_e_spectra,
             output_files=(elines_out,coeffs_out,summary_out),
-            ssp_file=ssp_file, config_file=config_file,
+            ssp_file=ssp_file, config_file=config_file, lvmdap_dir=lvmdap_dir,
             ssp_nl_fit_file=ssp_nl_fit_file, sigma_inst=sigma_inst, out_file=out_file,
             mask_list=mask_list, elines_mask_file=elines_mask_file,
             min=min, max=max, w_min=w_min, w_max=w_max, nl_w_min=nl_w_min, nl_w_max=nl_w_max,

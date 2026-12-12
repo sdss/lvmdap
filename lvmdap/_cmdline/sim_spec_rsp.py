@@ -95,7 +95,7 @@ def auto_rsp_elines_rnd(
     input_redshift=None, delta_redshift=None, min_redshift=None, max_redshift=None,
     input_sigma=None, delta_sigma=None, min_sigma=None, max_sigma=None, sigma_gas=None,
     input_AV=None, delta_AV=None, min_AV=None, max_AV=None, ratio=True, y_ratio=None,
-    fit_sigma_rnd=True, out_path=None, SPS_master=None, SN_CUT=2):
+    fit_sigma_rnd=True, out_path=None, SPS_master=None, SN_CUT=2, *, lvmdap_dir=None):
 
   #
   # If there is no RSP for the Non-Linear (nl) fitting, they it is 
@@ -168,7 +168,7 @@ def auto_rsp_elines_rnd(
         input_sigma=input_sigma, delta_sigma=delta_sigma, min_sigma=min_sigma, max_sigma=max_sigma,
         input_AV=input_AV, delta_AV=delta_AV, min_AV=min_AV, max_AV=max_AV,
         plot=plot, single_ssp=False, ratio=ratio, y_ratio=y_ratio, fit_sigma_rnd=fit_sigma_rnd,
-        sps_class=StellarSynthesis, SPS_master=SPS_master , SN_CUT=  SN_CUT 
+        sps_class=StellarSynthesis, SPS_master=SPS_master , SN_CUT=  SN_CUT, lvmdap_dir=lvmdap_dir
     )
     print(f"# END: fitting the continuum+emission lines, fit_gas:{fit_gas} ...");
     print("##############################");
@@ -224,7 +224,7 @@ def auto_rsp_elines_rnd(
             input_sigma=input_sigma, delta_sigma=delta_sigma, min_sigma=min_sigma, max_sigma=max_sigma,
             input_AV=input_AV, delta_AV=delta_AV, min_AV=min_AV, max_AV=max_AV,
             plot=plot, single_ssp=False, ratio=ratio, y_ratio=y_ratio, fit_sigma_rnd=fit_sigma_rnd,
-            sps_class=StellarSynthesis
+            sps_class=StellarSynthesis, lvmdap_dir=lvmdap_dir
         )
         print(f"# END: refining gas fitting, refine_gas:{refine_gas} ...");
         print("########################################");
@@ -515,7 +515,8 @@ def _main(cmd_args=sys.argv[1:]):
       input_sigma=a_sigma[i_sim], delta_sigma=args.sigma[1], min_sigma=args.sigma[2], max_sigma=args.sigma[3],
       input_AV=a_AV[i_sim], delta_AV=args.AV[1], min_AV=args.AV[2], max_AV=args.AV[3],
       sigma_inst=args.sigma_inst, plot=args.plot, sps_class=StellarSynthesis,
-      coeffs_input=coeffs_input, SPS_master=SPS_master
+      coeffs_input=coeffs_input, SPS_master=SPS_master,
+      lvmdap_dir=dap_config_args.get('lvmdap_dir')
     )
     SPS_master=SPS
     i=i_sim
