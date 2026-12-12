@@ -1049,7 +1049,7 @@ class DAPViewApp(tk.Tk):
             self.col_list.insert(tk.END, n)
 
     def _select_default_column(self) -> None:
-        for cand in ('flux_Halpha_6562.85_C01', 'flux_Halpha_6562.85_c01', 'flux_Halpha_6562.85', 'flux_pe_6562.85', 'flux_Halpha_6562.85_pm', 'med_flux_st'):
+        for cand in ('flux_Halpha_6562.85_best_C01', 'flux_Halpha_6562.85_best_c01', 'flux_Halpha_6562.85_C01', 'flux_Halpha_6562.85_c01', 'flux_Halpha_6562.85', 'flux_pe_6562.85', 'flux_Halpha_6562.85_pm', 'med_flux_st'):
             if cand in self.cols:
                 self._set_dap_column(cand)
                 return
