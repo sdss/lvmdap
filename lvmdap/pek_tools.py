@@ -248,7 +248,8 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
                 reference_line='Halpha_6562.85', fixed_velocity=None,
                 map_velocity_bounds=None, restart_velocity=None,
                 velocity_start='np_weighted', np_weighted_halfwidth=20.0,
-                strong_members=None, excluded_lines=None, show_progress=True, flux_lower_nsigma=None):
+                strong_members=None, excluded_lines=None, show_progress=True,
+                flux_lower_nsigma=None, fiber_workers=1):
     """Refine the PM Gaussian solution with the common SciPy linked-line fitter.
 
     The default start is the flux-weighted NP cluster velocity. Its bounds
@@ -457,17 +458,11 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
             model[i, a:b] += pm_mod
         return True
 
-    for i in range(nf):
-        if show_progress:
-            if verbose:
-                print(f"\n### Fitting PEK lines {i+1}/{nf}")
-            else:
-                print_progress_bar(i, nf, label='Fitting PEK lines', bar_width=40)
-
+    def fit_fiber(i):
         row_lsf = lsf_row(i)
         if (row_lsf.shape != wave.shape or
                 np.any(~np.isfinite(row_lsf)) or np.any(row_lsf <= 0)):
-            continue
+            return
 
         for cluster in groups:
             group_start = cluster[0]
@@ -832,6 +827,30 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
                 print(f'PEK fiber {i} cluster {names[0]}..{names[-1]}: '
                       f'SciPy improves PM '
                       f'(chi2_PM={pm_chi:.4g}, chi2_SciPy={candidate_chi:.4g})')
+
+    def fit_row(i):
+        fit_fiber(i)
+        return tuple(result[name][i] for name in result.colnames), model[i]
+
+    if fiber_workers > 1 and nf > 1:
+        from lvmdap.fiber_parallel import fiber_results
+
+        for i, (values, fitted) in enumerate(
+                fiber_results(fit_row, nf, fiber_workers, 'preliminary_PEK')):
+            if show_progress:
+                print_progress_bar(i, nf, label='Fitting PEK lines', bar_width=40)
+            for name, value in zip(result.colnames, values):
+                result[name][i] = value
+            model[i] = fitted
+    else:
+        for i in range(nf):
+            if show_progress:
+                if verbose:
+                    print(f"\n### Fitting PEK lines {i+1}/{nf}")
+                else:
+                    print_progress_bar(i, nf, label='Fitting PEK lines', bar_width=40)
+
+            fit_fiber(i)
 
     model[bad | ~np.isfinite(flux) | ~np.isfinite(err) | (err <= 0)] = np.nan
     return result, model[0] if single else model

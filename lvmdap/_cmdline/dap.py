@@ -14,6 +14,7 @@ from lvmdap.dap_core import *  # noqa: F401,F403 - preserve original CLI namespa
 import lvmdap
 from lvmdap import __version__
 from lvmdap import memory_diagnostics as _mem
+from lvmdap.fiber_parallel import fiber_results, copy_stellar_fit
 from lvmdap.cube_io import write_dap_parameter_cubes
 from lvmdap.pek_tools import add_weighted_np_velocities
 from lvmdap.output_precision import resolve_output_precision, write_dap_tables
@@ -102,6 +103,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     _mem.report('after_imports')
     args = parse_dap_arguments(cmd_args)
     args = initialize_dap_parameters(args)
+    fiber_workers = vars(args).pop('fiber_workers')
+    stellar_workers = 1 if args.plot else fiber_workers
     args.output_profile = resolve_output_profile(args.output_profile, args.debug)
     output_profile = args.output_profile
     args.output_float_precision = resolve_output_precision(
@@ -1096,19 +1099,18 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         tab_coeffs_st = TableAccumulator(batch_size=64)
         tab_elines_st = TableAccumulator(batch_size=64)
         tab_PM_st = TableAccumulator(batch_size=64)
-        tab_fe_st = TableAccumulator(batch_size=64)
         nspec = rss_flux_st.shape[0]
-        for i, (f__w, ef__w) in enumerate(zip(rss_flux_st, rss_eflux_st)):
-            if (args.verbose==True):
-                print(f"\n### Fitting spaxel {i+1}/{nspec} (ID: {tab_PT_st['id'][i]})")
-            else:
-                print_progress_bar(i, nspec, label="St. Fit. progress", bar_width=40)
-            tab_i_rsp, tab_i_coeffs, \
-                tab_i_elines, tab_i_PM, \
-                tab_i_fe, hdu_i_sps, SPS = fit_individual_rss_spectrum_or_adopt_result(
+        bright_fibers = np.flatnonzero(mask_st)
+        parallel_stellar = stellar_workers > 1 and nspec > 1
+        stellar_master = SPS
+
+        def fit_bright_fiber(i):
+            nonlocal SPS
+            master = copy_stellar_fit(stellar_master) if parallel_stellar else SPS
+            result = fit_individual_rss_spectrum_or_adopt_result(
                 wl=wl__w,
-                flux=f__w,
-                eflux=ef__w,
+                flux=rss_flux_st[i],
+                eflux=rss_eflux_st[i],
                 # DRP per-fiber LSF where available; fall back to mean LSF
                 # for generic RSS/simulator inputs without an LSF extension.
                 lsf=np.where(np.isfinite(lsf_rss_st[i]) & (lsf_rss_st[i] > 0),
@@ -1123,27 +1125,36 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
                 z_guess=args.redshift[0],
                 plot=args.plot,
                 adopt_st_z = True,
-                SN_cut_st_z = args.SN_CUT, 
-                SPS_master=SPS,
+                SN_cut_st_z=args.SN_CUT,
+                SPS_master=master,
                 verbose=args.verbose,
                 fit_NP=False,
                 fit_PM=True,
-                bad_pixel_mask=bad_pixels[mask_st][i],
+                bad_pixel_mask=bad_pixels[bright_fibers[i]],
                 continuum_mask=(None if multicomp_masks is None
-                                else multicomp_masks[np.flatnonzero(mask_st)[i]]),
+                                else multicomp_masks[bright_fibers[i]]),
                 empirical_errors = empirical_errors,
                 pm_strong_clusters=pm_strong_clusters,
             )
+            if not parallel_stellar:
+                SPS = result[-1]
+            return result[:4]
+
+        for i, (tab_i_rsp, tab_i_coeffs, tab_i_elines, tab_i_PM) in enumerate(
+                fiber_results(fit_bright_fiber, nspec, stellar_workers, 'bright_stellar')):
+            if (args.verbose==True):
+                print(f"\n### Fitting spaxel {i+1}/{nspec} (ID: {tab_PT_st['id'][i]})")
+            else:
+                print_progress_bar(i, nspec, label="St. Fit. progress", bar_width=40)
             tab_rsp_st.append(tab_i_rsp)
             tab_coeffs_st.append(tab_i_coeffs)
             tab_elines_st.append(tab_i_elines)
             tab_PM_st.append(tab_i_PM)
-            tab_fe_st.append(tab_i_fe)
+
 
         tab_rsp_st = tab_rsp_st.finish()
         tab_coeffs_st = tab_coeffs_st.finish()
         tab_elines_st = tab_elines_st.finish()
-        tab_fe_st = tab_fe_st.finish()
         tab_PM_st = tab_PM_st.finish()
         ####################################################################################
         # Now we propagate the velocity map for the remaining spaxels with low stellar S/N
@@ -1357,28 +1368,47 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     nspec = len(rss_flux)
     if getattr(args, 'fit_PEK', True):
         gas_spectra_for_pek = np.empty((nspec, len(wl__w)), dtype=float)
-    if stage1: rss_start = perf_counter()
-    for i, (f__w, ef__w) in enumerate(zip(rss_flux, rss_eflux)):
-        if _mem.enabled() and (i % _mem.every() == 0 or i+1 == nspec):
-            _mem.report(f'before_rss_fiber_{i+1}_of_{nspec}',
-                lists={'output_model': output_model,
-                       'gas_spectra_for_pek': gas_spectra_for_pek,
-                       'tab_rsp': tab_rsp, 'tab_coeffs': tab_coeffs,
-                       'tab_elines': tab_elines, 'tab_PM': tab_PM, 'tab_fe': tab_fe},
-                sps=SPS)
-        if (args.verbose==True):
-            print(f"\n### EL Fitting spaxel {i+1}/{nspec} (ID: {tab_PT['id'][i]})")
-        else:
-            print_progress_bar(i, nspec, label="EL fit progress", bar_width=40)
+    preliminary_prior = getattr(args, 'gas_prior_redshift', None)
+    classify_preliminary_np = (
+        secondary and two_settings['multicomp_fit_mode'] == 'sequential'
+        and preliminary_prior is not None and gas_map is not None
+        and multicomp_masks is not None
+    )
+    if classify_preliminary_np:
+        from lvmdap.two_component import keep_preliminary_primary, primary_component_choice
 
-        tab_i_rsp, tab_i_coeffs, \
-        tab_i_elines, tab_i_PM, \
-        tab_i_fe, hdu_i_sps, SPS = fit_individual_rss_spectrum_or_adopt_result(
+        preliminary_prior_kms = float(preliminary_prior) * 299792.458
+        preliminary_half_range = float(args.gas_map_velocity_half_range_kms)
+        preliminary_bounds = (
+            preliminary_prior_kms - preliminary_half_range,
+            preliminary_prior_kms + preliminary_half_range,
+        )
+        preliminary_seeds = gas_map['z_gas_interpolated'] * 299792.458
+        preliminary_seeds = np.where(
+            np.isfinite(preliminary_seeds), preliminary_seeds, preliminary_prior_kms)
+
+    if stage1: rss_start = perf_counter()
+    parallel_stellar = stellar_workers > 1 and nspec > 1
+    stellar_master = SPS
+
+    def fit_rss_fiber(i):
+        nonlocal SPS
+        f__w, ef__w = rss_flux[i], rss_eflux[i]
+        master = copy_stellar_fit(stellar_master) if parallel_stellar else SPS
+        instrument = np.where(
+            np.isfinite(LSF_rss[i]) & (LSF_rss[i] > 0), LSF_rss[i], lsf_mean)
+        np_monte_carlo = True
+        if classify_preliminary_np:
+            primary, second, _, fallback, _, _ = primary_component_choice(
+                multicomp_velocities[i], multicomp_kinds[i], multicomp_scores[i],
+                preliminary_seeds[i], wl__w, instrument, preliminary_bounds, mw_bounds)
+            np_monte_carlo = keep_preliminary_primary(primary, np.isfinite(second), fallback)
+
+        result = fit_individual_rss_spectrum_or_adopt_result(
             wl=wl__w,
             flux=f__w,
             eflux=ef__w,
-            lsf=np.where(np.isfinite(LSF_rss[i]) & (LSF_rss[i] > 0),
-                         LSF_rss[i], lsf_mean),
+            lsf=instrument,
             tab_PT=tab_PT,
             i_fib=i,
             tab_el=tab_el,
@@ -1395,9 +1425,11 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             plot=args.plot,
             adopt_st_z = True,
             SN_cut_st_z = args.SN_CUT, 
-            SPS_master=SPS,
+            SPS_master=master,
             verbose=args.verbose,
             fit_NP=True,
+            np_direct_names=True,
+            np_monte_carlo=np_monte_carlo,
             fit_PM=True,
             tab_rsp_adopt=tab_rsp_interp,
             tab_coeffs_adopt=tab_coeffs_interp,
@@ -1406,9 +1438,32 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             empirical_errors = empirical_errors,
             pm_strong_clusters=pm_strong_clusters,
         )
+        fitted_sps = result[-1]
+        if not parallel_stellar:
+            SPS = fitted_sps
+        fiber_model = result[5][0]
+        return (*result[:5], fiber_model.data, fiber_model.header,
+                fitted_sps.spectra['model_ssp_min'])
+
+    for i, result in enumerate(fiber_results(fit_rss_fiber, nspec, stellar_workers, 'preliminary_RSS_stellar_NP_PM')):
+        (tab_i_rsp, tab_i_coeffs, tab_i_elines, tab_i_PM, tab_i_fe,
+         model_fiber, last_fiber_model_header, fitted_stellar) = result
+        f__w, ef__w = rss_flux[i], rss_eflux[i]
+        if _mem.enabled() and (i % _mem.every() == 0 or i+1 == nspec):
+            _mem.report(f'before_rss_fiber_{i+1}_of_{nspec}',
+                lists={'output_model': output_model,
+                       'gas_spectra_for_pek': gas_spectra_for_pek,
+                       'tab_rsp': tab_rsp, 'tab_coeffs': tab_coeffs,
+                       'tab_elines': tab_elines, 'tab_PM': tab_PM, 'tab_fe': tab_fe},
+                sps=SPS)
+        if (args.verbose==True):
+            print(f"\n### EL Fitting spaxel {i+1}/{nspec} (ID: {tab_PT['id'][i]})")
+        else:
+            print_progress_bar(i, nspec, label="EL fit progress", bar_width=40)
+
         if _mem.enabled() and (i % _mem.every() == 0 or i+1 == nspec):
             _mem.report(f'after_fit_before_retain_{i+1}_of_{nspec}',
-                arrays={'last_model_hdu': hdu_i_sps[0].data},
+                arrays={'last_model_hdu': model_fiber},
                 lists={'output_model': output_model,
                        'gas_spectra_for_pek': gas_spectra_for_pek,
                        'tab_rsp': tab_rsp, 'tab_PM': tab_PM, 'tab_fe': tab_fe},
@@ -1422,7 +1477,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             diag = compare_halpha_fixed_refined(
                 wl__w,
                 np.asarray(f__w, float) -
-                np.asarray(SPS.spectra['model_ssp_min'], float),
+                np.asarray(fitted_stellar, float),
                 ef__w, LSF_rss[i], v_gas,
                 velocity_range=30.0, sigma_observed=sigma_ha,
                 bad_pixel_mask=bad_pixels[i])
@@ -1434,7 +1489,6 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         tab_fe.append(tab_i_fe)
         # Keep FIT3D/RSP/PEK calculations in their original precision;
         # store each completed MODEL fiber as float32 to halve cube RAM.
-        model_fiber = hdu_i_sps[0].data
         if output_model is None:
             if extra_capacity:
                 model_storage = np.empty(
@@ -1446,10 +1500,10 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         if gas_spectra_for_pek is not None:
             # PEK uses the final stellar model; res_ssp can be stale.
             gas_spectra_for_pek[i] = (np.asarray(f__w, float) -
-                                      np.asarray(SPS.spectra['model_ssp_min'], float))
+                                      np.asarray(fitted_stellar, float))
         if _mem.enabled() and (i % _mem.every() == 0 or i+1 == nspec):
             _mem.report(f'rss_fiber_{i+1}_of_{nspec}',
-                arrays={'last_model_hdu': hdu_i_sps[0].data, 'fitted_flux': f__w,
+                arrays={'last_model_hdu': model_fiber, 'fitted_flux': f__w,
                         'fitted_eflux': ef__w, 'lsf_row': LSF_rss[i]},
                 lists={'output_model': output_model,
                        'gas_spectra_for_pek': gas_spectra_for_pek,
@@ -1606,7 +1660,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             fit_padding=float(getattr(args, 'pek_fit_padding', 20.0)),
             max_cluster_span=float(getattr(args, 'pek_max_cluster_span', 75.0)),
             max_adjacent_distance=float(getattr(args, 'pek_max_adjacent_distance', 25.0)),
-            verbose=args.verbose,
+            verbose=args.verbose, fiber_workers=fiber_workers,
         )
         add_emission_fit_quality(
             tab_PEK, wl__w, gas_spectra_for_pek, pek_model,
@@ -1686,7 +1740,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             tab_el,configured_strong_lines,tab_PT,hdr_flux,args,(tab_fe,tab_PM,tab_PEK),
             multicomp_velocities,multicomp_kinds,multicomp_scores,seeds,el_clusters,
             bounds=primary_bounds,elapsed=stage_times,best_table=tab_best,pilot_qa=rss_pilot_qa,
-            mw_bounds=mw_bounds)
+            mw_bounds=mw_bounds, fiber_np=True, fiber_workers=fiber_workers)
         _mem.report('after_component_loop', arrays={
             'output_model': output_model, 'best_input_gas': best_input_gas,
             'second_model': second_model, 'tab_best': tab_best,
@@ -1808,7 +1862,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
             latest=create_best_emission_model(wl__w,tab_best)
             forced,model,record=step3.forced_fit(
                 wl__w,best_input_gas-latest,rss_eflux,bad_pixels,stage_lsf,
-                tab_PT,tab_el,prior_best,prior_sec,xyz,args)
+                tab_PT,tab_el,prior_best,prior_sec,xyz,args, fiber_workers=fiber_workers)
             step3_info.update(record)
             forced_hdu=step3.status_hdu(forced,'FORCED_SEC')
             step3_hdus.append(forced_hdu)
@@ -2097,11 +2151,11 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     # it now contains the independent, per-line selected BEST gas model.
     if pek_model is not None:
         output_model[7, :, :] = pek_model
-        hdu_i_sps[0].header['NAME7'] = 'gas_model_PEK'
+        last_fiber_model_header['NAME7'] = 'gas_model_PEK'
     if model_storage is not None and output_model.shape[0] == 8:
         output_model = model_storage[:9]
     output_model = adopt_best_model_planes(output_model, gas_model_best, secondary=second_model)
-    hdu_i_sps[0].header['NAME8'] = 'gas_model_best'
+    last_fiber_model_header['NAME8'] = 'gas_model_best'
     # Both gas-model arrays have been consumed by the final MODEL planes.
     # PEK/BEST quality statistics and optional plots were completed above.
     del pek_model, gas_model_best
@@ -2117,7 +2171,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     model_extra_planes = list(step3_planes)
     if second_model is not None:
         model_extra_planes.insert(0, ('gas_model_second', second_model))
-    model_header = hdu_i_sps[0].header
+    model_header = last_fiber_model_header
     _stamp_pilot_header(model_header, args.do_pilot_fit, rss_pilot_qa)
     n_base_planes = output_model.shape[0]
     n_mean_planes = n_base_planes + len(model_extra_planes)
@@ -2218,7 +2272,7 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
         if args.verbose == True:
             print("# Writing output model to FITS file")
         out_file_model = os.path.join(args.output_path, f"{args.label}.model{fits_suffix}")
-        model_header = hdu_i_sps[0].header.copy()
+        model_header = last_fiber_model_header.copy()
         model_header['DAP_VER'] = dap_ver
         model_header['DAP_SHA'] = dap_sha
         model_header['DAP_DATE'] = dap_date

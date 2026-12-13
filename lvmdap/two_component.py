@@ -12,7 +12,7 @@ from lvmdap.multicomp_continuum import line_windows
 from lvmdap.pek_tools import print_progress_bar, _clusters
 from lvmdap.strong_priority import (
     blend_flags, catalog_membership, clear_lines, fixed_group_amplitudes,
-    fit_primary_pm, line_keys, measure_np, set_ratio_flag,
+    fit_primary_pm, line_keys, measure_np, np_group_seed, set_ratio_flag,
 )
 
 
@@ -72,6 +72,18 @@ def pick_cloud_pair(velocities, kinds, scores, seed, wave, lsf, cloud, mw):
     return velocities[j], np.nan, False, False, 0, cloud
 
 
+def primary_component_choice(velocities, kinds, scores, seed, wave, lsf, bounds, mw_bounds):
+    if mw_bounds is None:
+        primary, secondary, only, fallback = pick_pair(
+            velocities, kinds, scores, seed, wave, lsf, bounds)
+        return primary, secondary, only, fallback, 0, bounds
+    return pick_cloud_pair(velocities, kinds, scores, seed, wave, lsf, bounds, mw_bounds)
+
+
+def keep_preliminary_primary(primary, pair, fallback):
+    return not np.isfinite(primary) or (fallback and not pair)
+
+
 def component_bad(wave, lsf, strong, velocity):
     if not np.isfinite(velocity):
         return np.zeros(wave.shape,dtype=bool)
@@ -80,18 +92,22 @@ def component_bad(wave, lsf, strong, velocity):
 
 
 def _np_measure(wave, gas, err, bad, lsf, catalog, velocity, stellar, hdr, args,
-                halfwidth):
+                halfwidth, *, mc_lines=True, direct_names=True):
     from lvmdap.flux_elines_tools import flux_elines_RSS_EW_cl
 
-    hdr=hdr.copy()
-    hdr['NAXIS2']=1
-    data,out=flux_elines_RSS_EW_cl(
+    if not direct_names:
+        hdr = hdr.copy()
+        hdr['NAXIS2'] = 1
+    data, metadata = flux_elines_RSS_EW_cl(
         gas[None],hdr,max(30,int(args.N_MC)),catalog,[velocity],.8,
         eflux__wyx=err[None],flux_ssp__wyx=stellar[None],w_range=args.w_range_FE,
-        sigma_we=1.,template_velocity_range=min(60.,halfwidth),bad_pixel_mask=bad[None])
-    names=[f'{out[f"NAME{k}"]}_{out[f"WAVE{k}"]}'.replace(' ','_')
-           for k in range(data.shape[0])]
-    return Table(data.T,names=names)
+        sigma_we=1.,template_velocity_range=min(60.,halfwidth),bad_pixel_mask=bad[None],
+        _direct_names=direct_names, _mc_lines=mc_lines)
+    names = metadata if direct_names else [
+        f'{metadata[f"NAME{k}"]}_{metadata[f"WAVE{k}"]}'.replace(' ', '_')
+        for k in range(data.shape[0])
+    ]
+    return Table(data.T, names=names)
 
 
 def _linfit(wave, gas, err, bad, lsf, rest, starts, labels, fixed=None, primary_bounds=None, *, flux_lower_nsigma=None):
@@ -198,7 +214,8 @@ def linked_clusters(wave, gas, err, bad, lsf, stellar, catalog, groups,
 
 
 def _fit_sequential_secondary(wave, gas, err, bad, lsf, stellar, catalog,
-                              strong, flag, v, pt, i, hdr, args, only, bounds=None):
+                              strong, flag, v, pt, i, hdr, args, only, bounds=None, *,
+                              intermediate=False, direct_names=True, skip_intermediate_mc=False):
     from lvmdap.pek_tools import fit_pek_rss
 
     keys=line_keys(catalog)
@@ -229,9 +246,13 @@ def _fit_sequential_secondary(wave, gas, err, bad, lsf, stellar, catalog,
                           np.zeros(len(subset),int),{0:anchor},
                           flux_lower_nsigma=flux_lower_nsigma)
                 _store(pek,'_pek',keys,f,subset,stellar,wave)
-        active=_np_measure(wave,gas,err,bad,lsf,cat,anchor[0],stellar,hdr,args,33.)
+        mc_lines = (np.asarray(line_keys(cat)) == 'Halpha_6562.85'
+                    if skip_intermediate_mc and not intermediate else not intermediate)
+        active = _np_measure(wave, gas, err, bad, lsf, cat, anchor[0], stellar, hdr, args, 33.,
+                             mc_lines=mc_lines, direct_names=direct_names)
     else:
-        active=_np_measure(wave,gas,err,bad,lsf,cat,v,stellar,hdr,args,33.)
+        active = _np_measure(wave, gas, err, bad, lsf, cat, v, stellar, hdr, args, 33.,
+                             mc_lines=not intermediate, direct_names=direct_names)
         no_pm=blank_row(pt,i,keys,'_pm')
         out,_=fit_pek_rss(
             gas[None],err[None],[v],[.8],cat,no_pm,active,wl=wave,lsf_spectrum=lsf,
@@ -269,7 +290,8 @@ def lock_halpha_only(np_row, pek, keys, strong):
 
 
 def _primary_sequential(wave, gas, error, lsf, stellar, bad, catalog, groups, pm_groups, strong,
-                        flag, v, pt, index, hdr, args, old, bounds, elapsed):
+                        flag, v, pt, index, hdr, args, old, bounds, elapsed, *,
+                        direct_names=True, skip_intermediate_mc=False):
     from lvmdap.dap_core import fit_rss_pm_clusters
     from lvmdap.pek_tools import fit_pek_rss
 
@@ -281,13 +303,20 @@ def _primary_sequential(wave, gas, error, lsf, stellar, bad, catalog, groups, pm
     started=perf_counter()
     eligible=~flag
     sub=catalog[eligible]
-    active=_np_measure(wave,gas,error,bad,lsf,sub,v,stellar,hdr,args,halfwidth)
+    mc_lines = np.ones(len(catalog), dtype=bool)
+    if skip_intermediate_mc:
+        for group in groups:
+            if np_group_seed(strong[group], flag[group]).any():
+                mc_lines[group] = False
+    active = _np_measure(wave, gas, error, bad, lsf, sub, v, stellar, hdr, args, halfwidth,
+                         mc_lines=mc_lines[eligible], direct_names=direct_names)
     for name in active.colnames:
         if name in row.colnames: row[name]=active[name]
     elapsed['primary_NP']+=perf_counter()-started
     started=perf_counter()
     groups_cat=[catalog[g] for g in groups]
-    row=measure_np(hdr,gas,error,stellar,bad,catalog,groups_cat,strong,flag,v,halfwidth,args,row)
+    row = measure_np(hdr, gas, error, stellar, bad, catalog, groups_cat, strong, flag,
+                     v, halfwidth, args, row, direct_names=direct_names)
     elapsed['primary_B3']+=perf_counter()-started
     started=perf_counter()
     pm_catalog=[catalog[g] for g in pm_groups]
@@ -415,7 +444,7 @@ def subtract_component(wave, observed, error, bad, row, keys, groups, *, qa=None
 
 
 def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, pt,
-                      hdr, args, primary_tables, velocities, kinds, scores, seeds, el_clusters, bounds=(-np.inf,np.inf), elapsed=None, *, best_table=None, pilot_qa=None, mw_bounds=None):
+                      hdr, args, primary_tables, velocities, kinds, scores, seeds, el_clusters, bounds=(-np.inf,np.inf), elapsed=None, *, best_table=None, pilot_qa=None, mw_bounds=None, fiber_np=False, fiber_workers=1):
     """Replace qualifying primary fibers and create sparse secondary tables.
 
     With best_table, update it in place and return the changed-row count.
@@ -435,6 +464,7 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
     index={k:i for i,k in enumerate(keys)}
     pm_groups=[[index[k] for k in line_keys(g)] for g in el_clusters]
     joint=args.multicomp_fit_mode=='joint'
+    skip_intermediate_mc = fiber_np and args.secondary and not joint
     do_pilot_fit = resolve_pilot_fit(getattr(args, 'do_pilot_fit', False))
     pilot_count = 0
     retain_partial = str(getattr(args, 'retain_partial', True)).lower() == 'true'
@@ -461,19 +491,15 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
     model=np.zeros_like(gas,dtype=np.float32) if args.secondary else None
     totals=np.zeros(len(catalog),int)
     suffixes=('','_pm','_pek')
-    for i in range(len(pt)):
-        print_progress_bar(i,len(pt),label='Stage 1 gas-component fits')
+    def fit_component_fiber(i):
+        timing = defaultdict(float)
+        subtraction_counts = Counter()
         inst=lsf[i]
-        fit_bounds = bounds
-        if mw_bounds is None:
-            p,s,only,fallback=pick_pair(velocities[i],kinds[i],scores[i],seeds[i],wave,inst,bounds)
-        else:
-            p,s,only,fallback,mw_component[i],fit_bounds = pick_cloud_pair(
-                velocities[i],kinds[i],scores[i],seeds[i],wave,inst,bounds,mw_bounds)
-        fallback_rows[i]=fallback
+        p, s, only, fallback, identity, fit_bounds = primary_component_choice(
+            velocities[i], kinds[i], scores[i], seeds[i], wave, inst, bounds, mw_bounds)
         pair=args.secondary and np.isfinite(s)
-        secondary_bounds = mw_bounds if mw_component[i] == 2 else None
-        if not np.isfinite(p) or (fallback and not pair):
+        secondary_bounds = mw_bounds if identity == 2 else None
+        if keep_preliminary_primary(p, pair, fallback):
             # Keep the legacy fit when no secondary needs to be separated.
             # Undefined or out-of-prior kinematics cannot be reclassified as
             # primary merely because another estimator reported them.
@@ -485,39 +511,36 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
                 from lvmdap.strong_priority import heii_ratio_limit
                 changed |= bool(np.any(heii_ratio_limit(row,suffix,ratio)))
                 changed |= _remove_outside_prior(row,keys,suffix,fit_bounds)
-            if changed:
-                best0 = _best(wave,gas[i],error[i],bad[i],catalog,pm_groups,
-                              flag,rows,ratio,priority,retain_partial=retain_partial)
-                save_primary(i, best0)
-                for dst,src in zip(primary_tables,rows):
-                    for key in src.colnames:
-                        if key not in dst.colnames: dst[key]=np.zeros(len(pt),dtype=src[key].dtype)
-                        dst[key][i]=src[key][0]
-            elapsed['fallback_BEST_and_limits']+=perf_counter()-started
-            continue
+            best0 = (_best(wave,gas[i],error[i],bad[i],catalog,pm_groups,
+                           flag,rows,ratio,priority,retain_partial=retain_partial)
+                     if changed else None)
+            timing['fallback_BEST_and_limits'] += perf_counter() - started
+            return rows if changed else None, best0, None, fallback, identity, None, timing, subtraction_counts, False
         flags=[]
         for v in (p,s):
             f=np.zeros(len(catalog),bool)
             f[~strong]=blend_flags(wave,inst,rest[~strong],strong_cat['wl'],v,velocities[i])
             flags.append(f)
         flags = np.asarray(flags, dtype=bool)
-        totals+=flags[0].astype(int)
-        if pair: totals+=flags[1]
+        blend_counts = flags[0].astype(int)
+        if pair:
+            blend_counts += flags[1]
         old=tuple(tab[i:i+1] for tab in primary_tables)
         joint_pair=pair and joint and not fallback
         p_bad = s_bad = bad[i]
         p_error = s_error = error[i]
         rows0=None
         overlap=None
+        pilot = False
         if joint_pair:
             data_rows=[]
             for suffix in suffixes:
                 data_rows.append([blank_row(pt,i,keys,suffix),blank_row(pt,i,keys,suffix)])
             # PM and PEK use the shared linked engine in the joint Stage 1 arm.
             linked_clusters(wave,gas[i],error[i],bad[i],inst,stellar[i],catalog,
-                            pm_groups,strong,flags,[p,s],data_rows[1],'_pm',only,bounds,elapsed)
+                            pm_groups,strong,flags,[p,s],data_rows[1],'_pm',only,bounds,timing)
             linked_clusters(wave,gas[i],error[i],bad[i],inst,stellar[i],catalog,
-                            groups,strong,flags,[p,s],data_rows[2],'_pek',only,bounds,elapsed)
+                            groups,strong,flags,[p,s],data_rows[2],'_pek',only,bounds,timing)
             started=perf_counter()
             overlap=np.zeros(len(keys),bool)
             for c,v in enumerate((p,s)):
@@ -549,10 +572,11 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
                             w,_=weighted_np_velocity(data_rows[0][c], [keys[k] for k in group if strong[k]])
                             if np.isfinite(w[0]): v_window=w[0]
                         np_one=_np_measure(wave,residual,error[i],bad[i]|own_masks,inst,
-                                           catalog[j:j+1],v_window,stellar[i],hdr,args,33.)
+                                           catalog[j:j+1],v_window,stellar[i],hdr,args,33.,
+                                           direct_names=fiber_np)
                         for name in np_one.colnames:
                             data_rows[0][c][name]=np_one[name]
-            elapsed['joint_NP']+=perf_counter()-started
+            timing['joint_NP']+=perf_counter()-started
             rows0=tuple(method[0] for method in data_rows)
             rows1=tuple(method[1] for method in data_rows)
             if only:
@@ -564,10 +588,11 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
         else:
             best0_input = gas[i]
             if pair and do_pilot_fit:
-                pilot_count += 1
+                pilot = True
                 initial_np, initial_pek = _fit_sequential_secondary(
                     wave, gas[i], error[i], s_bad, inst, stellar[i], catalog, strong,
-                    flags[1], s, pt, i, hdr, args, only, bounds=secondary_bounds)
+                    flags[1], s, pt, i, hdr, args, only, bounds=secondary_bounds,
+                    intermediate=skip_intermediate_mc, direct_names=fiber_np)
                 if secondary_bounds is not None:
                     _remove_outside_prior(initial_np, keys, '', secondary_bounds)
                     _remove_outside_prior(initial_pek, keys, '_pek', secondary_bounds)
@@ -576,39 +601,28 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
                     wave, gas[i], error[i], s_bad, catalog, pm_groups, excluded,
                     (initial_np, None, initial_pek), ratio, priority, retain_partial=retain_partial)
                 best0_input, p_error = subtract_component(
-                    wave, gas[i], error[i], p_bad, initial_best, keys, groups, qa=subtraction_qa)
+                    wave, gas[i], error[i], p_bad, initial_best, keys, groups, qa=subtraction_counts)
             rows0=_primary_sequential(wave,best0_input,p_error,inst,stellar[i],p_bad,
-                catalog,groups,pm_groups,strong,flags[0],p,pt,i,hdr,args,old,fit_bounds,elapsed)
+                catalog,groups,pm_groups,strong,flags[0],p,pt,i,hdr,args,old,fit_bounds,timing,
+                direct_names=fiber_np, skip_intermediate_mc=skip_intermediate_mc)
         started=perf_counter()
         for table,suffix in zip(rows0,suffixes):
             _remove_outside_prior(table,keys,suffix,fit_bounds)
         best0=_best(wave,best0_input,p_error,p_bad,catalog,pm_groups,flags[0],rows0,ratio,priority,
                     retain_partial=retain_partial)
-        elapsed['primary_BEST']+=perf_counter()-started
-        for name,suffix,dst,src in zip(('NP','PM','PEK'),suffixes,primary_tables,rows0):
-            for key in src.colnames:
-                if key not in dst.colnames: dst[key]=np.zeros(len(pt),dtype=src[key].dtype)
-                dst[key][i]=src[key][0]
+        timing['primary_BEST']+=perf_counter()-started
         for j in np.flatnonzero(~strong):
             best0[f'blend_{keys[j]}']=[flags[0][j]]
-        save_primary(i, best0)
-        if not pair: continue
-        trace_secondary = _mem.enabled() and (
-            not secondary_tables or secondary_tables['BEST'].memory_summary()['rows'] % _mem.every() == 0)
-        if trace_secondary:
-            _mem.report(f'before_secondary_fiber_{i+1}', arrays={
-                'gas': gas, 'error': error, 'lsf': lsf, 'stellar': stellar, 'bad': bad,
-                'secondary_model': model, 'current_primary_BEST': best0,
-                'primary_NP': primary_tables[0], 'primary_PM': primary_tables[1],
-                'primary_PEK': primary_tables[2],
-            }, lists=secondary_tables)
+        if not pair:
+            return rows0, best0, None, fallback, identity, blend_counts, timing, subtraction_counts, pilot
         started=perf_counter()
         if not joint_pair:
             best1_input, s_error = subtract_component(
-                wave, gas[i], error[i], s_bad, best0, keys, groups, qa=subtraction_qa)
+                wave, gas[i], error[i], s_bad, best0, keys, groups, qa=subtraction_counts)
             np_second,pek_second=_fit_sequential_secondary(
                 wave,best1_input,s_error,s_bad,inst,stellar[i],catalog,strong,flags[1],s,
-                pt,i,hdr,args,only,bounds=secondary_bounds)
+                pt,i,hdr,args,only,bounds=secondary_bounds,
+                direct_names=fiber_np, skip_intermediate_mc=skip_intermediate_mc)
             pm_second=blank_row(pt,i,keys,'_pm') if joint else None
             rows1=np_second,pm_second,pek_second
         if secondary_bounds is not None:
@@ -624,25 +638,51 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
             # low-coverage strong line leaves the group unevaluable.
             best1=_best(wave,best1_input,s_error,s_bad,catalog,[[k] for k in range(len(keys))],
                         suppressed,rows1,ratio,priority)
-        detected[i],second_velocity[i],second_only[i]=True,s,only
-        model[i]=create_best_emission_model(wave,best1)[0]
+        fitted_model = create_best_emission_model(wave, best1)[0].astype(np.float32)
+        detected_lines = 0
         for j,key in enumerate(keys):
             if not strong[j]: best1[f'blend_{key}']=[flags[1][j]]
             f,e=best1[f'flux_{key}_best'][0],best1[f'e_flux_{key}_best'][0]
-            nlines[i]+=bool(strong[j] and np.isfinite(f) and np.isfinite(e) and e>0 and f>=3*e)
+            detected_lines += bool(strong[j] and np.isfinite(f) and np.isfinite(e) and e>0 and f>=3*e)
             if overlap is not None: rows1[0][f'np_overlap_{key}']=[overlap[j]]
-        for name,row in zip(('NP','PM','PEK','BEST'),(*rows1,best1)):
+        timing['secondary_loop'] += perf_counter() - started
+        secondary_result = (*rows1, best1), fitted_model, s, only, detected_lines
+        return rows0, best0, secondary_result, fallback, identity, blend_counts, timing, subtraction_counts, pilot
+
+    from lvmdap.fiber_parallel import fiber_results
+
+    for i, result in enumerate(fiber_results(fit_component_fiber, len(pt), fiber_workers, 'component_loop')):
+        print_progress_bar(i, len(pt), label='Stage 1 gas-component fits')
+        rows, best, secondary_result, fallback, identity, blend_counts, timing, counts, pilot = result
+        fallback_rows[i], mw_component[i] = fallback, identity
+        pilot_count += int(pilot)
+        subtraction_qa.update(counts)
+        for stage, seconds in timing.items():
+            elapsed[stage] += seconds
+        if blend_counts is not None:
+            totals += blend_counts
+        if rows is not None:
+            for dst, src in zip(primary_tables, rows):
+                for key in src.colnames:
+                    if key not in dst.colnames:
+                        dst[key] = np.zeros(len(pt), dtype=src[key].dtype)
+                    dst[key][i] = src[key][0]
+            save_primary(i, best)
+        if secondary_result is None:
+            continue
+        rows, fitted_model, second, only, detected_lines = secondary_result
+        detected[i], second_velocity[i], second_only[i] = True, second, only
+        model[i], nlines[i] = fitted_model, detected_lines
+        for name, row in zip(('NP', 'PM', 'PEK', 'BEST'), rows):
             if row is not None:
                 if 'fiberid' in pt.colnames and 'fiberid' not in row.colnames:
-                    row['fiberid']=[pt['fiberid'][i]]
+                    row['fiberid'] = [pt['fiberid'][i]]
                 if name not in secondary_tables:
-                    secondary_tables[name] = TableAccumulator(
-                        batch_size=8, metadata_conflicts='silent')
+                    secondary_tables[name] = TableAccumulator(batch_size=8, metadata_conflicts='silent')
                 secondary_tables[name].append(row)
-        if trace_secondary:
+        if _mem.enabled() and secondary_tables['BEST'].memory_summary()['rows'] % _mem.every() == 0:
             _mem.report(f'after_secondary_fiber_{i+1}', arrays={'secondary_model': model},
                         lists=secondary_tables)
-        elapsed['secondary_loop']+=perf_counter()-started
     if args.secondary and not joint:
         print(f"# Component subtraction: {subtraction_qa['lines_missing_errors']} line uses "
               f"with incomplete errors; {subtraction_qa['pek_diagonal_groups']} PEK group "

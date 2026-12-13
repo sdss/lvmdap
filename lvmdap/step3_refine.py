@@ -307,7 +307,7 @@ def _forced_catalog(catalog):
     return catalog[indices]
 
 
-def forced_fit(w,res,e,bad,lsf,pt,catalog,p,s,xyz,args):
+def forced_fit(w,res,e,bad,lsf,pt,catalog,p,s,xyz,args, *, fiber_workers=1):
     """Forced signed line fluxes and conditional, null-calibrated uncertainties."""
     from lvmdap.strong_priority import line_keys
     cat=_forced_catalog(catalog)
@@ -344,26 +344,34 @@ def forced_fit(w,res,e,bad,lsf,pt,catalog,p,s,xyz,args):
         null_grid=w[(w>=6450)&(w<=6700)]
         if len(sky):
             null_grid=null_grid[np.min(abs(null_grid[:,None]-sky),axis=1)>5]
-        for i in range(n):
+        from lvmdap.fiber_parallel import fiber_results
+
+        def fit_forced_fiber(i):
             centers=rest*(1+vel[i]/C)
             widths=np.maximum(np.interp(centers,w,lsf[i]),disp[i])
-            flux[i],error[i],pixels[i]=_fit_fixed(w,res[i],e[i],bad[i],centers,widths)
-            ok=np.isfinite(flux[i])
-            if not np.any(ok):
-                status[i]=-1
-            else:
-                model[i]=profiles(w,centers[ok],widths[ok])@flux[i,ok]
+            fitted, uncertainty, n_pixels = _fit_fixed(w,res[i],e[i],bad[i],centers,widths)
+            ok=np.isfinite(fitted)
+            row_model = profiles(w,centers[ok],widths[ok]) @ fitted[ok] if ok.any() else None
             primary_centers=rest*(1+p[0,i]/C)
             primary_width=np.maximum(np.interp(primary_centers,w,lsf[i]),p[4,i])
-            if not np.isfinite(primary_width).all():
-                continue
-            exclude=np.r_[centers,primary_centers]
-            extents=np.r_[widths,primary_width]
-            available=np.all(abs(null_grid[:,None]-exclude)>4+3*extents,axis=1)
-            nc=null_grid[available]
-            nw=np.maximum(np.interp(nc,w,lsf[i]),disp[i])
-            nf,ne,_=_fit_fixed(w,res[i],e[i],bad[i],nc,nw)
-            null.extend((nf/ne)[np.isfinite(nf)&(ne>0)])
+            null_samples = ()
+            if np.isfinite(primary_width).all():
+                exclude=np.r_[centers,primary_centers]
+                extents=np.r_[widths,primary_width]
+                available=np.all(abs(null_grid[:,None]-exclude)>4+3*extents,axis=1)
+                nc=null_grid[available]
+                nw=np.maximum(np.interp(nc,w,lsf[i]),disp[i])
+                nf,ne,_=_fit_fixed(w,res[i],e[i],bad[i],nc,nw)
+                null_samples = (nf/ne)[np.isfinite(nf)&(ne>0)]
+            return fitted, uncertainty, n_pixels, row_model, null_samples
+
+        for i, result in enumerate(fiber_results(fit_forced_fiber, n, fiber_workers, 'forced_secondary')):
+            flux[i], error[i], pixels[i], row_model, null_samples = result
+            if row_model is None:
+                status[i] = -1
+            else:
+                model[i] = row_model
+            null.extend(null_samples)
     scale=np.nan
     if len(null)>=100:
         x=np.asarray(null)
