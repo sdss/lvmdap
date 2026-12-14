@@ -178,7 +178,7 @@ The gas velocity prepass seeds parametric (PM), nonparametric (NP), and constrai
 | YAML key | Default | Role |
 | --- | --- | --- |
 | `gas_map_enabled` | `true` | Run the gas-velocity prepass |
-| `gas_map_fixed_velocity` | `true` | Use the fixed-velocity gas fitting mode when the prepass supplies a velocity |
+| `gas_map_fixed_velocity` | `false` | Use the fixed-velocity gas fitting mode when the prepass supplies a velocity |
 | `gas_map_wave_min`, `gas_map_wave_max`, `gas_map_padding` | `6548.05`, `6730.82`, `60.0` Å | Configure the prepass wavelength interval and padding |
 | `gas_map_velocity_half_range_kms` | `300.0` | Discovery half-range in km/s |
 | `gas_map_sn_cut`, `gas_map_min_matches`, `gas_map_peak_threshold` | `5.0`, `2`, `2.0` | Control matched-line significance, count, and peak finding |
@@ -232,23 +232,28 @@ the selected estimator's measurements and its existing common-pixel scoring.
 - The source checkout includes `cmdline_tools/LVMview_DAP_model.py` for model spectra and `cmdline_tools/LVMcompare_two_DAP_files.py` for product comparisons. Run each script with `--help` for usage.
 - `lvm-dap-conf-v120` and `lvm-dap-outdate` are legacy entry points. Auxiliary commands include `lvm-dap-cube2map`, `lvm-dap-gas-cube-extractor`, `lvm-dap-preprocess-muse`, `lvm-dap-preprocess-manga`, and `lvm-dap-mwm-dap`. `lvm-dap-coadd-cubes` and `lvm-dap-clean-outputs` were removed in 2.1.5. See their command-specific help.
 
-## Running one exposure with the survey configuration (2.1.5)
+## Run a binned exposure with the survey configuration (2.1.5)
 
-`lvm-dap-run` runs one LVM exposure locally with the configuration and rules of the survey runs:
+This example requires the separately distributed binned DR20 frame `lvmSFrame-bin-00004297.fits` (22.1 MiB). Place it in `bin_v1.2.0/` and run the command from the root of your checkout. Put the two [DESI RSP templates](https://doi.org/10.5281/zenodo.24582771) in `desi_rsp_48/`. If you already downloaded them for the RSS quickstart, replace `desi_rsp_48/` with `../lvmdap-example/run/rsp/` in both paths.
 
 ```bash
-lvm-dap-run lvmSFrame-00003489.fits run-3489 \
-  --rsp-file desi-d48ts-obs-cl-342.fits --rsp-nl-file desi-d48ts-obs-cl-36.fits \
-  --output-path out/3489 --gaia-cache-dir gaia_cache --fiber-workers 4
+lvm-dap-run bin_v1.2.0/lvmSFrame-bin-00004297.fits bin215-00004297 \
+    --rsp-file desi_rsp_48/desi-d48ts-obs-cl-342.fits \
+    --rsp-nl-file desi_rsp_48/desi-d48ts-obs-cl-36.fits \
+    --gaia-cache-dir gaia_cache \
+    --output-path knox/run_215_bin/00004297 \
+    --fiber-workers 4 --output-profile compact
 ```
 
-It copies the survey configuration `_legacy/lvm-dap_SN5_general_2.1.5.yaml` (or `--yaml FILE`) with the local paths, runs `lvm-dap-yaml-set-z`, classifies the pointing with `lvm-dap-pointing-type`, and runs `lvm-dap-conf`:
+The compact DAP and MODEL files go into `knox/run_215_bin/00004297/`. The runner looks for a matching Gaia catalogue in `gaia_cache/` and queries the Gaia archive on a cache miss.
+
+`lvm-dap-run` copies the survey configuration `_legacy/lvm-dap_SN5_general_2.1.5.yaml` (or `--yaml FILE`) with the local paths, runs `lvm-dap-yaml-set-z`, classifies the pointing with `lvm-dap-pointing-type`, and runs `lvm-dap-conf`:
 
 - **Magellanic Clouds** (LMC, SMC, Magellanic Bridge footprints): Gaia star cleaning is switched on (`gaia_star_cleaning: true`); fibers with a Milky Way Gaia star are cleaned before the fiber fits.
 - **Local Volume galaxies:** a galaxy with |z| < 0.0129 within the field, from the look-up table `_legacy/lvm_LV_galaxies.csv` or from SIMBAD/NED (lowest |z|; new galaxies are added to the table). The exposure is analysed twice: the first pass is kept as `preliminar_*`, and the official `LABEL.dap.fits.gz` is the refit of the galaxy (`C01`) with the Milky Way of the first pass as `C02` (`MWRESULT = 2`). In the official MODEL file the original spectrum is the observed one.
 - **Other pointings:** standard analysis. If SIMBAD/NED cannot be reached and the table has no match, the pointing is analysed as an ordinary one and the DAP header records `PNTNOTE`.
 
-`--fiber-workers N` (or YAML `fiber_workers`; default `SLURM_CPUS_PER_TASK`, otherwise 1) fits the fibers in N processes; the results do not depend on N. The Local Volume tools need `astroquery`.
+`lvm-dap-run` defaults to one worker. Use `--fiber-workers N` to fit fibers in N processes. The Local Volume tools need `astroquery`.
 
 Other 2.1.5 changes: NumPy 2 support; NP Monte Carlo errors only for the delivered measurements (formula errors in the first pass); products of 2.1.3 and later read by `read_DAP_file`; the code commit recorded in `DAP_SHA`; a sky-line list derived from v1.4.0-alpha sky spectra (`_legacy/emission_lines_sky.LVM`); the region file `_legacy/gas_regions.yaml`.
 
