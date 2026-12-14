@@ -4,10 +4,10 @@ LVM-DAP analyzes spectra from the SDSS-V Local Volume Mapper. It fits the integr
 
 ## Install from source
 
-Use an isolated Python environment. The project's setup example uses Python 3.11. Install pyPipe3D if it is unavailable to your package installer.
+Use an isolated Python environment with Python 3.11 or newer; version 2.1.5 is tested on Python 3.11 and 3.12. `pip` installs all the dependencies (NumPy 2, Astropy 7.2, astroquery and pyPipe3D included).
 
 ```sh
-conda create -n lvmdap python=3.11
+conda create -n lvmdap -c conda-forge python=3.12
 conda activate lvmdap
 git clone https://github.com/sdss/lvmdap.git
 cd lvmdap
@@ -91,7 +91,7 @@ The example YAML includes PEK, sequential two-component fitting, refinement and 
 
 ### Run Gaia foreground matching with a native LVM SFrame
 
-The bundled RSS arrays contain flux and errors without fiber sky positions. For a spatial Gaia match, use a native LVM SFrame with a `SLITMAP`. You can use your own file or download the public DR20 exposure below. The YAML's `ny_range: [0, 2]` still limits the fit to two rows.
+The bundled RSS arrays contain flux and errors without fiber sky positions. For a spatial Gaia match, use a native LVM SFrame with a `SLITMAP`. You can use your own file or download the public DR20 exposure below.
 
 ```sh
 curl --fail --location --output lvmSFrame-00004297.fits \
@@ -99,14 +99,14 @@ curl --fail --location --output lvmSFrame-00004297.fits \
 cp fit.yaml fit-gaia.yaml
 ```
 
-In `fit-gaia.yaml`, set `flux_scaling: 1.0e+16` for the native LVM flux units and `gaia_foreground: true` for Gaia DR4 foreground annotation. Set `use_gaia_vel: true` if you also want the Gaia velocity-map prior. These are separate settings. Keep `gaia_offline: false` for the first query. To reuse an existing catalog without a network connection, set `gaia_offline: true` and retain the same cache directory and query settings.
+In `fit-gaia.yaml`, set `flux_scaling: 1.0e+16` for the native LVM flux units, `ny_range: [2, 4]` to fit the first two science fibers (rows 0 and 1 of an SFrame are a sky and a standard-star fiber, so `[0, 2]` leaves no spectrum to fit), and `gaia_foreground: true` for Gaia DR4 foreground annotation. Set `use_gaia_vel: true` if you also want the Gaia velocity-map prior. These are separate settings. Keep `gaia_offline: false` for the first query. To reuse an existing catalog without a network connection, set `gaia_offline: true` and retain the same cache directory and query settings.
 
 ```sh
 lvm-dap-conf lvmSFrame-00004297.fits gaia-compact fit-gaia.yaml --output-profile compact
 lvm-dap-conf lvmSFrame-00004297.fits gaia-full fit-gaia.yaml --output-profile full
 ```
 
-Check `GAIASTAT` in the DAP primary header for the query or cache status. Both profiles include `GAIA_STARS`, `GAIA_FIBER` and the Gaia columns in `PT` when annotation succeeds. The foreground annotation measures contamination without changing the stellar fit.
+Check `GAIASTAT` in the DAP primary header for the query or cache status. If the Gaia archive cannot be reached, the run still completes with `GAIASTAT = failed` and no Gaia annotation. Both profiles include `GAIA_STARS`, `GAIA_FIBER` and the Gaia columns in `PT` when annotation succeeds. The foreground annotation measures contamination without changing the stellar fit.
 
 ### Common YAML settings
 
@@ -141,8 +141,8 @@ Keep hyphens and underscores as shown. Use YAML booleans such as `true` and `fal
 The direct quickstart runs with the redshift settings in the example YAML. For a Gaia-based prior, run these commands from the same work directory after preparing the native-SFrame `fit-gaia.yaml` above. `lvm-dap-yaml-set-z` finds the nearest populated cell in a Gaia radial-velocity map (FITS or ECSV). It uses the good-fiber pointing from the input LVM exposure unless RA and Dec are overridden. For standard LVM SFrames, the default conversion to the observed spectral frame is `v_Gaia - HVCOR`, with HVCOR read from the primary header keyword `HIERARCH WAVE HELIORV_SCI`. The command derives the redshift prior and bounds from the cell velocity and dispersion.
 
 ```sh
-lvm-dap-yaml-set-z --dry-run lvmSFrame-00004297.fits ../_legacy/gaia_rv_map.fits fit-gaia.yaml fit-gaia-prior.yaml
-lvm-dap-yaml-set-z lvmSFrame-00004297.fits ../_legacy/gaia_rv_map.fits fit-gaia.yaml fit-gaia-prior.yaml
+lvm-dap-yaml-set-z --dry-run lvmSFrame-00004297.fits "$lvmdap_checkout/_legacy/gaia_rv_map.fits" fit-gaia.yaml fit-gaia-prior.yaml
+lvm-dap-yaml-set-z lvmSFrame-00004297.fits "$lvmdap_checkout/_legacy/gaia_rv_map.fits" fit-gaia.yaml fit-gaia-prior.yaml
 lvm-dap-conf lvmSFrame-00004297.fits run-4297-gaia fit-gaia-prior.yaml
 ```
 
@@ -284,10 +284,9 @@ the emission-line prepass decomposition width in pixels.
 An explicit `smooth_method: wspline` uses `n_medium` as the residual spline
 scale in Å when supplied. Explicit `smooth_method: spline` and
 `smooth_method: legendre` select the previous residual-continuum methods.
-The weighted spline requires SciPy 1.10 or newer. Check the SciPy version in
-the node environments, including Ofelia's non-conda environment, before installing.
+The weighted spline requires SciPy 1.10 or newer, which `pip install .` provides.
 
-### Two-component RSS fitting in 2.1.0
+### Two-component RSS fitting
 
 For a two-component run, enable `multicomp_continuum_mask`, `secondary`,
 and `multicomp_refine` and use `multicomp_fit_mode: sequential`.
@@ -301,19 +300,7 @@ allows local scoring of measurements when the group has no winner. This
 setting is independent of joint refinement. Set it to false for legacy BEST
 selection. The effective value is in INFO and the FITS `RETPART` header.
 
-### 2.1.0rc1 installation and joint-fit errors
-
-Before installing, check SciPy and NumPy on every node, including Ofelia's
-non-conda environment.
-
-```bash
-python -c "import scipy, numpy; print(scipy.__version__, numpy.__version__)"
-```
-
-The weighted residual spline requires SciPy ≥ 1.10. A normal `pip install .`
-resolves package dependencies. An install using `--no-deps` uses the versions
-already installed. Use Conda to update the binary dependencies in a Conda
-environment. The Poetry lock declares the resolved versions.
+### Joint-fit errors
 
 For refined lines, the reported joint errors use the analytic Gaussian
 expressions with noise scaled by the measured cluster residual. For
