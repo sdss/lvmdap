@@ -1967,6 +1967,8 @@ def _run_dap_yaml(cmd_args):
     hdr_0['SPLITRI'] = (FIT_QUALITY_W_RI, 'R/I table wavelength boundary [A]')
     hdr_0['RETPART'] = (args.retain_partial, 'BEST allows partial groups')
     hdr_0['DAP_SHA'] = dap_sha
+    if getattr(args, 'pointing_note', None):
+        hdr_0['PNTNOTE'] = (str(args.pointing_note)[:68], 'Pointing classification note')
     hdr_0['dap_ver']=dap_ver
     hdr_0['dap_date']=dap_date   
     if secondary:

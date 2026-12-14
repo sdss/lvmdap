@@ -205,7 +205,7 @@ def write_clean_frame(original, destination, pt, flux, error, wave, nx_range, ny
         hdus.writeto(destination, overwrite=True)
 
 
-def archive_mw_component(source, dap_path, model_path, component, pt, mw_model,
+def archive_mw_component(source, dap_path, model_path, component, pt, observed, mw_model,
                          model_rows, source_model_header):
     """Append the subtracted first-pass MW data to the completed LV refit."""
     component_suffix = f'_C{component:02d}'
@@ -257,9 +257,15 @@ def archive_mw_component(source, dap_path, model_path, component, pt, mw_model,
                     for key in ('CRVAL1', 'CRPIX1', 'CDELT1', 'CTYPE1', 'CUNIT1', 'BUNIT'))):
             raise ValueError('First-pass and LV refit MODEL grids or units differ')
         nplanes = len(image.data)
-        if any(image.header.get(f'NAME{i}') == model_name for i in range(nplanes)):
+        planes = {image.header.get(f'NAME{i}'): i for i in range(nplanes)}
+        if model_name in planes:
             raise ValueError(f'LV refit MODEL already contains {model_name}')
-        image.data = np.concatenate((image.data, mw_model[order][None]), axis=0)
+        data = np.concatenate((image.data, mw_model[order][None]), axis=0)
+        data[planes['org_spec']] = observed[order]
+        if 'res_joint_spec' in planes:
+            data[planes['res_joint_spec']] = (
+                data[planes['org_spec']] - data[planes['mod_joint_spec']] - data[nplanes])
+        image.data = data
         image.header[f'NAME{nplanes}'] = model_name
         image.header[f'CONTENT{nplanes}'] = (model_name, 'Contents of this MODEL plane')
         for product in (dap, model):
@@ -377,7 +383,7 @@ def main(argv=None):
     refit_suffix = '.fits.gz' if str_to_bool(yaml_config.get('gzip', False)) else '.fits'
     archive_mw_component(args.dap_file, out / f'{label}.dap{refit_suffix}',
                          out / f'{label}.model{refit_suffix}', component, pt,
-                         mw_model, model_rows, header)
+                         observed, mw_model, model_rows, header)
     return 0
 
 

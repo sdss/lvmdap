@@ -54,7 +54,7 @@ def in_table(rows, pointing, radius, z_max):
     if not candidates:
         return None
     ra, dec, redshift, names = zip(*candidates)
-    within = pointing.separation(SkyCoord(ra, dec, unit=u.deg)).deg <= radius
+    within = pointing.separation(SkyCoord(np.asarray(ra, float), np.asarray(dec, float), unit=u.deg)).deg <= radius
     matches = np.flatnonzero(within)
     if not matches.size:
         return None
@@ -161,6 +161,7 @@ def main(argv=None):
         result = classify(header, args.catalog_cache.expanduser(), radius, args.z_max)
     except (DALServiceError, RequestException, QueryTimeout, RemoteServiceError) as exc:
         print(f'lvm-dap-pointing-type: SIMBAD/NED lookup failed: {exc}', file=sys.stderr)
-        return 3
+        result = other_result('none')
+        result['note'] = 'No LV table match; SIMBAD/NED unavailable; run as MW'
     print(json.dumps(result, allow_nan=False))
     return 0

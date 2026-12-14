@@ -44,13 +44,18 @@ def write_exposure_catalog(catalog, destination, header):
         writer.writerow(row)
 
 
-def run_prepared(lvm_file, label, target_yaml, output, catalog, lv, profile, workers, env):
+def run_prepared(lvm_file, label, target_yaml, output, catalog, lv, profile, workers, env,
+                 *, pointing_note=None):
     """Run the DAP stages for a YAML already prepared by set-z."""
     bin_dir = Path(sys.executable).parent
     with target_yaml.open() as stream:
         config = yaml.safe_load(stream)
-    if config.get('gas_prior_source') in CLOUDS:
+    cloud = config.get('gas_prior_source') in CLOUDS
+    if cloud:
         config['gaia_star_cleaning'] = True
+    if pointing_note:
+        config['pointing_note'] = pointing_note
+    if cloud or pointing_note:
         write_yaml(target_yaml, config)
         lv = False
     if lv:
@@ -158,6 +163,7 @@ def main(argv=None):
         target = yaml.safe_load(stream)
     catalog = args.catalog_cache.expanduser().resolve()
     lv = False
+    pointing_note = None
     if target.get('gas_prior_source') not in CLOUDS:
         pointing = [str(bin_dir / 'lvm-dap-pointing-type'), lvm_file,
                     '--catalog-cache', str(catalog)]
@@ -166,6 +172,8 @@ def main(argv=None):
         classified = subprocess.run(pointing, env=env, stdout=subprocess.PIPE, text=True)
         if classified.returncode:
             return classified.returncode
-        lv = json.loads(classified.stdout)['type'] == 'lv'
+        classification = json.loads(classified.stdout)
+        lv = classification['type'] == 'lv'
+        pointing_note = classification.get('note')
     return run_prepared(lvm_file, args.label, target_yaml, output, catalog, lv,
-                        args.output_profile, args.fiber_workers, env)
+                        args.output_profile, args.fiber_workers, env, pointing_note=pointing_note)
