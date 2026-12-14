@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
 
+"""Derive redshift settings for an LVM exposure.
+
+Set-z reads the pointing and Gaia velocity information and writes the derived priors
+into an exposure YAML file.
+"""
+
 import sys, os
 os.environ["OMP_NUM_THREADS"] = "1" # export OMP_NUM_THREADS=1
 os.environ["OPENBLAS_NUM_THREADS"] = "1" # export OPENBLAS_NUM_THREADS=1
@@ -39,7 +45,39 @@ HVCOR_KEY = "HIERARCH WAVE HELIORV_SCI"
 
 
 def gas_region_prior(rules, ra, dec, gaia_velocity, gaia_sigma, correction):
-  """Return the observed gas center, half-width, and its source."""
+  """Return the observed gas center, half-width, and its source.
+
+  The redshift configuration command converts the selected regional or Gaia prior to the
+  observed frame.
+
+  Parameters
+  ----------
+  rules : sequence
+      Region definitions for assigning gas velocity priors.
+  ra : float or array-like
+      Right ascension in degrees.
+  dec : float or array-like
+      Declination in degrees.
+  gaia_velocity : float
+      Radial velocity from the Gaia map in km/s.
+  gaia_sigma : float
+      Local velocity scatter from the Gaia map in km/s.
+  correction : float
+      Additive velocity correction in km/s to obtain the observed-frame prior.
+
+  Returns
+  -------
+  tuple
+      Observed velocity center and half-width in km/s with prior provenance or foreground
+      limits.
+
+  Raises
+  ------
+  ValueError
+      Reported for ``f"Invalid gas prior in region {region['name']}"``, ``The raw Gaia
+      dispersion is required outside configured gas regions``, ``Invalid default gas
+      window settings``.
+  """
   for region in rules['regions']:
     region_ra, region_dec = np.deg2rad([region['ra_deg'], region['dec_deg']])
     ra_rad, dec_rad = np.deg2rad([ra, dec])
@@ -67,7 +105,32 @@ def gas_region_prior(rules, ra, dec, gaia_velocity, gaia_sigma, correction):
 
 
 def cloud_map_windows(gaia_velocity, gaia_sigma, correction):
-  """Return the Cloud centre and half-width, plus the observed MW limits."""
+  """Return the Cloud centre and half-width, plus the observed MW limits.
+
+  For a Cloud exposure the configuration writer records distinct search ranges for Cloud and
+  foreground emission.
+
+  Parameters
+  ----------
+  gaia_velocity : float
+      Radial velocity from the Gaia map in km/s.
+  gaia_sigma : float
+      Local velocity scatter from the Gaia map in km/s.
+  correction : float
+      Additive velocity correction in km/s to obtain the observed-frame prior.
+
+  Returns
+  -------
+  tuple
+      Observed velocity center and half-width in km/s with prior provenance or foreground
+      limits.
+
+  Raises
+  ------
+  ValueError
+      Reported for ``A finite Gaia velocity and nonnegative dispersion are required for
+      Cloud windows``.
+  """
   if not np.all(np.isfinite([gaia_velocity, gaia_sigma, correction])) or gaia_sigma < 0:
     raise ValueError('A finite Gaia velocity and nonnegative dispersion are required for Cloud windows')
   return (gaia_velocity + correction, float(np.clip(2*gaia_sigma, 40, 100)),
@@ -75,6 +138,22 @@ def cloud_map_windows(gaia_velocity, gaia_sigma, correction):
 
 
 def _no_traceback(type, value, traceback):
+  """The command-line exception hook prints the exception message without expanding the Python
+  stack.
+
+  Parameters
+  ----------
+  type : type
+      Exception class supplied by the interpreter.
+  value : BaseException
+      Exception instance whose message is printed.
+  traceback : types.TracebackType
+      Interpreter traceback omitted from the concise diagnostic.
+
+  Notes
+  -----
+  May print progress, diagnostics, or the result to the terminal.
+  """
   print(value)
 
 
@@ -85,6 +164,29 @@ def _no_traceback(type, value, traceback):
 
 def _main(cmd_args=sys.argv[1:]):
 
+  """The configuration command selects a gas prior from the pointing and updates the exposure
+  YAML.
+
+  Parameters
+  ----------
+  cmd_args : sequence of str or None
+      Command-line tokens to parse, in argument order. Defaults to ``sys.argv[1:]``.
+
+  Returns
+  -------
+  int
+      Zero on normal command completion.
+
+  Raises
+  ------
+  SystemExit
+      Reported for ``f"No good fibres in the PT table of '{lvm_file}'. Pass --ra/--dec
+      explicitly."``.
+
+  Notes
+  -----
+  May print progress, diagnostics, or the result to the terminal.
+  """
   parser = argparse.ArgumentParser(
     description="lvm-dap-set-z LVM_FILE GAIA_RV_MAP.fits CONFIG_IN.YAML CONFIG_OUT.YAML"
   )

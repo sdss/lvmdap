@@ -1,4 +1,8 @@
-"""Resolve the source revision for DAP and record it when building a wheel."""
+"""Resolve the source revision for DAP and record it when building a wheel.
+
+Wheels store the revision selected by the build hook, and source checkouts can report
+their current Git revision.
+"""
 
 from pathlib import Path
 from subprocess import DEVNULL, CalledProcessError, check_output
@@ -8,6 +12,17 @@ SOURCE_ROOT = Path(__file__).resolve().parents[1]
 
 
 def source_git_sha():
+    """Read the short Git revision from the source checkout.
+
+    Returns the revision with a dirty marker for staged or unstaged tracked changes, or
+    None if unavailable.
+
+    Returns
+    -------
+    str or None
+        Short commit SHA with an optional dirty marker, or None when the Git revision
+        cannot be read.
+    """
     if not (SOURCE_ROOT / '.git').exists():
         return None
     try:
@@ -22,6 +37,16 @@ def source_git_sha():
 
 
 def dap_git_sha():
+    """Resolve the revision recorded by DAP products.
+
+    Prefers the source checkout, then the wheel's build stamp, and falls back to the
+    unknown marker.
+
+    Returns
+    -------
+    str
+        Source revision, packaged build revision or the unknown marker.
+    """
     sha = source_git_sha()
     if sha:
         return sha

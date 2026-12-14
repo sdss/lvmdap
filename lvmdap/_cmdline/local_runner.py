@@ -1,4 +1,8 @@
-"""Prepare an exposure YAML with set-z and run LVM-DAP locally."""
+"""Prepare an exposure YAML with set-z and run LVM-DAP locally.
+
+The runner calls set-z, selects the Cloud or Local Volume workflow, and launches the
+DAP in the same environment.
+"""
 
 import argparse
 import csv
@@ -19,16 +23,66 @@ CLOUDS = ('LMC', 'SMC', 'MagBridge')
 
 
 def run_command(command, env):
+    """Print and run a command in the supplied environment.
+
+    Returns the subprocess exit status to the DAP orchestrator.
+
+    Parameters
+    ----------
+    command : sequence
+        Executable and arguments in invocation order.
+    env : dict
+        Environment variables inherited by the subprocess.
+
+    Returns
+    -------
+    int
+        Command exit status, zero for success.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
+    """
     print(shlex.join(command), flush=True)
     return subprocess.run(command, env=env).returncode
 
 
 def write_yaml(path, config):
+    """Write exposure settings to a YAML file.
+
+    Serializes the mapping without sorting its keys.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        File path read or written by this routine.
+    config : dict
+        YAML settings for this exposure.
+    """
     with path.open('w') as stream:
         yaml.safe_dump(config, stream, sort_keys=False)
 
 
 def write_exposure_catalog(catalog, destination, header):
+    """Write the selected Local Volume catalogue row for a refit.
+
+    Matches the exposure number and updates the row's target label for the cleaner.
+
+    Parameters
+    ----------
+    catalog : astropy.table.Table
+        Catalogue whose row and column conventions are used by this routine.
+    destination : str or pathlib.Path
+        File path read or written by this routine.
+    header : astropy.io.fits.Header
+        FITS header to read or update as stated below.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``f'Expected one Local Volume row for exposure {exposure} in
+        {catalog}'``.
+    """
     exposure = str(header.get('EXPOSURE', '')).strip()
     with catalog.open(newline='') as stream:
         reader = csv.DictReader(stream)
@@ -46,7 +100,46 @@ def write_exposure_catalog(catalog, destination, header):
 
 def run_prepared(lvm_file, label, target_yaml, output, catalog, lv, profile, workers, env,
                  *, pointing_note=None):
-    """Run the DAP stages for a YAML already prepared by set-z."""
+    """Run the DAP stages for a YAML already prepared by set-z.
+
+    The local runner launches the first pass and, for Local Volume targets, passes its
+    products to the cleaning command.
+
+    The workflow selects the ordinary pass or preliminary and refit passes, and publishes
+    successful Local Volume products.
+
+    Parameters
+    ----------
+    lvm_file : str or pathlib.Path
+        Input LVM spectral FITS file.
+    label : str
+        Identifier used in diagnostics and output names.
+    target_yaml : str or pathlib.Path
+        Prepared configuration for the current exposure.
+    output : str or pathlib.Path
+        Directory receiving the exposure products.
+    catalog : astropy.table.Table
+        Catalogue whose row and column conventions are used by this routine.
+    lv : bool
+        Run the Local Volume cleaning and refit stage.
+    profile : str
+        Named product profile used when selecting the written fields.
+    workers : int
+        Number of fiber workers passed to the DAP.
+    env : dict
+        Environment variables inherited by the subprocess.
+    pointing_note : str
+        Classification diagnostic recorded as PNTNOTE. Defaults to ``None``.
+
+    Returns
+    -------
+    int
+        Exit status of the DAP or Local Volume workflow.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
+    """
     bin_dir = Path(sys.executable).parent
     with target_yaml.open() as stream:
         config = yaml.safe_load(stream)
@@ -112,6 +205,19 @@ def run_prepared(lvm_file, label, target_yaml, output, catalog, lv, profile, wor
 
 
 def main(argv=None):
+    """The local runner classifies each exposure, prepares its YAML and launches the required
+    fitting and cleaning commands.
+
+    Parameters
+    ----------
+    argv : sequence of str or None
+        Command-line tokens for this invocation. Defaults to ``None``.
+
+    Returns
+    -------
+    int
+        Command exit status, zero for success.
+    """
     root = Path(__file__).resolve().parents[2]
     legacy = root / '_legacy'
     parser = argparse.ArgumentParser(description=__doc__)

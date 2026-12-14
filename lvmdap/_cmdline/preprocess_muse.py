@@ -1,4 +1,10 @@
 
+"""Prepare MUSE inputs for LVM-DAP.
+
+The command transforms the spectral cube and associated errors into the fitting input
+layout.
+"""
+
 from pickle import NONE
 import sys
 import os
@@ -24,9 +30,37 @@ MUSE_SCALE = 0.2
 MUSE_PSF = 1.0
 
 def _no_traceback(type, value, traceback):
+  """The command-line exception hook prints the exception message without expanding the Python
+  stack.
+
+  Parameters
+  ----------
+  type : type
+      Exception class supplied by the interpreter.
+  value : BaseException
+      Exception instance whose message is printed.
+  traceback : types.TracebackType
+      Interpreter traceback omitted from the concise diagnostic.
+
+  Notes
+  -----
+  May print progress, diagnostics, or the result to the terminal.
+  """
   print(value)
 
 def _main(cmd_args=sys.argv[1:]):
+    """The MUSE preprocessing command prepares spectra and spatial associations for the RSS
+    fitting interface.
+
+    Parameters
+    ----------
+    cmd_args : sequence of str or None
+        Command-line tokens to parse, in argument order. Defaults to ``sys.argv[1:]``.
+
+    Notes
+    -----
+    Writes the spatially grouped RSS and associated products in the output directory.
+    """
     parser = argparse.ArgumentParser(
         description="Run RSS preprocessing of MUSE data"
     )

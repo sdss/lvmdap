@@ -1,4 +1,10 @@
 
+"""Fit observed stellar spectra with RSP template combinations.
+
+The synthesis class extends the underlying spectral model to solve for continuum
+kinematics, extinction and stellar weights.
+"""
+
 from fileinput import filename
 import io
 from astropy.table import Table
@@ -29,16 +35,23 @@ from copy import deepcopy
 from scipy.interpolate import interp1d
 
 class StellarSynthesis(StPopSynt):
+    """Model observed spectra with a stellar RSP basis.
+
+    The class extends the underlying synthesis operations with RSP template loading, fit
+    outputs and diagnostics.
+    """
     def __init__(self, config, wavelength, flux, eflux, ssp_file, out_file,
                  ssp_nl_fit_file=None, sigma_inst=None, min=None, max=None,
                  w_min=None, w_max=None, nl_w_min=None, nl_w_max=None,
                  elines_mask_file=None, mask_list=None,
                  R_V=3.1, extlaw='CCM', spec_id=None, guided_errors=None,
                  plot=None, verbose=False, full_verbose=False, ratio_master=None, fit_gas=True):
-        """
-        Instantiates :class: `StPopSynt`.
+        """Instantiates :class: `StPopSynt`.
         Reads the config file and SSP models. Creates all wavelength masks and
         a spectra dictionary used through the fit.
+
+        The synthesis driver initializes the observed spectrum and fit state before loading the
+        stellar libraries.
 
         Parameters
         ----------
@@ -70,16 +83,22 @@ class StellarSynthesis(StPopSynt):
             Instrumental dispersion. Defaults to None.
 
         w_min : int, optional
+            Defaults to ``None``.
 
         w_max : int, optional
+            Defaults to ``None``.
 
         nl_w_min : int, optional
+            Defaults to ``None``.
 
         nl_w_max : int, optional
+            Defaults to ``None``.
 
         elines_mask_file : str, optional
+            Defaults to ``None``.
 
         mask_list : str, optional
+            Defaults to ``None``.
 
         R_V : float, optional
             Selective extinction parameter (roughly "slope"). Default value 3.1.
@@ -106,11 +125,20 @@ class StellarSynthesis(StPopSynt):
 
         verbose : bools, optional
             If True produces a nice text output.
+            Defaults to ``False``.
 
         ratio_master : bool, optional
+            Defaults to ``None``.
 
         fit_gas : bool, optional
+            Defaults to ``True``.
 
+        min : float
+            Lower flux-density limit on the spectrum plot. Defaults to ``None``.
+        max : float
+            Upper flux-density limit on the spectrum plot. Defaults to ``None``.
+        full_verbose : bool
+            Print detailed synthesis progress. Defaults to ``False``.
         """
         self.spec_id = spec_id
         self.fit_gas = fit_gas
@@ -154,6 +182,10 @@ class StellarSynthesis(StPopSynt):
         self.ssp_init()
 
     def _load_ssp_fits(self):
+        """Load the stellar template libraries used by the synthesis fit.
+
+        The method stores them on the instance for nonlinear and full population fitting.
+        """
         self.models = StellarModels(self.filename)
 
         # deprecated the use of self.ssp.
@@ -173,6 +205,20 @@ class StellarSynthesis(StPopSynt):
     # Does not fit, just create a model
     #
     def rsp_model(self,coeffs_input):
+        """Construct the stellar model from supplied RSP coefficients.
+
+        Combines the transformed template arrays with the adopted coefficient vector.
+
+        Parameters
+        ----------
+        coeffs_input : array-like
+            Weight per stellar template in library order.
+
+        Returns
+        -------
+        int
+            Completion indicator after constructing the model.
+        """
         cf = self.config
         models = self.models
 
@@ -242,6 +288,15 @@ class StellarSynthesis(StPopSynt):
     # Looking for the best single RSP that reproduce the spectra
     #
     def rsp_single_fit(self):
+        """Fit an observed spectrum over the individual RSP templates.
+
+        Used for a single-template population solution.
+
+        Returns
+        -------
+        float
+            Chi-square statistic for the selected stellar model.
+        """
         cf = self.config
         models = self.models
 
@@ -374,9 +429,11 @@ class StellarSynthesis(StPopSynt):
     # Fitting several RSPs
     #
     def rsp_fit(self, n_MC=5):
-        """
-        Generates minimal ssp model through a Monte-Carlo search of the coefficients.
+        """Generates minimal ssp model through a Monte-Carlo search of the coefficients.
         I.e. go through fit_WLS_invmat() `n_MC` times (using fit.WLS_invmat_MC).
+
+        The single-spectrum driver fits a stellar mixture when the single-template branch is
+        disabled.
 
         Parameters
         ----------
@@ -387,6 +444,10 @@ class StellarSynthesis(StPopSynt):
         --------
         fit_WLS_invmat() and fit_WLS_invmat_MC()
 
+        Returns
+        -------
+        float
+            Chi-square statistic for the selected stellar model.
         """
         ssp = self.models
         s = self.spectra
@@ -436,8 +497,9 @@ class StellarSynthesis(StPopSynt):
         return chi_sq
 
     def _MC_averages(self):
-        """
-        Calc. of the mean age, metallicity and AV weighted by light and mass.
+        """Calc. of the mean age, metallicity and AV weighted by light and mass.
+
+        Synthesis uses the distribution of fitted weights to summarize the stellar populations.
         """
         ssp = self.models
 
@@ -503,6 +565,19 @@ class StellarSynthesis(StPopSynt):
         self.e_AV_min_mass = np.abs(0.43*e_l_AV_min*self.AV_min_mass)
 
     def output_coeffs_MC_to_screen(self):
+        """Print the RSP Monte Carlo coefficient summaries.
+
+        Formats template and coefficient values for the terminal output.
+
+        Returns
+        -------
+        astropy.table.Table
+            Template coefficient summary displayed by the synthesis fit.
+
+        Notes
+        -----
+        May print progress, diagnostics, or the result to the terminal.
+        """
         cols = 'ID,TEFF,LOGG,META,ALPHAM,COEFF,Min.Coeff,log(M/L),AV,N.Coeff,Err.Coeff'
         fmt_cols = '| {0:^4} | {1:^7} | {2:^7} | {3:^7} | {4:^7} | {5:^6} | {6:^9} | {7:^8} | {8:^4} | {9:^7} | {10:^9} |'
         fmt_numbers = '| {:=04d} | {:=7.4f} | {:=7.4f} | {:=7.4f} | {:=7.4f} | {:=6.4f} | {:=9.4f} | {:=8.4f} | {:=4.2f} | {:=7.4f} | {:=9.4f} | {:=6.4f} | {:=6.4f}'
@@ -546,13 +621,21 @@ class StellarSynthesis(StPopSynt):
         return table
 
     def output_coeffs_MC(self, filename, write_header=True):
-        """
-        Outputs the SSP coefficients table to the screen and to the output file `filename`.
+        """Outputs the SSP coefficients table to the screen and to the output file `filename`.
+
+        The standalone synthesis drivers save one coefficient record per stellar template.
 
         Parameters
         ----------
         filename : str
             The output filename to the coefficients table.
+
+        write_header : bool
+            Emit column headings before the data rows. Defaults to ``True``.
+
+        Notes
+        -----
+        May print progress, diagnostics, or the result to the terminal.
         """
 
         if isinstance(filename, io.TextIOWrapper):
@@ -621,13 +704,14 @@ class StellarSynthesis(StPopSynt):
             f_out_coeffs.close()
 
     def output_coeffs_MC_return(self):
-        """
-        Outputs the SSP coefficients table to the screen and to the output file `filename`.
+        """Return template coefficient columns for the COEFFS extension.
 
-        Parameters
-        ----------
-        filename : str
-            The output filename to the coefficients table.
+        The DAP coefficient table builder consumes these columns directly in memory.
+
+        Returns
+        -------
+        tuple
+            Column labels and corresponding values for the stellar output table.
         """
 
 
@@ -683,13 +767,18 @@ class StellarSynthesis(StPopSynt):
         return cols,a_tbl                        
 
     def _print_header(self, filename):
-        """
-        Writes the main output file header.
+        """Writes the main output file header.
+
+        The text output routine calls this before writing the first stellar fit record.
 
         Parameters
         ----------
         filename : str
             Output filename.
+
+        Notes
+        -----
+        May print progress, diagnostics, or the result to the terminal.
         """
         cf = self.config
         wavenorm = self.ssp.wavenorm
@@ -742,13 +831,24 @@ class StellarSynthesis(StPopSynt):
 
             
     def output(self, filename, write_header=True, block_plot=True):
-        """
-        Summaries the run in a csv file.
+        """Summaries the run in a csv file.
+
+        The standalone drivers serialize stellar fit diagnostics after solving for the template
+        mix.
 
         Parameters
         ----------
         filename : str
             Output filename.
+
+        write_header : bool
+            Emit column headings before the data rows. Defaults to ``True``.
+        block_plot : bool
+            Wait for the figure to close before continuing. Defaults to ``True``.
+
+        Notes
+        -----
+        May print progress, diagnostics, or the result to the terminal.
         """
         cf = self.config
         ssp = self.ssp
@@ -855,13 +955,15 @@ class StellarSynthesis(StPopSynt):
             f_outfile.close()
 
     def output_return(self):
-        """
-        Summaries the run in a csv file.
+        """Return the stellar fit summary fields for the RSP extension.
 
-        Parameters
-        ----------
-        filename : str
-            Output filename.
+        The RSP table builder uses the returned fields to associate stellar properties with the
+        fiber identifier.
+
+        Returns
+        -------
+        tuple
+            Column labels and corresponding values for the stellar output table.
         """
         cf = self.config
         ssp = self.ssp
@@ -915,11 +1017,25 @@ class StellarSynthesis(StPopSynt):
     def non_linear_fit_rsp(self, guide_sigma=False, fit_sigma_rnd=True,
                        sigma_rnd_medres_merit=False, correct_wl_ranges=False):
     # def non_linear_fit(self, guided_sigma=None):
-        """
-        Do the non linear fit in order to find the kinematics parameters and the dust
+        """Do the non linear fit in order to find the kinematics parameters and the dust
         extinction. This procedure uses the set of SSP models, `self.models_nl_fit`.
         At the end will set the first entry to the ssp fit chain with the coefficients
         for the best model after the non-linear fit.
+
+        Not called within lvmdap.
+
+        Parameters
+        ----------
+        guide_sigma : float
+            External stellar velocity dispersion guide in km/s. Defaults to ``False``.
+        fit_sigma_rnd : bool
+            Use a randomized search for stellar velocity dispersion. Defaults to ``True``.
+        sigma_rnd_medres_merit : bool
+            Use the median residual criterion in the randomized broadening search. Defaults to
+            ``False``.
+        correct_wl_ranges : bool
+            Adjust the fitting wavelength intervals during the nonlinear search. Defaults to
+            ``False``.
         """
         cf = self.config
         ssp = self.models_nl_fit
@@ -1009,11 +1125,26 @@ class StellarSynthesis(StPopSynt):
     def non_linear_fit_kin(self, guide_sigma=False, fit_sigma_rnd=True,
                        sigma_rnd_medres_merit=False, correct_wl_ranges=False):
     # def non_linear_fit(self, guided_sigma=None):
-        """
-        Do the non linear fit in order to find the kinematics parameters without the dust
+        """Do the non linear fit in order to find the kinematics parameters without the dust
         extinction. This procedure uses the set of SSP models, `self.models_nl_fit`.
         At the end will set the first entry to the ssp fit chain with the coefficients
         for the best model after the non-linear fit.
+
+        The stellar solver determines broadening and redshift before fitting the full template
+        set.
+
+        Parameters
+        ----------
+        guide_sigma : float
+            External stellar velocity dispersion guide in km/s. Defaults to ``False``.
+        fit_sigma_rnd : bool
+            Use a randomized search for stellar velocity dispersion. Defaults to ``True``.
+        sigma_rnd_medres_merit : bool
+            Use the median residual criterion in the randomized broadening search. Defaults to
+            ``False``.
+        correct_wl_ranges : bool
+            Adjust the fitting wavelength intervals during the nonlinear search. Defaults to
+            ``False``.
         """
         cf = self.config
         nl_w_min=self.nl_w_min
@@ -1125,9 +1256,16 @@ class StellarSynthesis(StPopSynt):
 
     
     def gas_fit_no_rsp(self, ratio=True):
-        """
-        Prepares the observed spectra in order to fit systems of emission lines
+        """Prepares the observed spectra in order to fit systems of emission lines
         to the residual spectra.
+
+        The single-spectrum workflow estimates gas emission without requiring a fitted stellar
+        mixture.
+
+        Parameters
+        ----------
+        ratio : bool
+            Apply a wavelength-dependent continuum ratio correction. Defaults to ``True``.
 
         Attributes
         ----------
@@ -1185,14 +1323,31 @@ class StellarSynthesis(StPopSynt):
 
         
     def SPS_subtract_continuum(self, model, ratio_range=None, ratio_std=None):
-        """
-        Subtract the continuum of `self.spectra['raw_flux']` in order to perform the
+        """Subtract the continuum of `self.spectra['raw_flux']` in order to perform the
         emission-lines fit.
-        
+
+        The gas-only fit removes broad continuum variations before measuring emission features.
+
         Parameters
         ----------
         model : array like
             Fit of the observed spectrum.
+
+        ratio_range : tuple
+            Accepted limits for the continuum ratio. Defaults to ``None``.
+        ratio_std : float
+            Scatter criterion for retaining the continuum ratio. Defaults to ``None``.
+
+        Returns
+        -------
+        array-like
+            Wavelength-dependent multiplicative continuum correction.
+
+        Notes
+        -----
+        The ratio diagnostic writes ``yratio.png``.
+
+        May print progress, diagnostics, or the result to the terminal.
         """
         ratio_range = 0.2 if ratio_range is None else ratio_range
         ratio_std = 0.02 if ratio_std is None else ratio_std
@@ -1278,14 +1433,26 @@ class StellarSynthesis(StPopSynt):
 
 
     def get_ratio(self, model, ratio_range=None, ratio_std=None):
-        """
-        Subtract the continuum of `self.spectra['raw_flux']` in order to perform the
+        """Subtract the continuum of `self.spectra['raw_flux']` in order to perform the
         emission-lines fit.
-        
+
+        The synthesis drivers derive this correction to reconcile the observed continuum with the
+        template shape.
+
         Parameters
         ----------
         model : array like
             Fit of the observed spectrum.
+
+        ratio_range : tuple
+            Accepted limits for the continuum ratio. Defaults to ``None``.
+        ratio_std : float
+            Scatter criterion for retaining the continuum ratio. Defaults to ``None``.
+
+        Returns
+        -------
+        array-like
+            Wavelength-dependent multiplicative continuum correction.
         """
         ratio_range = 0.2 if ratio_range is None else ratio_range
         ratio_std = 0.02 if ratio_std is None else ratio_std

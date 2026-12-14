@@ -1,4 +1,10 @@
 
+"""Prepare MaNGA inputs for LVM-DAP.
+
+The command transforms the spectral and associated data to the layout used by the
+fitting workflow.
+"""
+
 import sys
 import os
 import numpy as np
@@ -31,9 +37,45 @@ ERRORS_RSS_NAME = "e_CS.{}.RSS.fits.gz"
 CS_NAME = "cont_seg.{}.fits.gz"
 
 def _no_traceback(type, value, traceback):
+  """The command-line exception hook prints the exception message without expanding the Python
+  stack.
+
+  Parameters
+  ----------
+  type : type
+      Exception class supplied by the interpreter.
+  value : BaseException
+      Exception instance whose message is printed.
+  traceback : types.TracebackType
+      Interpreter traceback omitted from the concise diagnostic.
+
+  Notes
+  -----
+  May print progress, diagnostics, or the result to the terminal.
+  """
   print(value)
 
 def circle_packing(center, radius, points, centers_precision=2):
+    """Place candidate centres over a circular region.
+
+    Uses the supplied sampling count and coordinate precision.
+
+    Parameters
+    ----------
+    center : tuple
+        Center coordinates in the spatial sampling plane.
+    radius : float
+        Aperture radius in the units of the supplied coordinates.
+    points : array-like
+        Spatial samples to cover with circular apertures.
+    centers_precision : int
+        Precision used to distinguish candidate aperture centers. Defaults to ``2``.
+
+    Returns
+    -------
+    array-like
+        Coordinates of the packed aperture centers.
+    """
     hexagon = patches.RegularPolygon(center, 6, 2*radius, np.pi/2, lw=1, fc="none", ec="0.5")
     points_in_hexagons = hexagon.contains_points(points)
 
@@ -53,6 +95,18 @@ def circle_packing(center, radius, points, centers_precision=2):
     return centers
 
 def _main(cmd_args=sys.argv[1:]):
+    """The MaNGA preprocessing command converts spatially sampled input into spectra for
+    synthesis.
+
+    Parameters
+    ----------
+    cmd_args : sequence of str or None
+        Command-line tokens to parse, in argument order. Defaults to ``sys.argv[1:]``.
+
+    Notes
+    -----
+    Writes the binned spectra and associated errors in the output directory.
+    """
     parser = argparse.ArgumentParser(
         description="Run RSS preprocessing of MUSE data"
     )

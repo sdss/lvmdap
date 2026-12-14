@@ -1,4 +1,10 @@
 
+"""Read, configure and install user-level DAP configuration files.
+
+Configuration helpers handle YAML settings and output path conventions used by
+command-line tools.
+"""
+
 from os.path import isfile
 
 
@@ -8,11 +14,56 @@ from lvmdap.pyFIT3D.common.auto_ssp_tools import ConfigAutoSSP
 from lvmdap.pyFIT3D.common.gas_tools import ConfigEmissionModel
 
 class ConfigRSP(ConfigAutoSSP):
+    """Represent the continuum-fitting configuration for RSP synthesis.
+
+    The class extends the automatic fit settings with the RSP-specific options used by the
+    DAP.
+    """
     def __init__(self, config_file,
                  redshift_set=None, sigma_set=None, AV_set=None,
                  w_min=None, w_max=None, nl_w_min=None, nl_w_max=None,
                  mask_list=None, elines_mask_file=None,
                  sigma_inst=None, verbose=False, gas_fit=True, *, lvmdap_dir=None):
+        """Initialize the RSP fit settings from a configuration file.
+
+        Stores wavelength cuts and fitting switches before loading the configuration.
+
+        Parameters
+        ----------
+        config_file : str or pathlib.Path
+            Synthesis configuration defining fit limits and emission systems.
+        redshift_set : tuple
+            Initial redshift z, search step and lower and upper redshift bounds. Defaults to
+            ``None``.
+        sigma_set : tuple
+            Initial stellar velocity sigma, step and lower and upper limits in km/s. Defaults to
+            ``None``.
+        AV_set : tuple
+            Starting V-band attenuation, search step and lower and upper limits in magnitudes.
+            Defaults to ``None``.
+        w_min : float
+            Blue limit of the fitting interval in observed Å. Defaults to ``None``.
+        w_max : float
+            Red limit of the fitting interval in observed Å. Defaults to ``None``.
+        nl_w_min : float
+            Blue limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.
+        nl_w_max : float
+            Red limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.
+        mask_list : str or pathlib.Path
+            File defining wavelength intervals excluded from the fit. Defaults to ``None``.
+        elines_mask_file : str or pathlib.Path
+            Emission-line catalogue used to exclude gas features from the stellar fit. Defaults to
+            ``None``.
+        sigma_inst : float
+            Instrumental Gaussian wavelength sigma, in the units of the wavelength grid.
+            Defaults to ``None``.
+        verbose : bool
+            Enable additional diagnostic output. Defaults to ``False``.
+        gas_fit : bool
+            Include emission systems in the fit. Defaults to ``True``.
+        lvmdap_dir : str or pathlib.Path
+            Installation root for relative configuration paths. Defaults to ``None``.
+        """
         self.filename = config_file
         self.redshift_set = redshift_set
         self.sigma_set = sigma_set
@@ -22,9 +73,21 @@ class ConfigRSP(ConfigAutoSSP):
         self._load(lvmdap_dir)
 
     def _load(self, lvmdap_dir=None):
-        """
-        Loads the configuration file. Also, reads the configuration file of
+        """Loads the configuration file. Also, reads the configuration file of
         each to-be-fitted system.
+
+        Construction of the fit configuration reads the emission-system definitions before
+        spectral fitting.
+
+        Parameters
+        ----------
+        lvmdap_dir : str or pathlib.Path
+            Installation root for relative configuration paths. Defaults to ``None``.
+
+        Returns
+        -------
+        None
+            This routine returns no value.
         """
         config_keys = [
             'redshift', 'delta_redshift','min_redshift','max_redshift',

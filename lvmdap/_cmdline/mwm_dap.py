@@ -1,3 +1,9 @@
+"""Run LVM-DAP on MWM spectra.
+
+The command reads the MWM input, applies the fitting configuration and writes stellar
+results.
+"""
+
 import sys
 import os
 import numpy as np
@@ -23,6 +29,20 @@ N_MC = 20
 CWD = os.path.abspath(".")
 
 def _main(cmd_args=sys.argv[1:]):
+    """The Milky Way Mapper command applies stellar synthesis to the supplied spectra and writes
+    the model products.
+
+    Parameters
+    ----------
+    cmd_args : sequence of str or None
+        Command-line tokens to parse, in argument order. Defaults to ``sys.argv[1:]``.
+
+    Notes
+    -----
+    Saves the fitted MWM products under the output path.
+
+    May print progress, diagnostics, or the result to the terminal.
+    """
     parser = argparse.ArgumentParser(
         description="analysis of MWM stellar spectrum using the LVM-DAP")
     parser.add_argument(

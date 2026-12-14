@@ -1,4 +1,8 @@
-"""Opt-in peak-based spatial gas seeds for the per-fiber fitting pass."""
+"""Opt-in peak-based spatial gas seeds for the per-fiber fitting pass.
+
+The RSS prepass uses strong peaks and neighboring fibers to select and refine the
+starting velocities.
+"""
 
 import numpy as np
 from scipy.interpolate import griddata
@@ -9,7 +13,27 @@ from lvmdap.pyFIT3D.common.tools import peak_finder
 
 C_KMS = 299792.458
 def _measured_peaks(wave, gas, good, peak_threshold):
-    """Run the existing peak finder and retain peaks on measured pixels."""
+    """Run the existing peak finder and retain peaks on measured pixels.
+
+    Both gas-seed searches refine peak locations before matching them to a line identity.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    gas : array-like
+        Gas flux density on the observed wavelength grid.
+    good : array-like
+        Boolean array selecting usable spectral samples.
+    peak_threshold : float
+        Threshold for identifying candidate line peaks.
+
+    Returns
+    -------
+    tuple
+        Detected pixel indices and corresponding refined observed wavelengths in Å.
+    """
     if np.count_nonzero(good) < 5:
         return np.empty(0, dtype=int), np.empty(0, dtype=float)
     filled = np.interp(wave, wave[good], gas[good])
@@ -29,7 +53,37 @@ def _measured_peaks(wave, gas, good, peak_threshold):
 
 
 def measure_peak_seed(wave, gas, error, good, rest, zmin, zmax, halpha, peak_threshold):
-    """Return redshift and wavelength, flux density, and S/N of its strongest support."""
+    """Return redshift and wavelength, flux density, and S/N of its strongest support.
+
+    The velocity prepass estimates a redshift from detected peaks inside the prior window.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    gas : array-like
+        Gas flux density on the observed wavelength grid.
+    error : array-like
+        One-sigma error aligned with the flux samples, in the same flux-density units.
+    good : array-like
+        Boolean array selecting usable spectral samples.
+    rest : array-like
+        Rest wavelength in Å for each fitted line.
+    zmin : float
+        Lower dimensionless redshift bound.
+    zmax : float
+        Upper dimensionless redshift bound.
+    halpha : float
+        Rest wavelength of Hα in Å.
+    peak_threshold : float
+        Threshold for identifying candidate line peaks.
+
+    Returns
+    -------
+    tuple
+        Candidate redshift, observed peak wavelength in Å, peak flux density and significance.
+    """
     absent = (np.nan,) * 4
     pixels, centers = _measured_peaks(wave, gas, good, peak_threshold)
     keep = np.any((centers[:, None] >= rest * (1 + zmin)) &
@@ -57,6 +111,28 @@ def guard_halpha_identity(raw, peak_wave, peak_sn, *, rest, integrated_z, halfwi
     Only revise a finite guess when its own supporting peak is inside the
     integrated Halpha velocity window but outside its guessed Halpha window.
     The original guess is kept by the caller for audit.
+
+    Parameters
+    ----------
+    raw : array-like
+        Initial dimensionless redshift estimate per fiber.
+    peak_wave : array-like
+        Observed peak wavelength in Å for each fiber.
+    peak_sn : array-like
+        Peak significance per fiber.
+    rest : array-like
+        Rest wavelength in Å for each fitted line.
+    integrated_z : float
+        Dimensionless redshift placing rest wavelengths on the observed grid.
+    halfwidth : float
+        Velocity search half-width in km/s.
+    sn_cut : float
+        Minimum signal-to-noise ratio for using a measurement.
+
+    Returns
+    -------
+    tuple
+        Updated gas redshifts and Boolean replacement mask.
     """
     peak_z = peak_wave / rest - 1
     replaced = (np.isfinite(raw) & np.isfinite(peak_z) & np.isfinite(peak_sn) &
@@ -67,7 +143,30 @@ def guard_halpha_identity(raw, peak_wave, peak_sn, *, rest, integrated_z, halfwi
 
 
 def filter_spatial_seeds(raw, peak_sn, coords, *, sn_cut, difference_kms):
-    """Replace low-S/N disagreements, using only high-S/N interpolation anchors."""
+    """Replace low-S/N disagreements, using only high-S/N interpolation anchors.
+
+    Before interpolation, screen provisional velocities against nearby high-significance
+    measurements.
+
+    Parameters
+    ----------
+    raw : array-like
+        Initial dimensionless redshift estimate per fiber.
+    peak_sn : array-like
+        Peak significance per fiber.
+    coords : array-like
+        Spatial coordinates with one pair per fiber.
+    sn_cut : float
+        Minimum signal-to-noise ratio for using a measurement.
+    difference_kms : float
+        Maximum velocity difference from the local estimate in km/s.
+
+    Returns
+    -------
+    tuple
+        Spatial seed redshifts, source labels and anchor, rejection, support and neighborhood
+        diagnostics.
+    """
     valid = np.all(np.isfinite(coords), axis=1)
     measured = valid & np.isfinite(raw)
     anchors = measured & np.isfinite(peak_sn) & (peak_sn >= sn_cut)
@@ -109,7 +208,32 @@ def filter_spatial_seeds(raw, peak_sn, coords, *, sn_cut, difference_kms):
 
 
 def guess_halpha_flux(wave, gas, error, lsf, good, center):
-    """Signed Gaussian area from measured flux density at the predicted center."""
+    """Signed Gaussian area from measured flux density at the predicted center.
+
+    The velocity prepass uses the local line shape to estimate an Hα strength for spatial
+    filtering.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    gas : array-like
+        Gas flux density on the observed wavelength grid.
+    error : array-like
+        One-sigma error aligned with the flux samples, in the same flux-density units.
+    lsf : array-like
+        Instrumental Gaussian sigma in Å on the observed wavelength grid.
+    good : array-like
+        Boolean array selecting usable spectral samples.
+    center : float
+        Observed line centroid in Å.
+
+    Returns
+    -------
+    tuple
+        Estimated integrated Hα flux and peak signal-to-noise ratio.
+    """
     missing = (np.nan, np.nan)
     if not np.isfinite(center) or len(wave) < 2:
         return missing
@@ -136,7 +260,28 @@ def guess_halpha_flux(wave, gas, error, lsf, good, center):
 
 
 def joint_spatial_settings(args):
-    """Resolve separate thresholds, with the old common threshold as fallback."""
+    """Resolve separate thresholds, with the old common threshold as fallback.
+
+    The exposure driver and prepass share the same validated neighborhood and clipping
+    controls.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        DAP configuration and run-time settings used by the routine.
+
+    Returns
+    -------
+    dict
+        Validated spatial filtering options or None when disabled.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``f'{key} must resolve to a positive value'``,
+        ``gas_map_spatial_neighbors must be an integer of at least 2``,
+        ``gas_map_spatial_iterations must be a positive integer``.
+    """
     common = getattr(args, 'gas_map_spatial_n_sigma', None)
     velocity = getattr(args, 'gas_map_spatial_velocity_n_sigma', None)
     flux = getattr(args, 'gas_map_spatial_flux_n_sigma', None)
@@ -160,7 +305,37 @@ def joint_spatial_settings(args):
 
 def filter_joint_spatial_seeds(raw, peak_flux, peak_sn, coords, *, sn_cut, neighbors,
                                velocity_n_sigma, flux_n_sigma, iterations):
-    """Reject joint velocity/peak-flux outliers and interpolate all retained seeds."""
+    """Reject joint velocity/peak-flux outliers and interpolate all retained seeds.
+
+    The gas prepass checks neighboring velocities and fluxes together before filling rejected
+    seeds.
+
+    Parameters
+    ----------
+    raw : array-like
+        Initial dimensionless redshift estimate per fiber.
+    peak_flux : array-like
+        Candidate peak flux per fiber in input units.
+    peak_sn : array-like
+        Peak significance per fiber.
+    coords : array-like
+        Spatial coordinates with one pair per fiber.
+    sn_cut : float
+        Minimum signal-to-noise ratio for using a measurement.
+    neighbors : int
+        Number of nearby fibers used for local statistics.
+    velocity_n_sigma : float
+        Rejection threshold in units of local scatter.
+    flux_n_sigma : float
+        Rejection threshold in units of local scatter.
+    iterations : int
+        Maximum number of rejection passes.
+
+    Returns
+    -------
+    dict
+        Interpolated gas redshifts and per-fiber spatial support diagnostics.
+    """
     valid = np.all(np.isfinite(coords), axis=1)
     measured = valid & np.isfinite(raw) & np.isfinite(peak_flux)
     reference = measured & np.isfinite(peak_sn) & (peak_sn >= sn_cut)
@@ -225,13 +400,57 @@ def filter_joint_spatial_seeds(raw, peak_flux, peak_sn, coords, *, sn_cut, neigh
 
 
 def _separate_from_halpha(rest, halpha, zmin, zmax):
-    """Require support and Halpha search windows to be disjoint."""
+    """Require support and Halpha search windows to be disjoint.
+
+    The weighted search uses isolated supporting lines to distinguish Hα from neighboring
+    peaks.
+
+    Parameters
+    ----------
+    rest : array-like
+        Rest wavelength in Å for each fitted line.
+    halpha : float
+        Rest wavelength of Hα in Å.
+    zmin : float
+        Lower dimensionless redshift bound.
+    zmax : float
+        Upper dimensionless redshift bound.
+
+    Returns
+    -------
+    bool
+        Whether the candidate wavelength interval is disjoint from Hα.
+    """
     return (rest * (1 + zmax) + 0.5 < halpha * (1 + zmin)
             or rest * (1 + zmin) - 0.5 > halpha * (1 + zmax))
 
 
 def integrated_seed_weights(table, catalog, halpha, sn_cut, zmin, zmax):
-    """Use positive, significant integrated BEST flux ratios as support weights."""
+    """Use positive, significant integrated BEST flux ratios as support weights.
+
+    The velocity prepass derives the relative importance of supporting lines from the
+    integrated fit.
+
+    Parameters
+    ----------
+    table : astropy.table.Table
+        Measurement table with one row per spectrum.
+    catalog : astropy.table.Table
+        Catalogue whose row and column conventions are used by this routine.
+    halpha : float
+        Rest wavelength of Hα in Å.
+    sn_cut : float
+        Minimum signal-to-noise ratio for using a measurement.
+    zmin : float
+        Lower dimensionless redshift bound.
+    zmax : float
+        Upper dimensionless redshift bound.
+
+    Returns
+    -------
+    dict
+        Relative seed weights keyed by line identity.
+    """
     primary = f'Halpha_{halpha:.2f}'
     weights = {}
     if table is not None and len(table) == 1:
@@ -259,7 +478,42 @@ def integrated_seed_weights(table, catalog, halpha, sn_cut, zmin, zmax):
 
 def measure_halpha_weighted_seed(wave, gas, error, lsf, good, zmin, zmax,
                                  halpha, weights, sn_cut, peak_threshold):
-    """Rank redshift candidates anchored on detected, significant Halpha peaks."""
+    """Rank redshift candidates anchored on detected, significant Halpha peaks.
+
+    The prepass ranks possible Hα identifications using the supporting transitions visible in
+    this exposure.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    gas : array-like
+        Gas flux density on the observed wavelength grid.
+    error : array-like
+        One-sigma error aligned with the flux samples, in the same flux-density units.
+    lsf : array-like
+        Instrumental Gaussian sigma in Å on the observed wavelength grid.
+    good : array-like
+        Boolean array selecting usable spectral samples.
+    zmin : float
+        Lower dimensionless redshift bound.
+    zmax : float
+        Upper dimensionless redshift bound.
+    halpha : float
+        Rest wavelength of Hα in Å.
+    weights : dict
+        Integrated line strengths used to rank candidate identifications.
+    sn_cut : float
+        Minimum signal-to-noise ratio for using a measurement.
+    peak_threshold : float
+        Threshold for identifying candidate line peaks.
+
+    Returns
+    -------
+    tuple
+        Candidate redshift, observed peak wavelength in Å, peak flux density and significance.
+    """
     absent = (np.nan,) * 5
     valid = good & np.isfinite(gas) & np.isfinite(error) & (error > 0)
     pixels, centers = _measured_peaks(wave, gas, valid, peak_threshold)

@@ -1,4 +1,8 @@
-"""Offline Gaia catalogue and per-exposure fiber matching."""
+"""Offline Gaia catalogue and per-exposure fiber matching.
+
+These routines compute angular separations, aperture fractions, and per-fiber
+foreground diagnostics from the Gaia catalogue.
+"""
 from functools import lru_cache
 
 import numpy as np
@@ -22,16 +26,55 @@ RADIUS_DEG = 15.1/60 + 1/60
 
 
 def unit_vectors(ra, dec):
+    """Convert sky angles in degrees to Cartesian unit vectors.
+
+    Returns a vector with three Cartesian components per input position.
+
+    Parameters
+    ----------
+    ra : float or array-like
+        Right ascension in degrees.
+    dec : float or array-like
+        Declination in degrees.
+
+    Returns
+    -------
+    numpy.ndarray, shape (n_position, 3)
+        Cartesian unit vectors in x, y, z order.
+    """
     ra, dec = np.deg2rad(ra), np.deg2rad(dec)
     return np.column_stack((np.cos(dec)*np.cos(ra), np.cos(dec)*np.sin(ra), np.sin(dec)))
 
 
 def chord(degrees):
+    """Convert an angular separation in degrees to a unit-sphere chord.
+
+    The result is used as a radius for a Cartesian sky search.
+
+    Parameters
+    ----------
+    degrees : float
+        Angular separation in degrees.
+
+    Returns
+    -------
+    float
+        Chord length on the unit sphere.
+    """
     return 2*np.sin(np.deg2rad(degrees)/2)
 
 
 @lru_cache(maxsize=1)
 def aperture_lookup():
+    """Construct the aperture throughput interpolation table.
+
+    The table relates a displaced seeing profile to enclosed light.
+
+    Returns
+    -------
+    scipy.interpolate.RegularGridInterpolator
+        Aperture throughput as a function of normalized separation and radius.
+    """
     relative_offset = np.linspace(-10., 10., 2001)
     radius = np.linspace(0., 100., 2001)
     values = np.empty((len(relative_offset),len(radius)),dtype=np.float32)
@@ -43,6 +86,29 @@ def aperture_lookup():
 
 
 def light_fraction(sep, radius, seeing):
+    """Evaluate the fraction of light inside a fiber aperture.
+
+    Separation, radius and seeing are supplied in arcseconds.
+
+    Parameters
+    ----------
+    sep : array-like
+        Star-to-fiber angular offsets in arcseconds.
+    radius : float
+        Angular fiber aperture radius in arcseconds.
+    seeing : float
+        Seeing FWHM in arcseconds.
+
+    Returns
+    -------
+    array-like
+        Fraction of source light entering each fiber aperture.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``Aperture radius exceeds the supported PSF lookup domain``.
+    """
     sigma = seeing/np.sqrt(8*np.log(2))
     offset, r = np.broadcast_arrays(np.asarray(sep)/sigma-radius/sigma, radius/sigma)
     if r.size and r.max() > 100:
@@ -52,6 +118,33 @@ def light_fraction(sep, radius, seeing):
 
 
 def pairs(fibers, stars, radius, seeing):
+    """Find Gaia star and fiber pairs with overlapping light.
+
+    Returns index arrays for the candidates together with separations and aperture
+    fractions.
+
+    Parameters
+    ----------
+    fibers : astropy.table.Table
+        Pointing rows with RA and Dec in degrees.
+    stars : astropy.table.Table
+        Gaia catalogue rows with RA and Dec in degrees.
+    radius : float
+        Fiber aperture radius in arcseconds.
+    seeing : float
+        Seeing FWHM in arcseconds.
+
+    Returns
+    -------
+    tuple of numpy.ndarray
+        Aligned 1D fiber indices, Gaia row indices, separations in arcseconds and enclosed
+        fractions for the accepted matches. No matches produce empty arrays.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``Fiber radius and seeing must be positive and finite``.
+    """
     if not np.isfinite(radius+seeing) or min(radius, seeing) <= 0:
         raise ValueError('Fiber radius and seeing must be positive and finite')
     f = unit_vectors(fibers['ra'], fibers['dec'])
@@ -74,6 +167,24 @@ def pairs(fibers, stars, radius, seeing):
 
 
 def limits(flux, error, bad):
+    """Estimate per-fiber continuum detection limits.
+
+    The flux, error and mask share the input RSS layout.
+
+    Parameters
+    ----------
+    flux : array-like
+        Sampled flux density on the input wavelength grid, in the input spectral units.
+    error : array-like
+        One-sigma uncertainties matching the spectrum or RSS in flux-density units.
+    bad : ndarray of bool
+        Invalid spectral samples, aligned with the flux array.
+
+    Returns
+    -------
+    tuple
+        Continuum level and detection statistics for the fiber.
+    """
     valid = ~bad & np.isfinite(flux) & np.isfinite(error) & (error > 0)
     values = np.where(valid, flux, np.nan)
     n = valid.sum(axis=1)
@@ -90,10 +201,40 @@ def limits(flux, error, bad):
 
 
 def values(table, col):
+    """Read one catalogue column as floating-point values.
+
+    Masked entries are filled with NaN.
+
+    Parameters
+    ----------
+    table : astropy.table.Table
+        Measurement table with one row per spectrum.
+    col : str
+        Catalogue field to read with missing values handled.
+
+    Returns
+    -------
+    numpy.ndarray, shape (n_row,)
+        Column values as floats. A missing column or masked entries are represented by NaN.
+    """
     return np.ma.asarray(table[col], dtype=float).filled(np.nan) if col in table.colnames else np.full(len(table), np.nan)
 
 
 def cloud_members(table):
+    """Classify catalogue astrometry against the Cloud criteria.
+
+    Returns membership masks used by the foreground annotation.
+
+    Parameters
+    ----------
+    table : astropy.table.Table
+        Measurement table with one row per spectrum.
+
+    Returns
+    -------
+    ndarray of bool
+        Source membership flags in catalogue order.
+    """
     star = unit_vectors(table['ra'], table['dec'])
     out = np.full(len(table), 'unknown', dtype='U7')
     par, er, pmra, pmdec = (values(table,k) for k in ('parallax','parallax_error','pmra','pmdec'))
@@ -110,6 +251,39 @@ def cloud_members(table):
 
 def match(fibers, stars, continuum, stat, scat, radius=17.65, seeing=2., dominated=.5,
           *, predict_pairs=None):
+    """Combine Gaia foreground matches and predicted aperture flux per fiber.
+
+    The output records star pairs and per-fiber contamination summaries.
+
+    Parameters
+    ----------
+    fibers : astropy.table.Table
+        Catalogue rows used to associate sources with science fibers.
+    stars : astropy.table.Table
+        Catalogue rows used to associate sources with science fibers.
+    continuum : array-like
+        Stellar continuum on the observed grid in input flux-density units, one spectrum per
+        fitted fiber.
+    stat : array-like
+        Statistical detection limit per fiber in flux-density units.
+    scat : array-like
+        Scatter-based detection limit per fiber in flux-density units.
+    radius : float
+        Angular fiber aperture radius in arcseconds. Defaults to ``17.65``.
+    seeing : float
+        Seeing FWHM in arcseconds. Defaults to ``2.0``.
+    dominated : float
+        Fractional contribution threshold for marking a star-dominated fiber. Defaults to
+        ``0.5``.
+    predict_pairs : callable
+        Predict stellar contributions for matched fiber and source indices. Defaults to
+        ``None``.
+
+    Returns
+    -------
+    tuple of astropy.table.Table
+        One table per matched star-fiber pair and one table per pointing-table fiber.
+    """
     fi, si, sep, light = pairs(fibers, stars, radius, seeing)
     if predict_pairs is None:
         bands = np.empty((0, len(BANDS)))
@@ -132,6 +306,22 @@ def match(fibers, stars, continuum, stat, scat, radius=17.65, seeing=2., dominat
     total = count(weight)
     identified = total > 0
     def divide(num, denom):
+        """Divide a flux estimate by its matching continuum estimate.
+
+        Undefined ratios retain the missing-value convention used in the Gaia diagnostics.
+
+        Parameters
+        ----------
+        num : array-like
+            Numerator or denominator per science fiber.
+        denom : array-like
+            Numerator or denominator per science fiber.
+
+        Returns
+        -------
+        array-like
+            Per-fiber ratios with NaN at invalid denominators.
+        """
         return np.divide(num, denom, out=np.full(len(fibers),np.nan), where=denom>0)
     member = (np.asarray(stars['member_class']).astype('U7') if 'member_class' in stars.colnames
               else cloud_members(stars))

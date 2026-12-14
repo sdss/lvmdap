@@ -1,3 +1,9 @@
+"""Load fitting settings and orchestrate automatic stellar RSP fits.
+
+The command-line fitting stages use these routines to initialize synthesis, fit
+kinematics and populations, and return model products.
+"""
+
 import sys
 import numpy as np
 from astropy.io import fits
@@ -27,22 +33,19 @@ __verbose__ = True
 __verbose__ = False
 
 class ConfigAutoSSP(object):
-    """Reads, stores and process the configuration of AutoSSP script. Also, load masks and
-    SSP models.
-    This class
+    """Load the AutoSSP configuration and its emission-system definitions.
+
+    The single-spectrum and RSS synthesis drivers read the nonlinear search limits
+    and the line models for each configured wavelength interval from this instance.
 
     Attributes
     ----------
-    args : ReadArgumentsAutoSSP class
-    filename :
-
-    Methods
-    -------
-    _load :
-    _load_ssp_fits :
-    _multi_AV :
-    _load_masks :
-
+    filename : str or pathlib.Path
+        Source configuration file.
+    systems : list of dict
+        Fit ranges and file references in configuration order.
+    systems_config : list of ConfigEmissionModel
+        Corresponding emission-line models loaded for the fit.
     """
 
     def __init__(self, config_file,
@@ -50,6 +53,44 @@ class ConfigAutoSSP(object):
                  w_min=None, w_max=None, nl_w_min=None, nl_w_max=None,
                  mask_list=None, elines_mask_file=None,
                  sigma_inst=None, verbose=False, *, lvmdap_dir=None):
+        """Initialize the fit configuration and read its system files.
+
+        Stores the requested fitting overrides before loading the automatic RSP setup.
+
+        Parameters
+        ----------
+        config_file : str or pathlib.Path
+            Synthesis configuration defining fit limits and emission systems.
+        redshift_set : tuple
+            Initial redshift z, search step and lower and upper redshift bounds. Defaults to
+            ``None``.
+        sigma_set : tuple
+            Initial stellar velocity sigma, step and lower and upper limits in km/s. Defaults to
+            ``None``.
+        AV_set : tuple
+            Starting V-band attenuation, search step and lower and upper limits in magnitudes.
+            Defaults to ``None``.
+        w_min : float
+            Blue limit of the fitting interval in observed Å. Defaults to ``None``.
+        w_max : float
+            Red limit of the fitting interval in observed Å. Defaults to ``None``.
+        nl_w_min : float
+            Blue limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.
+        nl_w_max : float
+            Red limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.
+        mask_list : str or pathlib.Path
+            File defining wavelength intervals excluded from the fit. Defaults to ``None``.
+        elines_mask_file : str or pathlib.Path
+            Emission-line catalogue used to exclude gas features from the stellar fit. Defaults to
+            ``None``.
+        sigma_inst : float
+            Instrumental Gaussian wavelength sigma, in the units of the wavelength grid.
+            Defaults to ``None``.
+        verbose : bool
+            Enable additional diagnostic output. Defaults to ``False``.
+        lvmdap_dir : str or pathlib.Path
+            Installation root for relative configuration paths. Defaults to ``None``.
+        """
         self.filename = config_file
         self.redshift_set = redshift_set
         self.sigma_set = sigma_set
@@ -58,9 +99,21 @@ class ConfigAutoSSP(object):
         self._load(lvmdap_dir)
 
     def _load(self, lvmdap_dir=None):
-        """
-        Loads the configuration file. Also, reads the configuration file of
+        """Loads the configuration file. Also, reads the configuration file of
         each to-be-fitted system.
+
+        Construction of the fit configuration reads the emission-system definitions before
+        spectral fitting.
+
+        Parameters
+        ----------
+        lvmdap_dir : str or pathlib.Path
+            Installation root for relative configuration paths. Defaults to ``None``.
+
+        Returns
+        -------
+        None
+            This routine returns no value.
         """
         config_keys = [
             'redshift', 'delta_redshift','min_redshift','max_redshift',
@@ -165,6 +218,120 @@ def auto_rsp_elines_single_main(
         SPS_master=None,bin_AV=51,SN_CUT=  2, strict_redshift_bounds=False, *,
         lvmdap_dir=None):
 
+    """Fit one observed spectrum with RSP and gas components.
+
+    Prepares the synthesis instance, applies the requested redshift, dispersion and
+    extinction controls and fits the configured models.
+
+    Parameters
+    ----------
+    wavelength : array-like
+        Observed wavelengths in Å, one per input flux sample.
+    flux : array-like
+        Sampled flux density on the input wavelength grid, in the input spectral units.
+    eflux : array-like
+        One-sigma error aligned with the flux samples, in the same flux-density units.
+    ssp_file : str or pathlib.Path
+        Linear fit template library in FITS format.
+    config_file : str or pathlib.Path
+        Synthesis configuration defining fit limits and emission systems.
+    out_file : str or pathlib.Path
+        Output name for the synthesis products.
+    ssp_nl_fit_file : str or pathlib.Path
+        Stellar library used to estimate kinematics and extinction before the linear fit.
+        Defaults to ``None``.
+    sigma_inst : float
+        Instrumental Gaussian wavelength sigma, in the units of the wavelength grid.
+        Defaults to ``None``.
+    mask_list : str or pathlib.Path
+        File defining wavelength intervals excluded from the fit. Defaults to ``None``.
+    elines_mask_file : str or pathlib.Path
+        Emission-line catalogue used to exclude gas features from the stellar fit. Defaults to
+        ``None``.
+    min : float
+        Lower flux-density limit on the spectrum plot. Defaults to ``None``.
+    max : float
+        Upper flux-density limit on the spectrum plot. Defaults to ``None``.
+    w_min : float
+        Blue limit of the fitting interval in observed Å. Defaults to ``None``.
+    w_max : float
+        Red limit of the fitting interval in observed Å. Defaults to ``None``.
+    nl_w_min : float
+        Blue limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.
+    nl_w_max : float
+        Red limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.
+    input_redshift : float
+        Starting value for dimensionless stellar redshift. Defaults to ``None``.
+    delta_redshift : float
+        Search step for dimensionless stellar redshift. Defaults to ``None``.
+    min_redshift : float
+        Lower bound for dimensionless stellar redshift. Defaults to ``None``.
+    max_redshift : float
+        Upper bound for dimensionless stellar redshift. Defaults to ``None``.
+    input_sigma : float
+        Starting value for stellar velocity dispersion in km/s. Defaults to ``None``.
+    delta_sigma : float
+        Search step for stellar velocity dispersion in km/s. Defaults to ``None``.
+    min_sigma : float
+        Lower bound for stellar velocity dispersion in km/s. Defaults to ``None``.
+    max_sigma : float
+        Upper bound for stellar velocity dispersion in km/s. Defaults to ``None``.
+    input_AV : float
+        Starting value for V-band attenuation in magnitudes. Defaults to ``None``.
+    delta_AV : float
+        Search step for V-band attenuation in magnitudes. Defaults to ``None``.
+    min_AV : float
+        Lower bound for V-band attenuation in magnitudes. Defaults to ``None``.
+    max_AV : float
+        Upper bound for V-band attenuation in magnitudes. Defaults to ``None``.
+    R_V : float
+        Ratio of total to selective extinction. Defaults to ``None``.
+    extlaw : str
+        Attenuation law used to redden the templates. Defaults to ``None``.
+    plot : int
+        Diagnostic plotting mode, zero disables plotting. Defaults to ``None``.
+    single_ssp : bool
+        Select a single template for the stellar model. Defaults to ``False``.
+    is_guided_sigma : bool
+        Use supplied dispersion constraints in the stellar fit. Defaults to ``False``.
+    ratio : bool
+        Apply a wavelength-dependent continuum ratio correction. Defaults to ``True``.
+    spec_id : str
+        Identifier of this spectrum in synthesis output. Defaults to ``None``.
+    y_ratio : array-like
+        Multiplicative correction sampled on the observed wavelength grid. Defaults to
+        ``None``.
+    guided_errors : array-like
+        External stellar constraints or their one-sigma uncertainties. Defaults to ``None``.
+    fit_sigma_rnd : bool
+        Use a randomized search for stellar velocity dispersion. Defaults to ``True``.
+    fit_gas : bool
+        Include emission systems in the fit. Defaults to ``True``.
+    losvd_rnd_medres_merit : bool
+        Use the median residual criterion in the randomized broadening search. Defaults to
+        ``False``.
+    verbose : bool
+        Enable additional diagnostic output. Defaults to ``False``.
+    full_verbose : bool
+        Print detailed synthesis progress. Defaults to ``False``.
+    sps_class : type
+        Synthesis implementation instantiated for the fit. Defaults to ``StPopSynt``.
+    SPS_master : StellarSynthesis
+        Previously fitted synthesis state reused as the starting model. Defaults to ``None``.
+    bin_AV : int
+        Wavelength binning factor for the attenuation search. Defaults to ``51``.
+    SN_CUT : float
+        Minimum signal-to-noise ratio for using a measurement. Defaults to ``2``.
+    strict_redshift_bounds : bool
+        Enforce the supplied redshift limits during the search. Defaults to ``False``.
+    lvmdap_dir : str or pathlib.Path
+        Installation root for relative configuration paths. Defaults to ``None``.
+
+    Returns
+    -------
+    tuple
+        Fit configuration and synthesis instance holding the fitted spectrum and parameters.
+    """
     verbose = __verbose__ if verbose is None else verbose
     redshift_set = [input_redshift, delta_redshift, min_redshift, max_redshift]
     print_verbose(f'# redshift_set: {redshift_set}', verbose=full_verbose)
@@ -463,6 +630,117 @@ def model_rsp_elines_single_main(
         fit_gas=True, losvd_rnd_medres_merit=False, verbose=None, sps_class=StPopSynt,
         SPS_master=None,bin_AV=51,SN_CUT=  2, coeffs_input=None, *, lvmdap_dir=None):
 
+    """Build a stellar and optional gas model for one spectrum.
+
+    Uses fitted or supplied coefficients and the configured single-spectrum synthesis path.
+
+    Parameters
+    ----------
+    wavelength : array-like
+        Observed wavelengths in Å, one per input flux sample.
+    flux : array-like
+        Sampled flux density on the input wavelength grid, in the input spectral units.
+    eflux : array-like
+        One-sigma error aligned with the flux samples, in the same flux-density units.
+    ssp_file : str or pathlib.Path
+        Linear fit template library in FITS format.
+    config_file : str or pathlib.Path
+        Synthesis configuration defining fit limits and emission systems.
+    out_file : str or pathlib.Path
+        Output name for the synthesis products.
+    ssp_nl_fit_file : str or pathlib.Path
+        Stellar library used to estimate kinematics and extinction before the linear fit.
+        Defaults to ``None``.
+    sigma_inst : float
+        Instrumental Gaussian wavelength sigma, in the units of the wavelength grid.
+        Defaults to ``None``.
+    mask_list : str or pathlib.Path
+        File defining wavelength intervals excluded from the fit. Defaults to ``None``.
+    elines_mask_file : str or pathlib.Path
+        Emission-line catalogue used to exclude gas features from the stellar fit. Defaults to
+        ``None``.
+    min : float
+        Lower flux-density limit on the spectrum plot. Defaults to ``None``.
+    max : float
+        Upper flux-density limit on the spectrum plot. Defaults to ``None``.
+    w_min : float
+        Blue limit of the fitting interval in observed Å. Defaults to ``None``.
+    w_max : float
+        Red limit of the fitting interval in observed Å. Defaults to ``None``.
+    nl_w_min : float
+        Blue limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.
+    nl_w_max : float
+        Red limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.
+    input_redshift : float
+        Starting value for dimensionless stellar redshift. Defaults to ``None``.
+    delta_redshift : float
+        Search step for dimensionless stellar redshift. Defaults to ``None``.
+    min_redshift : float
+        Lower bound for dimensionless stellar redshift. Defaults to ``None``.
+    max_redshift : float
+        Upper bound for dimensionless stellar redshift. Defaults to ``None``.
+    input_sigma : float
+        Starting value for stellar velocity dispersion in km/s. Defaults to ``None``.
+    delta_sigma : float
+        Search step for stellar velocity dispersion in km/s. Defaults to ``None``.
+    min_sigma : float
+        Lower bound for stellar velocity dispersion in km/s. Defaults to ``None``.
+    max_sigma : float
+        Upper bound for stellar velocity dispersion in km/s. Defaults to ``None``.
+    input_AV : float
+        Starting value for V-band attenuation in magnitudes. Defaults to ``None``.
+    delta_AV : float
+        Search step for V-band attenuation in magnitudes. Defaults to ``None``.
+    min_AV : float
+        Lower bound for V-band attenuation in magnitudes. Defaults to ``None``.
+    max_AV : float
+        Upper bound for V-band attenuation in magnitudes. Defaults to ``None``.
+    R_V : float
+        Ratio of total to selective extinction. Defaults to ``None``.
+    extlaw : str
+        Attenuation law used to redden the templates. Defaults to ``None``.
+    plot : int
+        Diagnostic plotting mode, zero disables plotting. Defaults to ``None``.
+    single_ssp : bool
+        Select a single template for the stellar model. Defaults to ``False``.
+    is_guided_sigma : bool
+        Use supplied dispersion constraints in the stellar fit. Defaults to ``False``.
+    ratio : bool
+        Apply a wavelength-dependent continuum ratio correction. Defaults to ``True``.
+    spec_id : str
+        Identifier of this spectrum in synthesis output. Defaults to ``None``.
+    y_ratio : array-like
+        Multiplicative correction sampled on the observed wavelength grid. Defaults to
+        ``None``.
+    guided_errors : array-like
+        External stellar constraints or their one-sigma uncertainties. Defaults to ``None``.
+    fit_sigma_rnd : bool
+        Use a randomized search for stellar velocity dispersion. Defaults to ``True``.
+    fit_gas : bool
+        Include emission systems in the fit. Defaults to ``True``.
+    losvd_rnd_medres_merit : bool
+        Use the median residual criterion in the randomized broadening search. Defaults to
+        ``False``.
+    verbose : bool
+        Enable additional diagnostic output. Defaults to ``None``.
+    sps_class : type
+        Synthesis implementation instantiated for the fit. Defaults to ``StPopSynt``.
+    SPS_master : StellarSynthesis
+        Previously fitted synthesis state reused as the starting model. Defaults to ``None``.
+    bin_AV : int
+        Wavelength binning factor for the attenuation search. Defaults to ``51``.
+    SN_CUT : float
+        Minimum signal-to-noise ratio for using a measurement. Defaults to ``2``.
+    coeffs_input : array-like
+        Weight per stellar template in library order. Defaults to ``None``.
+    lvmdap_dir : str or pathlib.Path
+        Installation root for relative configuration paths. Defaults to ``None``.
+
+    Returns
+    -------
+    tuple
+        Fit configuration and synthesis instance holding the fitted spectrum and parameters.
+    """
     verbose = __verbose__ if verbose is None else verbose
     redshift_set = [input_redshift, delta_redshift, min_redshift, max_redshift]
     sigma_set = [input_sigma, delta_sigma, min_sigma, max_sigma]
@@ -615,14 +893,29 @@ def model_rsp_elines_single_main(
     return cf, SPS
 
 def test_gas_fit_no_rsp(self, ratio=True):
-        """
-        Prepares the observed spectra in order to fit systems of emission lines
+        """Prepares the observed spectra in order to fit systems of emission lines
         to the residual spectra.
+
+        Not called within lvmdap.
+
+        Parameters
+        ----------
+        ratio : bool
+            Apply a wavelength-dependent continuum ratio correction. Defaults to ``True``.
 
         Attributes
         ----------
         spectra['raw_flux_no_gas'] : array like
             The raw observed spectrum without the model of the emission lines.
+
+        Returns
+        -------
+        tuple
+            Continuum model, gas-subtracted data and emission model products.
+
+        Notes
+        -----
+        May print progress, diagnostics, or the result to the terminal.
         """
         #print('*** PASO****')
         s = self.spectra
@@ -703,6 +996,81 @@ def auto_ssp_spec(
     losvd_rnd_medres_merit=False, verbose=0,
     R_V=None, extlaw=None,
     ):
+    """Read and fit an observed spectrum from files.
+
+    Loads the spectrum and error inputs, initializes the template library and invokes the
+    automatic fitting sequence.
+
+    Parameters
+    ----------
+    spec_file : str or pathlib.Path
+        Observed spectral data file for the synthesis driver.
+    ssp_models_file : str or pathlib.Path
+        Stellar template FITS library for the linear combination.
+    out_file : str or pathlib.Path
+        Output name for the synthesis products.
+    config_file : str or pathlib.Path
+        Synthesis configuration defining fit limits and emission systems.
+    error_file : str or pathlib.Path
+        Matching one-sigma errors in the same flux-density units as the spectra. Defaults to
+        ``None``.
+    variance_error_column : bool
+        Treat the error column as variance before computing one-sigma errors. Defaults to
+        ``False``.
+    nl_ssp_models_file : str or pathlib.Path
+        Template library used to determine nonlinear stellar parameters. Defaults to ``None``.
+    instrumental_dispersion : float
+        Instrumental Gaussian sigma in Å. Defaults to ``None``.
+    wl_range : tuple
+        Observed wavelength interval in Å for the fit. Defaults to ``None``.
+    nl_wl_range : tuple
+        Observed wavelength interval in Å for the fit. Defaults to ``None``.
+    mask_list : str or pathlib.Path
+        File defining wavelength intervals excluded from the fit. Defaults to ``None``.
+    elines_mask_file : str or pathlib.Path
+        Emission-line catalogue used to exclude gas features from the stellar fit. Defaults to
+        ``None``.
+    redshift_set : tuple
+        Initial redshift z, search step and lower and upper redshift bounds. Defaults to
+        ``None``.
+    losvd_set : tuple
+        Starting stellar broadening, step and search bounds. Defaults to ``None``.
+    losvd_in_AA : bool
+        Interpret stellar broadening in Å instead of km/s. Defaults to ``False``.
+    AV_set : tuple
+        Starting V-band attenuation, search step and lower and upper limits in magnitudes.
+        Defaults to ``None``.
+    fit_gas : bool
+        Include emission systems in the fit. Defaults to ``True``.
+    fit_sigma_rnd : bool
+        Use a randomized search for stellar velocity dispersion. Defaults to ``True``.
+    single_ssp : bool
+        Select a single template for the stellar model. Defaults to ``False``.
+    plot : int
+        Diagnostic plotting mode, zero disables plotting. Defaults to ``None``.
+    min : float
+        Lower flux-density limit on the spectrum plot. Defaults to ``None``.
+    max : float
+        Upper flux-density limit on the spectrum plot. Defaults to ``None``.
+    seed : int
+        Seed for the stochastic fit, with run-level seeding when omitted. Defaults to
+        ``None``.
+    ratio : bool
+        Apply a wavelength-dependent continuum ratio correction. Defaults to ``None``.
+    losvd_rnd_medres_merit : bool
+        Use the median residual criterion in the randomized broadening search. Defaults to
+        ``False``.
+    verbose : bool
+        Enable additional diagnostic output. Defaults to ``0``.
+    R_V : float
+        Ratio of total to selective extinction. Defaults to ``None``.
+    extlaw : str
+        Attenuation law used to redden the templates. Defaults to ``None``.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
+    """
     time_ini_run = print_time(print_seed=False, get_time_only=True)
     # initial time in seconds since Epoch.
     seed = resolve_random_seed(seed)
@@ -785,6 +1153,89 @@ def auto_ssp_elines_single(
     input_sigma=None, delta_sigma=None, min_sigma=None, max_sigma=None,
     input_AV=None, delta_AV=None, min_AV=None, max_AV=None, seed=None, ratio=None,
     fit_sigma_rnd=True, fit_gas=True):
+    """Fit an input spectrum with the automatic single-spectrum interface.
+
+    This file-based driver passes one spectrum to the synthesis workflow. Not called within
+    lvmdap.
+
+    The wrapper loads the observed data and passes the specified options to the fitting
+    workflow.
+
+    Parameters
+    ----------
+    spec_file : str or pathlib.Path
+        Observed spectral data file for the synthesis driver.
+    ssp_file : str or pathlib.Path
+        Linear fit template library in FITS format.
+    out_file : str or pathlib.Path
+        Output name for the synthesis products.
+    config_file : str or pathlib.Path
+        Synthesis configuration defining fit limits and emission systems.
+    plot : int
+        Diagnostic plotting mode, zero disables plotting. Defaults to ``None``.
+    error_file : str or pathlib.Path
+        Matching one-sigma errors in the same flux-density units as the spectra. Defaults to
+        ``None``.
+    variance_error_column : bool
+        Treat the error column as variance before computing one-sigma errors. Defaults to
+        ``False``.
+    ssp_nl_fit_file : str or pathlib.Path
+        Stellar library used to estimate kinematics and extinction before the linear fit.
+        Defaults to ``None``.
+    sigma_inst : float
+        Instrumental Gaussian wavelength sigma, in the units of the wavelength grid.
+        Defaults to ``None``.
+    mask_list : str or pathlib.Path
+        File defining wavelength intervals excluded from the fit. Defaults to ``None``.
+    min : float
+        Lower flux-density limit on the spectrum plot. Defaults to ``None``.
+    max : float
+        Upper flux-density limit on the spectrum plot. Defaults to ``None``.
+    w_min : float
+        Blue limit of the fitting interval in observed Å. Defaults to ``None``.
+    w_max : float
+        Red limit of the fitting interval in observed Å. Defaults to ``None``.
+    nl_w_min : float
+        Blue limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.
+    nl_w_max : float
+        Red limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.
+    elines_mask_file : str or pathlib.Path
+        Emission-line catalogue used to exclude gas features from the stellar fit. Defaults to
+        ``None``.
+    input_redshift : float
+        Starting value for dimensionless stellar redshift. Defaults to ``None``.
+    delta_redshift : float
+        Search step for dimensionless stellar redshift. Defaults to ``None``.
+    min_redshift : float
+        Lower bound for dimensionless stellar redshift. Defaults to ``None``.
+    max_redshift : float
+        Upper bound for dimensionless stellar redshift. Defaults to ``None``.
+    input_sigma : float
+        Starting value for stellar velocity dispersion in km/s. Defaults to ``None``.
+    delta_sigma : float
+        Search step for stellar velocity dispersion in km/s. Defaults to ``None``.
+    min_sigma : float
+        Lower bound for stellar velocity dispersion in km/s. Defaults to ``None``.
+    max_sigma : float
+        Upper bound for stellar velocity dispersion in km/s. Defaults to ``None``.
+    input_AV : float
+        Starting value for V-band attenuation in magnitudes. Defaults to ``None``.
+    delta_AV : float
+        Search step for V-band attenuation in magnitudes. Defaults to ``None``.
+    min_AV : float
+        Lower bound for V-band attenuation in magnitudes. Defaults to ``None``.
+    max_AV : float
+        Upper bound for V-band attenuation in magnitudes. Defaults to ``None``.
+    seed : int
+        Seed for the stochastic fit, with run-level seeding when omitted. Defaults to
+        ``None``.
+    ratio : bool
+        Apply a wavelength-dependent continuum ratio correction. Defaults to ``None``.
+    fit_sigma_rnd : bool
+        Use a randomized search for stellar velocity dispersion. Defaults to ``True``.
+    fit_gas : bool
+        Include emission systems in the fit. Defaults to ``True``.
+    """
     auto_ssp_spec(
         spec_file, ssp_file, out_file, config_file,
         error_file=error_file, nl_ssp_models_file=ssp_nl_fit_file,
@@ -849,6 +1300,88 @@ def auto_ssp_elines_rnd(
     input_sigma=None, delta_sigma=None, min_sigma=None, max_sigma=None,
     input_AV=None, delta_AV=None, min_AV=None, max_AV=None, seed=None, ratio=None,
     fit_sigma_rnd=True, variance_error_column=False, fit_gas=True):
+    """Load and fit one spectrum with the random-search RSP interface.
+
+    This wrapper enables the randomized stellar fit for an input file. Not called within
+    lvmdap.
+
+    Uses the input spectrum, template files and configuration to write fit results.
+
+    Parameters
+    ----------
+    spec_file : str or pathlib.Path
+        Observed spectral data file for the synthesis driver.
+    ssp_file : str or pathlib.Path
+        Linear fit template library in FITS format.
+    out_file : str or pathlib.Path
+        Output name for the synthesis products.
+    config_file : str or pathlib.Path
+        Synthesis configuration defining fit limits and emission systems.
+    plot : int
+        Diagnostic plotting mode, zero disables plotting. Defaults to ``None``.
+    error_file : str or pathlib.Path
+        Matching one-sigma errors in the same flux-density units as the spectra. Defaults to
+        ``None``.
+    ssp_nl_fit_file : str or pathlib.Path
+        Stellar library used to estimate kinematics and extinction before the linear fit.
+        Defaults to ``None``.
+    sigma_inst : float
+        Instrumental Gaussian wavelength sigma, in the units of the wavelength grid.
+        Defaults to ``None``.
+    mask_list : str or pathlib.Path
+        File defining wavelength intervals excluded from the fit. Defaults to ``None``.
+    min : float
+        Lower flux-density limit on the spectrum plot. Defaults to ``None``.
+    max : float
+        Upper flux-density limit on the spectrum plot. Defaults to ``None``.
+    w_min : float
+        Blue limit of the fitting interval in observed Å. Defaults to ``None``.
+    w_max : float
+        Red limit of the fitting interval in observed Å. Defaults to ``None``.
+    nl_w_min : float
+        Blue limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.
+    nl_w_max : float
+        Red limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.
+    elines_mask_file : str or pathlib.Path
+        Emission-line catalogue used to exclude gas features from the stellar fit. Defaults to
+        ``None``.
+    input_redshift : float
+        Starting value for dimensionless stellar redshift. Defaults to ``None``.
+    delta_redshift : float
+        Search step for dimensionless stellar redshift. Defaults to ``None``.
+    min_redshift : float
+        Lower bound for dimensionless stellar redshift. Defaults to ``None``.
+    max_redshift : float
+        Upper bound for dimensionless stellar redshift. Defaults to ``None``.
+    input_sigma : float
+        Starting value for stellar velocity dispersion in km/s. Defaults to ``None``.
+    delta_sigma : float
+        Search step for stellar velocity dispersion in km/s. Defaults to ``None``.
+    min_sigma : float
+        Lower bound for stellar velocity dispersion in km/s. Defaults to ``None``.
+    max_sigma : float
+        Upper bound for stellar velocity dispersion in km/s. Defaults to ``None``.
+    input_AV : float
+        Starting value for V-band attenuation in magnitudes. Defaults to ``None``.
+    delta_AV : float
+        Search step for V-band attenuation in magnitudes. Defaults to ``None``.
+    min_AV : float
+        Lower bound for V-band attenuation in magnitudes. Defaults to ``None``.
+    max_AV : float
+        Upper bound for V-band attenuation in magnitudes. Defaults to ``None``.
+    seed : int
+        Seed for the stochastic fit, with run-level seeding when omitted. Defaults to
+        ``None``.
+    ratio : bool
+        Apply a wavelength-dependent continuum ratio correction. Defaults to ``None``.
+    fit_sigma_rnd : bool
+        Use a randomized search for stellar velocity dispersion. Defaults to ``True``.
+    variance_error_column : bool
+        Treat the error column as variance before computing one-sigma errors. Defaults to
+        ``False``.
+    fit_gas : bool
+        Include emission systems in the fit. Defaults to ``True``.
+    """
     auto_ssp_spec(
         spec_file, ssp_file, out_file, config_file,
         error_file=error_file, nl_ssp_models_file=ssp_nl_fit_file,
@@ -866,7 +1399,27 @@ def auto_ssp_elines_rnd(
     )
 
 def load_rss(spec_file, error_file=None, output_seds=False):
-    """Return the RSS from the given filename in the parsed command line arguments"""
+    """Return the RSS from the given filename in the parsed command line arguments
+
+    The standalone RSS synthesis driver reads matched spectral and uncertainty rows before
+    fitting.
+
+    Parameters
+    ----------
+    spec_file : str or pathlib.Path
+        Observed spectral data file for the synthesis driver.
+    error_file : str or pathlib.Path
+        Matching one-sigma errors in the same flux-density units as the spectra. Defaults to
+        ``None``.
+    output_seds : bool
+        Request spectral energy distribution output. Defaults to ``False``.
+
+    Returns
+    -------
+    tuple
+        Observed wavelengths in Å and matching flux-density and one-sigma error arrays by
+        spectrum and wavelength.
+    """
     rss_f = fits.open(spec_file, memmap=False)
     if output_seds:
         rss_f_spectra = rss_f[0].data[0, :] - (rss_f[0].data[2, :] - rss_f[0].data[1, :])
@@ -882,7 +1435,24 @@ def load_rss(spec_file, error_file=None, output_seds=False):
     return wl__w, rss_f_spectra, rss_e_spectra
 
 def dump_rss_output(out_file_fit, wavelength, model_spectra):
-    """Dump the RSS models into a FITS"""
+    """Dump the RSS models into a FITS
+
+    After the RSS fit this writer stores the model channels on the input wavelength grid.
+
+    Parameters
+    ----------
+    out_file_fit : str or pathlib.Path
+        Output FITS path for the model spectral planes.
+    wavelength : array-like
+        Observed wavelengths in Å, one per input flux sample.
+    model_spectra : array-like
+        Model planes for each RSS row and wavelength.
+
+    Returns
+    -------
+    array-like
+        Model planes written to the RSS FITS product.
+    """
     fits_name = out_file_fit if out_file_fit.endswith(".gz") else out_file_fit+".gz"
     # hdr = fits.Header()
     h = {}
@@ -913,7 +1483,106 @@ def auto_ssp_elines_rnd_rss_main(
     R_V=None, extlaw=None, plot=None, is_guided_sigma=False, ratio=True, spec_id=None,
     input_guided=None, input_guided_errors=None, fit_sigma_rnd=True, verbose = False, sps_class=StPopSynt, *, lvmdap_dir=None):
     """Returns the model spectra, results and coefficient the analysis of a RSS.
-    Also, returns the maps of the emission lines analysis."""
+    Also, returns the maps of the emission lines analysis.
+
+    The file-based synthesis driver delegates row fitting and collection of model planes to
+    this routine.
+
+    Parameters
+    ----------
+    wavelength : array-like
+        Observed wavelengths in Å, one per input flux sample.
+    rss_flux : array-like
+        Flux density on the observed wavelength grid, shape (n_fiber, n_wave), in the fit's
+        working flux-density units.
+    rss_eflux : array-like
+        One-sigma flux-density error, shape (n_fiber, n_wave), in the same units as the RSS
+        flux.
+    output_files : dict
+        Paths for the synthesis products.
+    ssp_file : str or pathlib.Path
+        Linear fit template library in FITS format.
+    config_file : str or pathlib.Path
+        Synthesis configuration defining fit limits and emission systems.
+    out_file : str or pathlib.Path
+        Output name for the synthesis products.
+    ssp_nl_fit_file : str or pathlib.Path
+        Stellar library used to estimate kinematics and extinction before the linear fit.
+        Defaults to ``None``.
+    sigma_inst : float
+        Instrumental Gaussian wavelength sigma, in the units of the wavelength grid.
+        Defaults to ``None``.
+    mask_list : str or pathlib.Path
+        File defining wavelength intervals excluded from the fit. Defaults to ``None``.
+    elines_mask_file : str or pathlib.Path
+        Emission-line catalogue used to exclude gas features from the stellar fit. Defaults to
+        ``None``.
+    min : float
+        Lower flux-density limit on the spectrum plot. Defaults to ``None``.
+    max : float
+        Upper flux-density limit on the spectrum plot. Defaults to ``None``.
+    w_min : float
+        Blue limit of the fitting interval in observed Å. Defaults to ``None``.
+    w_max : float
+        Red limit of the fitting interval in observed Å. Defaults to ``None``.
+    nl_w_min : float
+        Blue limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.
+    nl_w_max : float
+        Red limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.
+    input_redshift : float
+        Starting value for dimensionless stellar redshift. Defaults to ``None``.
+    delta_redshift : float
+        Search step for dimensionless stellar redshift. Defaults to ``None``.
+    min_redshift : float
+        Lower bound for dimensionless stellar redshift. Defaults to ``None``.
+    max_redshift : float
+        Upper bound for dimensionless stellar redshift. Defaults to ``None``.
+    input_sigma : float
+        Starting value for stellar velocity dispersion in km/s. Defaults to ``None``.
+    delta_sigma : float
+        Search step for stellar velocity dispersion in km/s. Defaults to ``None``.
+    min_sigma : float
+        Lower bound for stellar velocity dispersion in km/s. Defaults to ``None``.
+    max_sigma : float
+        Upper bound for stellar velocity dispersion in km/s. Defaults to ``None``.
+    input_AV : float
+        Starting value for V-band attenuation in magnitudes. Defaults to ``None``.
+    delta_AV : float
+        Search step for V-band attenuation in magnitudes. Defaults to ``None``.
+    min_AV : float
+        Lower bound for V-band attenuation in magnitudes. Defaults to ``None``.
+    max_AV : float
+        Upper bound for V-band attenuation in magnitudes. Defaults to ``None``.
+    R_V : float
+        Ratio of total to selective extinction. Defaults to ``None``.
+    extlaw : str
+        Attenuation law used to redden the templates. Defaults to ``None``.
+    plot : int
+        Diagnostic plotting mode, zero disables plotting. Defaults to ``None``.
+    is_guided_sigma : bool
+        Use supplied dispersion constraints in the stellar fit. Defaults to ``False``.
+    ratio : bool
+        Apply a wavelength-dependent continuum ratio correction. Defaults to ``True``.
+    spec_id : str
+        Identifier of this spectrum in synthesis output. Defaults to ``None``.
+    input_guided : array-like
+        External stellar constraints or their one-sigma uncertainties. Defaults to ``None``.
+    input_guided_errors : array-like
+        External stellar constraints or their one-sigma uncertainties. Defaults to ``None``.
+    fit_sigma_rnd : bool
+        Use a randomized search for stellar velocity dispersion. Defaults to ``True``.
+    verbose : bool
+        Enable additional diagnostic output. Defaults to ``False``.
+    sps_class : type
+        Synthesis implementation instantiated for the fit. Defaults to ``StPopSynt``.
+    lvmdap_dir : str or pathlib.Path
+        Installation root for relative configuration paths. Defaults to ``None``.
+
+    Returns
+    -------
+    tuple
+        Model spectra, stellar measurements, template coefficients and emission-line results.
+    """
     elines_out, coeffs_out, summary_out = output_files
     guided_nl = False
     guided_errors = None
@@ -1023,6 +1692,95 @@ def auto_ssp_elines_rnd_rss(
     input_sigma=None, delta_sigma=None, min_sigma=None, max_sigma=None,
     input_AV=None, delta_AV=None, min_AV=None, max_AV=None, seed=None, is_guided_sigma=False,
     ratio=None, guided_nl_file=None, verbose=False, sps_class=StPopSynt, *, lvmdap_dir=None):
+    """Read RSS input and run the random-search fitting workflow.
+
+    The file-based RSS interface loads the input arrays before delegating the row fits. Not
+    called within lvmdap.
+
+    The wrapper loads spectra and optional guided input before starting the per-row fits.
+
+    Parameters
+    ----------
+    spec_file : str or pathlib.Path
+        Observed spectral data file for the synthesis driver.
+    ssp_file : str or pathlib.Path
+        Linear fit template library in FITS format.
+    out_file : str or pathlib.Path
+        Output name for the synthesis products.
+    config_file : str or pathlib.Path
+        Synthesis configuration defining fit limits and emission systems.
+    plot : int
+        Diagnostic plotting mode, zero disables plotting. Defaults to ``None``.
+    error_file : str or pathlib.Path
+        Matching one-sigma errors in the same flux-density units as the spectra. Defaults to
+        ``None``.
+    ssp_nl_fit_file : str or pathlib.Path
+        Stellar library used to estimate kinematics and extinction before the linear fit.
+        Defaults to ``None``.
+    sigma_inst : float
+        Instrumental Gaussian wavelength sigma, in the units of the wavelength grid.
+        Defaults to ``None``.
+    mask_list : str or pathlib.Path
+        File defining wavelength intervals excluded from the fit. Defaults to ``None``.
+    min : float
+        Lower flux-density limit on the spectrum plot. Defaults to ``None``.
+    max : float
+        Upper flux-density limit on the spectrum plot. Defaults to ``None``.
+    w_min : float
+        Blue limit of the fitting interval in observed Å. Defaults to ``None``.
+    w_max : float
+        Red limit of the fitting interval in observed Å. Defaults to ``None``.
+    nl_w_min : float
+        Blue limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.
+    nl_w_max : float
+        Red limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.
+    elines_mask_file : str or pathlib.Path
+        Emission-line catalogue used to exclude gas features from the stellar fit. Defaults to
+        ``None``.
+    input_redshift : float
+        Starting value for dimensionless stellar redshift. Defaults to ``None``.
+    delta_redshift : float
+        Search step for dimensionless stellar redshift. Defaults to ``None``.
+    min_redshift : float
+        Lower bound for dimensionless stellar redshift. Defaults to ``None``.
+    max_redshift : float
+        Upper bound for dimensionless stellar redshift. Defaults to ``None``.
+    input_sigma : float
+        Starting value for stellar velocity dispersion in km/s. Defaults to ``None``.
+    delta_sigma : float
+        Search step for stellar velocity dispersion in km/s. Defaults to ``None``.
+    min_sigma : float
+        Lower bound for stellar velocity dispersion in km/s. Defaults to ``None``.
+    max_sigma : float
+        Upper bound for stellar velocity dispersion in km/s. Defaults to ``None``.
+    input_AV : float
+        Starting value for V-band attenuation in magnitudes. Defaults to ``None``.
+    delta_AV : float
+        Search step for V-band attenuation in magnitudes. Defaults to ``None``.
+    min_AV : float
+        Lower bound for V-band attenuation in magnitudes. Defaults to ``None``.
+    max_AV : float
+        Upper bound for V-band attenuation in magnitudes. Defaults to ``None``.
+    seed : int
+        Seed for the stochastic fit, with run-level seeding when omitted. Defaults to
+        ``None``.
+    is_guided_sigma : bool
+        Use supplied dispersion constraints in the stellar fit. Defaults to ``False``.
+    ratio : bool
+        Apply a wavelength-dependent continuum ratio correction. Defaults to ``None``.
+    guided_nl_file : str or pathlib.Path
+        File supplying nonlinear stellar fit parameters. Defaults to ``None``.
+    verbose : bool
+        Enable additional diagnostic output. Defaults to ``False``.
+    sps_class : type
+        Synthesis implementation instantiated for the fit. Defaults to ``StPopSynt``.
+    lvmdap_dir : str or pathlib.Path
+        Installation root for relative configuration paths. Defaults to ``None``.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
+    """
     ratio = True if ratio is None else ratio
     ssp_nl_fit_file = ssp_file if ssp_nl_fit_file is None else ssp_nl_fit_file
     out_file_elines = 'elines_' + out_file
@@ -1091,6 +1849,110 @@ def auto_rsp_elines_rnd(
     SN_CUT=2, verbose=False, full_verbose=False, strict_redshift_bounds=False, *,
     lvmdap_dir=None):
 
+    """Run the random-search RSP workflow for one input spectrum array.
+
+    Uses the supplied data arrays and optional synthesis master to return the fitted model
+    and state.
+
+    Parameters
+    ----------
+    wl__w : array-like
+        Observed wavelength grid in Å, shape (n_wave,).
+    f__w : array-like
+        Observed flux density for one spectrum, shape (n_wave,).
+    ef__w : array-like
+        One-sigma errors in the same flux-density units, shape (n_wave,).
+    ssp_file : str or pathlib.Path
+        Linear fit template library in FITS format.
+    spaxel_id : str
+        Identifier of this spectrum in synthesis output.
+    config_file : str or pathlib.Path
+        Synthesis configuration defining fit limits and emission systems. Defaults to
+        ``None``.
+    plot : int
+        Diagnostic plotting mode, zero disables plotting. Defaults to ``None``.
+    ssp_nl_fit_file : str or pathlib.Path
+        Stellar library used to estimate kinematics and extinction before the linear fit.
+        Defaults to ``None``.
+    sigma_inst : float
+        Instrumental Gaussian wavelength sigma, in the units of the wavelength grid.
+        Defaults to ``None``.
+    mask_list : str or pathlib.Path
+        File defining wavelength intervals excluded from the fit. Defaults to ``None``.
+    min : float
+        Lower flux-density limit on the spectrum plot. Defaults to ``None``.
+    max : float
+        Upper flux-density limit on the spectrum plot. Defaults to ``None``.
+    w_min : float
+        Blue limit of the fitting interval in observed Å. Defaults to ``None``.
+    w_max : float
+        Red limit of the fitting interval in observed Å. Defaults to ``None``.
+    nl_w_min : float
+        Blue limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.
+    nl_w_max : float
+        Red limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.
+    elines_mask_file : str or pathlib.Path
+        Emission-line catalogue used to exclude gas features from the stellar fit. Defaults to
+        ``None``.
+    fit_gas : bool
+        Include emission systems in the fit. Defaults to ``True``.
+    refine_gas : bool
+        Repeat gas fitting with updated stellar residuals. Defaults to ``True``.
+    input_redshift : float
+        Starting value for dimensionless stellar redshift. Defaults to ``None``.
+    delta_redshift : float
+        Search step for dimensionless stellar redshift. Defaults to ``None``.
+    min_redshift : float
+        Lower bound for dimensionless stellar redshift. Defaults to ``None``.
+    max_redshift : float
+        Upper bound for dimensionless stellar redshift. Defaults to ``None``.
+    input_sigma : float
+        Starting value for stellar velocity dispersion in km/s. Defaults to ``None``.
+    delta_sigma : float
+        Search step for stellar velocity dispersion in km/s. Defaults to ``None``.
+    min_sigma : float
+        Lower bound for stellar velocity dispersion in km/s. Defaults to ``None``.
+    max_sigma : float
+        Upper bound for stellar velocity dispersion in km/s. Defaults to ``None``.
+    sigma_gas : float
+        Initial emission-line Gaussian sigma in Å. Defaults to ``None``.
+    input_AV : float
+        Starting value for V-band attenuation in magnitudes. Defaults to ``None``.
+    delta_AV : float
+        Search step for V-band attenuation in magnitudes. Defaults to ``None``.
+    min_AV : float
+        Lower bound for V-band attenuation in magnitudes. Defaults to ``None``.
+    max_AV : float
+        Upper bound for V-band attenuation in magnitudes. Defaults to ``None``.
+    ratio : bool
+        Apply a wavelength-dependent continuum ratio correction. Defaults to ``True``.
+    y_ratio : array-like
+        Multiplicative correction sampled on the observed wavelength grid. Defaults to
+        ``None``.
+    fit_sigma_rnd : bool
+        Use a randomized search for stellar velocity dispersion. Defaults to ``True``.
+    out_path : str or pathlib.Path
+        Directory for the fitted spectral products. Defaults to ``None``.
+    SPS_master : StellarSynthesis
+        Previously fitted synthesis state reused as the starting model. Defaults to ``None``.
+    bin_AV : int
+        Wavelength binning factor for the attenuation search. Defaults to ``51``.
+    SN_CUT : float
+        Minimum signal-to-noise ratio for using a measurement. Defaults to ``2``.
+    verbose : bool
+        Enable additional diagnostic output. Defaults to ``False``.
+    full_verbose : bool
+        Print detailed synthesis progress. Defaults to ``False``.
+    strict_redshift_bounds : bool
+        Enforce the supplied redshift limits during the search. Defaults to ``False``.
+    lvmdap_dir : str or pathlib.Path
+        Installation root for relative configuration paths. Defaults to ``None``.
+
+    Returns
+    -------
+    tuple
+        Fit configuration and synthesis instance holding the fitted spectrum and parameters.
+    """
     ssp_nl_fit_file = ssp_file if ssp_nl_fit_file is None else ssp_nl_fit_file
     cc_redshift_boundaries = [min_redshift, max_redshift]
 

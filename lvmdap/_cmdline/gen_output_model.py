@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
 
+"""Generate spectral MODEL products from fitted DAP results.
+
+The script reads measurements and template weights and reconstructs model spectra on
+the input wavelength grid.
+"""
+
 import sys, os
 os.environ["OMP_NUM_THREADS"] = "1" # export OMP_NUM_THREADS=1
 os.environ["OPENBLAS_NUM_THREADS"] = "1" # export OPENBLAS_NUM_THREADS=1
@@ -82,6 +88,30 @@ N_MC = 20
 
 
 def eline(w,W,F,D,V,dap_fwhm=2.354):
+  """Evaluate a Gaussian emission line on the requested grid.
+
+  The rest wavelength and velocity set the observed centre of the output profile.
+
+  Parameters
+  ----------
+  w : array-like
+      Wavelength of each spectral pixel in Å.
+  W : float
+      Rest wavelength of the emission line in Å.
+  F : float
+      Integrated line flux in flux-density units times Å.
+  D : float
+      Width parameter of the Gaussian line.
+  V : float
+      Radial velocity in km/s shifting the rest wavelength.
+  dap_fwhm : float
+      Width conversion factor for the Gaussian profile. Defaults to ``2.354``.
+
+  Returns
+  -------
+  array-like
+      Gaussian line flux density at each wavelength sample.
+  """
   c = 299792.00
   w0 = W*(1+(V/c))
   sigma=D/dap_fwhm
@@ -90,6 +120,22 @@ def eline(w,W,F,D,V,dap_fwhm=2.354):
 
 
 def _no_traceback(type, value, traceback):
+  """The command-line exception hook prints the exception message without expanding the Python
+  stack.
+
+  Parameters
+  ----------
+  type : type
+      Exception class supplied by the interpreter.
+  value : BaseException
+      Exception instance whose message is printed.
+  traceback : types.TracebackType
+      Interpreter traceback omitted from the concise diagnostic.
+
+  Notes
+  -----
+  May print progress, diagnostics, or the result to the terminal.
+  """
   print(value)
 
 
@@ -101,6 +147,18 @@ def _no_traceback(type, value, traceback):
 ####################################################
 
 def _main(cmd_args=sys.argv[1:]):
+  """The model generator synthesizes wavelength-resolved profiles from emission-line
+  measurements.
+
+  Parameters
+  ----------
+  cmd_args : sequence of str or None
+      Command-line tokens to parse, in argument order. Defaults to ``sys.argv[1:]``.
+
+  Notes
+  -----
+  May print progress, diagnostics, or the result to the terminal.
+  """
   PLATESCALE = 112.36748321030637
 
   #    print(f'n_MC = {__n_Monte_Carlo__}')

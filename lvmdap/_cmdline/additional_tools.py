@@ -4,19 +4,23 @@
 
 #!/usr/bin/env python3
 # path: yaml_edit.py
-"""
-Edit a YAML config by overriding existing keys from the command line.
+"""Provide command-line utilities for LVM-DAP configuration and products.
 
-Usage:
-  yaml_edit.py input.yaml output.yaml --auto-redshift=False --redshift=(0.01,0.002,0.005,0.02)
+The YAML editor overrides existing configuration keys from the command line.
+
+Usage::
+
+    yaml_edit.py input.yaml output.yaml --auto-redshift=False --redshift=(0.01,0.002,0.005,0.02)
 
 Rules:
+
 - Overrides are passed as: --key=value OR --key value
 - Keys must already exist in the YAML (unless --create-missing is used).
 - Values are parsed as YAML scalars/lists/dicts when possible.
   Additionally supports Python literals like tuples: (1,2,3) -> [1,2,3].
 
 Nested keys:
+
 - Dot paths for nested dicts: --section.subkey=123
 - List indexing with brackets: --items[0].name="x"
 """
@@ -34,6 +38,20 @@ import yaml
 
 
 def _yaml_edit(cmd_args: List[str] = sys.argv[1:]) -> int:
+    """Apply command-line overrides to a YAML file.
+
+    Parses dotted or indexed keys and writes the edited configuration.
+
+    Parameters
+    ----------
+    cmd_args : List[str]
+        Command-line tokens to parse, in argument order. Defaults to ``sys.argv[1:]``.
+
+    Returns
+    -------
+    int
+        Zero on normal command completion.
+    """
     _PATH_TOKEN_RE = re.compile(
         r"""
         (?P<name>[^.\[\]]+)     # dict key
@@ -44,10 +62,33 @@ def _yaml_edit(cmd_args: List[str] = sys.argv[1:]) -> int:
 
     @dataclass(frozen=True)
     class _SetOptions:
+        """Store options for creating keys during YAML editing.
+
+        The nested path editor consults this setting when an intermediate or final key is
+        missing.
+
+        Attributes
+        ----------
+        create_missing : bool
+            Permit creation of missing configuration paths. Defaults to ``False``.
+        """
         create_missing: bool = False
 
     def _parse_value(raw: str) -> Any:
-        """Parse CLI value into Python types (YAML first, then Python literal for tuples)."""
+        """Parse CLI value into Python types (YAML first, then Python literal for tuples).
+
+        The YAML editor converts the supplied command-line spelling before replacing a setting.
+
+        Parameters
+        ----------
+        raw : str
+            Command-line text to interpret as a YAML value.
+
+        Returns
+        -------
+        Any
+            Decoded YAML scalar or container, with literal parsing for tuples.
+        """
         try:
             val = yaml.safe_load(raw)
         except Exception:
@@ -70,7 +111,26 @@ def _yaml_edit(cmd_args: List[str] = sys.argv[1:]) -> int:
         return val
 
     def _parse_override_tokens(argv: List[str]) -> List[Tuple[str, str]]:
-        """Parse unknown argv tokens into (key, raw_value). Supports --k=v and --k v."""
+        """Parse unknown argv tokens into (key, raw_value). Supports --k=v and --k v.
+
+        The command-line editor gathers overrides before parsing their values as YAML.
+
+        Parameters
+        ----------
+        argv : List[str]
+            Command-line tokens for this invocation.
+
+        Returns
+        -------
+        sequence
+            Ordered pairs of override keys and unparsed argument text.
+
+        Raises
+        ------
+        SystemExit
+            Reported for ``f"Unexpected token '{tok}'. Overrides must start with '--'."``,
+            ``f"Missing value for '--{tok}'. Use --{tok}=VALUE or --{tok} VALUE."``.
+        """
         out: List[Tuple[str, str]] = []
         i = 0
         while i < len(argv):
@@ -90,7 +150,25 @@ def _yaml_edit(cmd_args: List[str] = sys.argv[1:]) -> int:
         return out
 
     def _split_path(key_path: str) -> List[Any]:
-        """Split dotted path with optional list indices into tokens: a.b[0].c -> ['a','b',0,'c']."""
+        """Split dotted path with optional list indices into tokens: a.b[0].c -> ['a','b',0,'c'].
+
+        The configuration updater needs separate mapping and list steps to reach a nested option.
+
+        Parameters
+        ----------
+        key_path : str
+            Dotted configuration key with optional bracketed list indices.
+
+        Returns
+        -------
+        sequence
+            Mapping keys and integer list indices in traversal order.
+
+        Raises
+        ------
+        ValueError
+            Reported for ``f"Invalid key path segment: '{seg}' in '{key_path}'"``.
+        """
         parts: List[Any] = []
         for seg in key_path.split("."):
             m = _PATH_TOKEN_RE.fullmatch(seg)
@@ -104,7 +182,40 @@ def _yaml_edit(cmd_args: List[str] = sys.argv[1:]) -> int:
         return parts
 
     def _set_by_path(obj: Any, key_path: str, value: Any, opts: _SetOptions) -> None:
-        """Set obj[key_path] = value, where key_path may contain dots and [idx]."""
+        """Set obj[key_path] = value, where key_path may contain dots and [idx].
+
+        The YAML editor applies a single parsed override to the loaded configuration tree.
+
+        Parameters
+        ----------
+        obj : dict or list
+            Configuration tree modified at the selected path.
+        key_path : str
+            Dotted configuration key with optional bracketed list indices.
+        value : Any
+            Replacement YAML scalar, sequence or mapping.
+        opts : _SetOptions
+            Policy controlling creation of absent keys.
+
+        Returns
+        -------
+        None
+            This routine returns no value.
+
+        Raises
+        ------
+        KeyError
+            Reported for ``f"Path '{key_path}': expected list, got {type(cur).__name__}"``,
+            ``f"Path '{key_path}': expected dict, got {type(cur).__name__}"``, ``f"Key '{t}'
+            not found while setting '{key_path}'."``, ``f"Path '{key_path}': expected list at
+            final parent, got {type(cur).__name__}"``, ``f"Path '{key_path}': expected dict at
+            final parent, got {type(cur).__name__}"``, ``f"Key '{last}' not found while setting
+            '{key_path}'."``.
+        IndexError
+            Reported for ``f"Path '{key_path}': list index {t} out of range
+            (len={len(cur)})"``, ``f"Path '{key_path}': list index {last} out of range
+            (len={len(cur)})"``.
+        """
         tokens = _split_path(key_path)
         cur = obj
         for t in tokens[:-1]:
@@ -145,6 +256,26 @@ def _yaml_edit(cmd_args: List[str] = sys.argv[1:]) -> int:
         *,
         create_missing: bool = False,
     ) -> None:
+        """Read, update and write a DAP YAML configuration.
+
+        Applies the parsed overrides with the selected missing-key behavior.
+
+        Parameters
+        ----------
+        input_path : str or pathlib.Path
+            YAML configuration to read.
+        output_path : str or pathlib.Path
+            Destination for the edited YAML configuration.
+        overrides : dict
+            Replacement values keyed by configuration path.
+        create_missing : bool
+            Permit creation of missing configuration paths. Defaults to ``False``.
+
+        Raises
+        ------
+        SystemExit
+            Reported for ``Top-level YAML must be a mapping (dict).``.
+        """
         with open(input_path, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f)
         if not isinstance(data, dict):
@@ -216,9 +347,11 @@ python gaia_find_stars_cli.py \
 
 
 def _gaia_find_stars_cli(cmd_args=sys.argv[1:]) -> int:
-    """
-    gaia_find_stars_cli.py
-    
+    """gaia_find_stars_cli.py
+
+    This standalone field utility associates catalogue stars with fibers and estimates
+    neighboring spectra. Not called within lvmdap.
+
     Command-line version of the gaia_find_stars notebook:
     - reads an LVM-DAP ".output.fits(.gz)" model cube (inferred from dap_file, unless present)
     - reads the corresponding ".dap.fits(.gz)" table
@@ -231,15 +364,28 @@ def _gaia_find_stars_cli(cmd_args=sys.argv[1:]) -> int:
         * ERR      : running-std estimate (ny, nx)
         * WAVE     : wavelength vector (nx,)
         * PT       : fiber table including star matching columns
-    
+
     No plotting is performed.
-    
+
     Example
     -------
-    python gaia_find_stars_cli.py \
-      output_dap_v1.2.0/dap-rsp108-sn20-00012180.clean.fits.gz \
-      output_dap_v1.2.0/dap-rsp108-sn20-00012180.dap.fits.gz \
-      15.0 5000 --use-cache --DIR_DAP output_dap_v1.2.0
+    python gaia_find_stars_cli.py       output_dap_v1.2.0/dap-rsp108-sn20-00012180.clean.fits.gz       output_dap_v1.2.0/dap-rsp108-sn20-00012180.dap.fits.gz       15.0 5000 --use-cache --DIR_DAP output_dap_v1.2.0
+
+    Parameters
+    ----------
+    cmd_args : sequence of str or None
+        Command-line tokens to parse, in argument order. Defaults to ``sys.argv[1:]``.
+
+    Returns
+    -------
+    int
+        This routine returns no value.
+
+    Notes
+    -----
+    Saves the Gaia field analysis to the selected output file.
+
+    May print progress, diagnostics, or the result to the terminal.
     """
     
     import os
@@ -268,10 +414,37 @@ def _gaia_find_stars_cli(cmd_args=sys.argv[1:]) -> int:
     
     
     def _no_traceback(exc_type, value, traceback):
+        """Print the error from the legacy Gaia command.
+
+        The command-line workflow uses a concise exception hook.
+
+        Parameters
+        ----------
+        exc_type : type
+            Exception class supplied by the interpreter.
+        value : BaseException
+            Exception instance whose message is printed.
+        traceback : types.TracebackType
+            Interpreter traceback omitted from the concise diagnostic.
+
+        Notes
+        -----
+        May print progress, diagnostics, or the result to the terminal.
+        """
         print(value)
     
     
     def _require_astroquery() -> None:
+        r"""Load the Gaia query client used by this command.
+
+        The helper reports the missing optional import when the query library is unavailable.
+
+        Raises
+        ------
+        SystemExit
+            Reported for ``f'Missing dependency: astroquery\nInstall with: pip install
+            astroquery\nOriginal error: {e}'``.
+        """
         try:
             import astroquery  # noqa: F401
         except Exception as e:
@@ -283,12 +456,24 @@ def _gaia_find_stars_cli(cmd_args=sys.argv[1:]) -> int:
     
     
     def extract_expnum_and_prefix(dap_file: str) -> Tuple[str, str]:
-        """
-        From a dap_file like:
+        """From a dap_file like:
           dap-rsp108-sn20-00012180.dap.fits.gz
         return:
           expnum='00012180'
           prefix='dap-rsp108-sn20-'
+
+        The Gaia field utility extracts the exposure identifier to associate the catalogue and
+        spectral products.
+
+        Parameters
+        ----------
+        dap_file : str
+            DAP FITS product to read.
+
+        Returns
+        -------
+        tuple
+            Exposure number and name prefix extracted from the product filename.
         """
         base = os.path.basename(dap_file)
     
@@ -308,9 +493,20 @@ def _gaia_find_stars_cli(cmd_args=sys.argv[1:]) -> int:
     
     
     def infer_outmod_from_dap(dap_file: str) -> str:
-        """
-        Infer the DAP out-model cube from dap_file by swapping the suffix:
+        """Infer the DAP out-model cube from dap_file by swapping the suffix:
           *.dap.fits(.gz) -> *.output.fits(.gz)
+
+        The foreground utility locates the spectral model associated with the selected DAP table.
+
+        Parameters
+        ----------
+        dap_file : str
+            DAP FITS product to read.
+
+        Returns
+        -------
+        str or pathlib.Path
+            Resolved filename for the corresponding DAP product.
         """
         if dap_file.endswith(".dap.fits.gz"):
             return dap_file.replace(".dap.fits.gz", ".output.fits.gz")
@@ -331,11 +527,34 @@ def _gaia_find_stars_cli(cmd_args=sys.argv[1:]) -> int:
         require_xp_continuous: bool = False,
         use_cache: bool = True,
     ) -> Table:
-        """
-        Retrieve Gaia stars (positions + magnitudes) in the LVM IFU field.
-    
+        """Retrieve Gaia stars (positions + magnitudes) in the LVM IFU field.
+
         Caches the Gaia query result into:
           <GAIA_CACHE_DIR>/<expnum>_ids.ecsv
+
+        Parameters
+        ----------
+        expnum : str | int
+            Exposure number used in product identifiers or cache keys.
+        ra_tile : float
+            Equatorial coordinate of the tile center in degrees.
+        dec_tile : float
+            Equatorial coordinate of the tile center in degrees.
+        lim_mag : float
+            Faint magnitude cutoff for Gaia sources. Defaults to ``14.0``.
+        n_spec : int
+            Maximum number of catalogue matches requested. Defaults to ``200``.
+        GAIA_CACHE_DIR : str or pathlib.Path
+            Local directory for reusing Gaia results. Defaults to ``'./gaia_cache'``.
+        require_xp_continuous : bool
+            Restrict results to sources with continuous XP spectra. Defaults to ``False``.
+        use_cache : bool
+            Reuse an existing local catalogue when available. Defaults to ``True``.
+
+        Returns
+        -------
+        astropy.table.Table
+            Gaia sources satisfying the field selection.
         """
         pathlib.Path(GAIA_CACHE_DIR).mkdir(parents=True, exist_ok=True)
         cache_path = os.path.join(GAIA_CACHE_DIR, f"{expnum}_ids.ecsv")
@@ -370,11 +589,30 @@ def _gaia_find_stars_cli(cmd_args=sys.argv[1:]) -> int:
     
     
     def assign_stars_to_fibers(tab_PT: Table, stars: Table, r_max_arcsec: float = 20.0) -> Table:
-        """
-        For each fiber, assign the closest Gaia star within r_max_arcsec.
+        """For each fiber, assign the closest Gaia star within r_max_arcsec.
         Adds/overwrites columns:
           - star_id (object)
           - star_sep_arcsec (float)
+
+        The Gaia field command uses the nearest match to identify spectra affected by stars.
+
+        Parameters
+        ----------
+        tab_PT : Table
+            Pointing table aligned with the input data rows.
+        stars : astropy.table.Table
+            Catalogue rows used to associate sources with science fibers.
+        r_max_arcsec : float
+            Maximum source-to-fiber separation in arcseconds. Defaults to ``20.0``.
+
+        Returns
+        -------
+        astropy.table.Table
+            Pointing rows with nearest-source associations.
+
+        Notes
+        -----
+        May modify ``tab_PT`` in place.
         """
         if "star_id" not in tab_PT.colnames:
             tab_PT["star_id"] = np.full(len(tab_PT), 0, dtype=int)
@@ -411,10 +649,23 @@ def _gaia_find_stars_cli(cmd_args=sys.argv[1:]) -> int:
         N_nearest: int,
         mask_st: np.ndarray,
     ) -> Tuple[Dict[int, np.ndarray], Dict[int, np.ndarray]]:
-        """
-        For each star-matched fiber, find N_nearest nearest *non-star* fibers on-sky,
+        """For each star-matched fiber, find N_nearest nearest *non-star* fibers on-sky,
         and compute the median spectrum of those neighbors.
-    
+
+        In the field utility neighboring uncontaminated spectra provide an estimate of the
+        background.
+
+        Parameters
+        ----------
+        spec2D_orig : array-like
+            Flux-density RSS with one spectrum per row.
+        tab_PT : Table
+            Pointing table aligned with the input data rows.
+        N_nearest : int
+            Number of nearest neighbors entering the spectral average.
+        mask_st : ndarray of bool
+            Fiber selection for stellar or background estimation.
+
         Returns
         -------
         neighbor_masks : dict
@@ -453,8 +704,27 @@ def _gaia_find_stars_cli(cmd_args=sys.argv[1:]) -> int:
     
     
     def running_std_x(spec2d: np.ndarray, window: int = 31) -> np.ndarray:
-        """
-        Running standard deviation along spectral axis (x-axis), NaN-safe.
+        """Running standard deviation along spectral axis (x-axis), NaN-safe.
+
+        The field utility measures local variations in each spectrum along the wavelength
+        direction.
+
+        Parameters
+        ----------
+        spec2d : array-like
+            Flux-density RSS with one spectrum per row.
+        window : int
+            Running scatter window in wavelength pixels. Defaults to ``31``.
+
+        Returns
+        -------
+        array-like
+            Running scatter in flux-density units with the input RSS shape.
+
+        Raises
+        ------
+        ValueError
+            Reported for ``window must be >= 1``.
         """
         w = int(window)
         if w < 1:
@@ -474,9 +744,23 @@ def _gaia_find_stars_cli(cmd_args=sys.argv[1:]) -> int:
     
     
     def build_gas_background_interp(outmod_cube: np.ndarray, mask_bg: np.ndarray) -> np.ndarray:
-        """
-        Build an interpolated gas/background model across fibers by taking
+        """Build an interpolated gas/background model across fibers by taking
         max(plane6, plane7) and interpolating along the fiber index for each wavelength.
+
+        The star-removal utility estimates a background spectrum at the positions of foreground
+        sources.
+
+        Parameters
+        ----------
+        outmod_cube : array-like
+            DAP model planes indexed by plane, fiber and wavelength.
+        mask_bg : ndarray of bool
+            Fiber selection for stellar or background estimation.
+
+        Returns
+        -------
+        array-like
+            Interpolated background flux density for each fiber and wavelength.
         """
         # Element-wise max between the two gas model components
         spec2D_gas = np.maximum(outmod_cube[6, :, :], outmod_cube[7, :, :])
@@ -574,6 +858,20 @@ def _gaia_find_stars_cli(cmd_args=sys.argv[1:]) -> int:
     
     # Resolve paths with optional DIR_DAP
     def _resolve(p: str) -> str:
+        """Resolve a filename for the command's input or output products.
+
+        Normalizes the path before the downstream file operation.
+
+        Parameters
+        ----------
+        p : str or pathlib.Path
+            Filename resolved against the configured DAP directory.
+
+        Returns
+        -------
+        str or pathlib.Path
+            Resolved filename for the corresponding DAP product.
+        """
         if args.DIR_DAP and not os.path.isabs(p):
             return os.path.join(args.DIR_DAP, p)
         return p

@@ -22,6 +22,25 @@ def _cube_flux_factor(bunit, user_factor, native_flux_scale):
 
     An explicit `cube_input_scale` always wins.  The existing DAP subsequently
     divides its MODEL products by `flux_scaling`, irrespective of cube mode.
+
+    Parameters
+    ----------
+    bunit : str
+        Flux-density unit recorded in the input FITS header.
+    user_factor : float
+        Explicit common scale for flux and one-sigma errors.
+    native_flux_scale : float
+        Multiplier converting native physical flux density to fitting units.
+
+    Returns
+    -------
+    float
+        Common multiplicative factor for cube flux and one-sigma error.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``cube_input_scale must be a finite positive multiplier``.
     """
     if user_factor is not None:
         factor = float(user_factor)
@@ -41,6 +60,31 @@ def _cube_flux_factor(bunit, user_factor, native_flux_scale):
 
 
 def _spatial_range(value, length, label):
+    """Validate and normalize a spatial cube slice.
+
+    Returns bounds for one spatial axis and reports out-of-range values.
+
+    Parameters
+    ----------
+    value : tuple
+        Pixel range from inclusive first index to exclusive stop.
+    length : int
+        Full axis length in pixels.
+    label : str
+        Identifier used in diagnostics and output names.
+
+    Returns
+    -------
+    tuple
+        Validated spatial slice boundaries with exclusive stop.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``f'{label} must be [first, stop], zero-based and stop-exclusive'``,
+        ``f'{label} entries must be integer pixel coordinates'``, ``f'{label}={value!r}
+        outside valid [0,{length}) interval'``.
+    """
     if value is None:
         return 0, length
     if not isinstance(value, (tuple, list)) or len(value) != 2:
@@ -64,6 +108,35 @@ def _spatial_cube_invalid_mask(flux, error, x0, x1, y0, y1, *,
     spatially tiled runs agree with an uncropped cube. The footprint's
     spectral dimension is exactly one: other wavelengths are never masked.
     Small wavelength blocks bound temporary allocations for large cubes.
+
+    Parameters
+    ----------
+    flux : numpy.ndarray, shape (n_wave, ny, nx)
+        Input flux density. Nonfinite or zero samples are invalid.
+    error : numpy.ndarray, shape (n_wave, ny, nx)
+        One-sigma errors in the same units as flux. Nonfinite or nonpositive errors are invalid.
+    x0, x1 : int
+        Inclusive lower and exclusive upper x index of the selected region.
+    y0, y1 : int
+        Inclusive lower and exclusive upper y index of the selected region.
+    radius : int
+        Spatial dilation radius in pixels. Defaults to ``1``.
+    wavelength_block : int
+        Number of wavelength planes processed per block. Defaults to ``64``.
+
+    Returns
+    -------
+    mask : numpy.ndarray of bool
+        Dilated invalid mask, shape (n_wave, y1 - y0, x1 - x0).
+    initially_bad : int
+        Number of invalid samples inside the region before dilation.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``flux and error cubes must have identical 3D shape``, ``cube mask ROI
+        exceeds the input cube dimensions``, ``spatial mask radius must be a nonnegative
+        integer``, ``wavelength_block must be positive``.
     """
     from scipy.ndimage import binary_dilation
 
@@ -110,6 +183,47 @@ def load_3dcubegen_cube(path, *, flux_scaling=1e16,
     mask the immediately adjacent spaxels (3x3 square) in the SAME
     wavelength plane. False retains the previous pointwise invalid mask.
     Spatial ROI uses full-cube zero-based, end-exclusive pixel coordinates.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        File path read or written by this routine.
+    flux_scaling : float
+        Multiplier converting native physical flux density to fitting units. Defaults to
+        ``1e+16``.
+    cube_input_scale : float
+        Explicit common scale for flux and one-sigma errors. Defaults to ``None``.
+    cube_lsf_sigma : float
+        Instrumental Gaussian sigma in Å assigned to cube spectra. Defaults to ``None``.
+    cube_x_range : tuple
+        Pixel range from inclusive first index to exclusive stop. Defaults to ``None``.
+    cube_y_range : tuple
+        Pixel range from inclusive first index to exclusive stop. Defaults to ``None``.
+    create_cube_mask : bool
+        Expand the cube invalid-pixel mask over neighboring spatial samples. Defaults to
+        ``True``.
+
+    Returns
+    -------
+    tuple
+        Observed wavelengths in Å, scaled flux-density and one-sigma error arrays of shape
+        (n_spaxel, n_wave), spectral and primary headers, LSF, pointing table and boolean
+        input mask.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``Input cube HDU 0 must contain (n_wave, n_y, n_x) FLUX``, ``Input
+        cube HDU 1 must contain matching 1-sigma ERROR``, ``Cube wavelength needs CRVAL3
+        and CRPIX3``, ``Cube wavelength needs CDELT3 or CD3_3``, ``Cube axis 3 must be a
+        wavelength axis``, ``Cube wavelength must be finite and increasing``, ``Cube has
+        nonlinear spectral WCS, unsupported by DAP RSS routines``, ``Cube must have
+        celestial WCS for the spaxel PT``, ``No valid spaxels in the requested cube
+        footprint``, ``cube_lsf_sigma must be finite and >0 Angstrom``.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
     """
     with fits.open(path, memmap=True, do_not_scale_image_data=False) as hdu:
         flux_cube = hdu[0].data
@@ -273,7 +387,21 @@ def load_3dcubegen_cube(path, *, flux_scaling=1e16,
 
 
 def _numeric_and_code(values):
-    """Return a masked numeric vector and optional category names."""
+    """Return a masked numeric vector and optional category names.
+
+    The cube writer encodes categorical fields so that image planes can carry their values
+    alongside numeric measurements.
+
+    Parameters
+    ----------
+    values : array-like
+        Measured samples to interpolate at missing positions.
+
+    Returns
+    -------
+    tuple
+        Masked numeric values and an optional category list for decoding the codes.
+    """
     arr = np.ma.asarray(values)
     if np.issubdtype(arr.dtype, np.number) or arr.dtype.kind == 'b':
         out = np.ma.asarray(arr, dtype=np.float64).filled(np.nan)
@@ -289,7 +417,45 @@ def _numeric_and_code(values):
 
 def _make_parameter_hdu(name, table, xpix, ypix, full_nx, full_ny, celestial,
                         *, coeffs=False):
-    """Map all numeric/categorical fields into a 3D [plane,y,x] FITS image."""
+    """Map all numeric/categorical fields into a 3D [plane,y,x] FITS image.
+
+    The parameter cube exporter places each fiber at its original spatial coordinates and
+    records the plane mapping.
+
+    Parameters
+    ----------
+    name : str
+        Field or extension identifier used to label the output.
+    table : astropy.table.Table
+        Measurement table with one row per spectrum.
+    xpix : array-like
+        Zero-based column of each RSS row in the spatial image.
+    ypix : array-like
+        Zero-based image row of each RSS spectrum.
+    full_nx : int
+        Original number of spatial columns.
+    full_ny : int
+        Original number of spatial rows.
+    celestial : astropy.io.fits.Header
+        FITS metadata copied into the derived product.
+    coeffs : bool
+        Expand template coefficients into separate image planes. Defaults to ``False``.
+
+    Returns
+    -------
+    tuple
+        Image HDU with parameter planes, plane catalogue and category mapping, with no image
+        for empty input.
+
+    Raises
+    ------
+    KeyError
+        Reported for ``f'COEFFS requires {key} to map template rows'``.
+    ValueError
+        Reported for ``f'{name}: {len(table)} rows, expected {len(xpix)}'``, ``COEFFS
+        id_fib contains out-of-range RSS row index``, ``f'Duplicate COEFFS fiber/template
+        pair: {template_id}'``.
+    """
     if table is None or len(table) == 0:
         return None, [], []
     columns = list(table.colnames)
@@ -359,9 +525,57 @@ def write_dap_parameter_cubes(path, source_cube, pt, tables, *,
                               output_profile='full', gaia_hdus=()):
     """Write spatial parameter cubes and an explicit catalogue of every plane.
 
+    The cube branch restores the spatial layout after fitting the selected spaxels as RSS
+    rows.
+
     `tables` maps FITS extension names (RSP, COEFFS, NP_ELINES_B, ...)
     to DAP Tables. Spatial pixel addresses come exclusively from the PT.
     The source 3D cube WCS is copied as 2D celestial WCS per parameter HDU.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        File path read or written by this routine.
+    source_cube : str or pathlib.Path
+        File path read or written by this routine.
+    pt : astropy.table.Table
+        Pointing table in the same row order as the spectra.
+    tables : dict
+        Parameter tables keyed by product extension.
+    primary_header : astropy.io.fits.Header
+        FITS metadata copied into the derived product. Defaults to ``None``.
+    info : fits.BinTableHDU
+        Run configuration to preserve in the cube. Defaults to ``None``.
+    avg_param_stats : astropy.table.Table
+        Per-parameter averages or line-fit diagnostics for the output. Defaults to ``None``.
+    avg_el_fit_qa : astropy.table.Table
+        Per-parameter averages or line-fit diagnostics for the output. Defaults to ``None``.
+    bad_pixel_mask : array-like of bool or None
+        Mask aligned with the associated flux samples, with True for excluded pixels.
+        Defaults to ``None``.
+    output_precision : int
+        Floating-point storage width in bits, 32 or 64. Defaults to ``64``.
+    output_profile : str
+        Output product selection, either full or compact. Defaults to ``'full'``.
+    gaia_hdus : sequence
+        FITS extensions to assemble in the product. Defaults to ``()``.
+
+    Returns
+    -------
+    str or pathlib.Path
+        Written spatial parameter product.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``PT contains duplicate fiber IDs``, ``PT spaxel coordinates outside
+        original cube``, ``PT contains duplicate cube spaxel coordinates``, ``f'{name}:
+        duplicate secondary fiber IDs'``, ``bad_pixel_mask must have shape
+        (n_spaxel,n_wave)``.
+
+    Notes
+    -----
+    Writes the spatial parameter FITS file through a temporary file.
     """
     from lvmdap.production_products import (
         compact_average_rows, product_parameter_tables, stamp_product,
@@ -431,6 +645,17 @@ def write_dap_parameter_cubes(path, source_cube, pt, tables, *,
         from lvmdap.output_precision import cast_output_table
 
         def append_table(tab, name):
+            """Append a table extension when the product has its data.
+
+            The supplied name is used as the FITS extension label.
+
+            Parameters
+            ----------
+            tab : astropy.table.Table
+                Auxiliary measurements to append to the parameter cube.
+            name : str
+                Field or extension identifier used to label the output.
+            """
             hdu = cast_output_table(fits.BinTableHDU(tab, name=name), output_precision)
             fits.append(tempfile_path, hdu.data, header=hdu.header)
 

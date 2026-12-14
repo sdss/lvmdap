@@ -17,7 +17,33 @@ _ROOT2PI = np.sqrt(2.0 * np.pi)
 
 
 def _flux_mapping(n, links, fixed):
-    """Linear map F = M @ a + b for fixed and ratio-linked line fluxes."""
+    """Linear map F = M @ a + b for fixed and ratio-linked line fluxes.
+
+    The linked solver eliminates dependent amplitudes before solving the weighted linear
+    system.
+
+    Parameters
+    ----------
+    n : int
+        Number of line amplitudes in the cluster.
+    links : mapping or None
+        Maps line indices to a reference line index and fixed flux ratio.
+    fixed : mapping or None
+        Integrated line flux values specified by line index.
+
+    Returns
+    -------
+    tuple of numpy.ndarray
+        Linear map M of shape (n_line, n_free_amplitude) and offset b of shape (n_line,),
+        where the line fluxes are M @ a + b.
+
+    Raises
+    ------
+    IndexError
+        Reported for ``f'Invalid line index {i!r}'``.
+    ValueError
+        Reported for ``A line cannot be both fixed and ratio-linked``.
+    """
     links = {} if links is None else dict(links)
     fixed = {} if fixed is None else dict(fixed)
     for i in list(links) + list(fixed):
@@ -27,6 +53,31 @@ def _flux_mapping(n, links, fixed):
         raise ValueError('A line cannot be both fixed and ratio-linked')
     memo = {}
     def resolve(i, active):
+        """Resolve one line's flux-link constraint.
+
+        Recursively follows ratio links to a free or fixed reference while tracking active
+        links.
+
+        Parameters
+        ----------
+        i : int
+            Index of the line whose flux constraint is being resolved.
+        active : set
+            Line indices already visited while resolving a flux tie.
+
+        Returns
+        -------
+        tuple
+            Resolved amplitude dependence and constant contribution of a tied line.
+
+        Raises
+        ------
+        ValueError
+            Reported for ``Cycle in flux_links``, ``Fixed flux must be finite``, ``Flux link
+            ratio must be finite``.
+        IndexError
+            Reported for ``Flux link references nonexistent line``.
+        """
         if i in active:
             raise ValueError('Cycle in flux_links')
         if i in memo:
@@ -93,6 +144,81 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
     errors, local gas-only model, full model with nuisance background,
     chi-square, degrees of freedom, and solver status. Failed/degenerate
     fits return NaNs rather than inserting fabricated measurements.
+
+    Parameters
+    ----------
+    wl : array-like
+        Observed wavelength grid in Å, shape (n_wave,), shared by the spectra.
+    flux : array-like, shape (n_wave,)
+        Gas flux density on the observed wavelength grid.
+    eflux : array-like, shape (n_wave,)
+        One-sigma errors in the same flux-density units as flux.
+    rest_waves : array-like
+        Rest-frame line wavelengths in Å, one per line.
+    lsf_spectrum : array-like, shape (n_wave,)
+        Observed instrumental Gaussian sigma in Å.
+    initial_velocity : float or array-like
+        Starting component or line velocities, in km/s.
+    initial_sigma_kms : float
+        Initial intrinsic Gaussian velocity sigma in km/s. Defaults to ``30.0``.
+    velocity_groups : array-like or None
+        Velocity-sharing group index per line. Defaults to ``None``.
+    dispersion_groups : array-like or None
+        Intrinsic dispersion-sharing group index per line. Defaults to ``None``.
+    fixed_velocities : mapping or None
+        Fixed observed velocities in km/s, indexed by velocity group. Defaults to ``None``.
+    fixed_sigmas_kms : mapping or None
+        Fixed intrinsic velocity sigmas in km/s, indexed by dispersion group. Defaults to
+        ``None``.
+    velocity_bounds : pair of float or array-like
+        Lower and upper velocity bounds in km/s. Defaults to ``None``.
+    sigma_kms_bounds : pair of float or array-like
+        Lower and upper Gaussian velocity-sigma bounds in km/s. Defaults to ``None``.
+    flux_links : dict
+        Ties between dependent and reference line fluxes. Defaults to ``None``.
+    fixed_fluxes : dict
+        Prescribed integrated fluxes indexed by line. Defaults to ``None``.
+    bounded_ratios : dict
+        Lower and upper limits on tied flux ratios. Defaults to ``None``.
+    background_degree : int
+        Polynomial order for the fitted local background. Defaults to ``0``.
+    fit_padding : float
+        Padding in Å around the fitted line wavelengths. Defaults to ``30.0``.
+    bad_pixel_mask : array-like of bool or None
+        Mask aligned with the associated flux samples, with True for excluded pixels.
+        Defaults to ``None``.
+    max_nfev : int
+        Limit on nonlinear objective evaluations. Defaults to ``150``.
+    fit_window_velocity : float
+        Velocity in km/s used to place the fitting interval. Defaults to ``None``.
+    component_velocity_starts : dict
+        Initial velocities or velocity intervals in km/s indexed by component. Defaults to
+        ``None``.
+    component_velocity_bounds : dict
+        Initial velocities or velocity intervals in km/s indexed by component. Defaults to
+        ``None``.
+    flux_lower_nsigma : float
+        Noise multiplier setting the lower bound on fitted line flux. Defaults to ``None``.
+
+    Returns
+    -------
+    dict
+        Status, line fluxes, observed velocities in km/s, Gaussian sigmas and optional
+        error diagnostics. The line fields have one element per rest wavelength.
+        Unavailable errors and failed measurements use NaN.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``rest_waves must be a nonempty 1D array of positive wavelengths``,
+        ``wl, flux, eflux, lsf_spectrum must be same-length 1D arrays``, ``wl must be
+        finite and strictly increasing``, ``bad_pixel_mask shape mismatch``,
+        ``background_degree must be -1, 0 or 1``, ``fit_padding must be positive``, ``Group
+        arrays must have one entry per line``, ``Fixed parameter references an unknown
+        group``, ``Fixed intrinsic velocity dispersion must be finite and nonnegative``,
+        ``Fixed velocity must be finite``, ``Bounded ratios require disjoint free pairs and
+        finite positive bounds``, ``Initial kinematics must be finite, sigma >= 0``,
+        ``Invalid kinematic bounds``.
     """
     wave = np.asarray(wl, dtype=float)
     data = np.asarray(flux, dtype=float)
@@ -151,6 +277,20 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
     nratios = len(pairs)
 
     def flux_mapping(pars):
+        """Evaluate the flux constraint map for the current parameters.
+
+        The map incorporates the current bounded ratios before solving amplitudes.
+
+        Parameters
+        ----------
+        pars : array-like
+            Trial fit parameters in optimizer order.
+
+        Returns
+        -------
+        array-like
+            Transformation from independent amplitudes to individual lines.
+        """
         if not nratios:
             return mapping
         matrix = mapping.copy()
@@ -229,6 +369,20 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
         start = np.minimum(np.maximum(start, lower + 1e-8), upper - 1e-8)
 
     def kinematics(pars):
+        """Expand grouped velocities and sigmas into per-line values.
+
+        The result applies the configured fixed values and shared groups.
+
+        Parameters
+        ----------
+        pars : array-like
+            Trial fit parameters in optimizer order.
+
+        Returns
+        -------
+        tuple
+            Per-line velocities and intrinsic Gaussian dispersions in km/s.
+        """
         vs = dict(vfix)
         ss = dict(sfix)
         vs.update(zip(vfree, pars[:len(vfree)]))
@@ -237,6 +391,23 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
                 np.array([ss[g] for g in sg], float))
 
     def profiles(grid, pars):
+        """Evaluate the per-line Gaussian profile matrix.
+
+        Profiles use the requested grid and the instrumental widths of the current kinematic
+        trial.
+
+        Parameters
+        ----------
+        grid : array-like
+            Sample coordinates on the fitting grid.
+        pars : array-like
+            Trial fit parameters in optimizer order.
+
+        Returns
+        -------
+        tuple
+            Unit-integral profiles by pixel and line, and observed Gaussian sigmas in Å.
+        """
         v, s = kinematics(pars)
         cen = rest * (1 + v / _C)
         instrumental = np.interp(cen, wave, lsf)
@@ -246,6 +417,20 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
 
     xscale = max(float(np.ptp(x)), 1.0)
     def local_matrices(pars):
+        """Build profile and design matrices on the fit pixels.
+
+        The matrices include linked flux constraints and the background model.
+
+        Parameters
+        ----------
+        pars : array-like
+            Trial fit parameters in optimizer order.
+
+        Returns
+        -------
+        tuple
+            Linear design and fixed model contribution on the selected pixels.
+        """
         p, _ = profiles(x, pars)
         t = [np.ones(len(x))] if nb else []
         if nb == 2:
@@ -256,6 +441,26 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
         return A, constant
 
     def linear_solution(pars):
+        """Solve the weighted flux and background coefficients.
+
+        Evaluates the linear part of the current kinematic trial.
+
+        Parameters
+        ----------
+        pars : array-like
+            Trial fit parameters in optimizer order.
+
+        Returns
+        -------
+        tuple
+            Linear coefficients, normalized residuals, rank and bound diagnostics.
+
+        Raises
+        ------
+        FloatingPointError
+            Reported for ``Nonfinite or zero weighted design column``, ``Nonfinite weighted
+            data``, ``Nonfinite weighted model residual``.
+        """
         A, constant = local_matrices(pars)
         wA = A / ey[:, None]
         rhs = (y - constant) / ey
@@ -296,6 +501,20 @@ def fit_linked_lines(wl, flux, eflux, rest_waves, lsf_spectrum, *,
         return coefs, resid, rank, bound_info
 
     def objective(pars):
+        """Return weighted residuals to the optimizer.
+
+        The nonlinear search evaluates its current trial through the linear solution.
+
+        Parameters
+        ----------
+        pars : array-like
+            Trial fit parameters in optimizer order.
+
+        Returns
+        -------
+        array-like
+            Model residuals divided by one-sigma errors, one per fitted pixel.
+        """
         return linear_solution(pars)[1]
 
     try:

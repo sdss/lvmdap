@@ -1,10 +1,36 @@
+"""Estimate a replacement spectrum from neighboring fibers.
+
+LV and Magellanic cleaning use the median or distance-weighted estimator and
+per-wavelength valid sample counts.
+"""
+
 import warnings
 
 import numpy as np
 
 
 def neighbor_statistics(spectra, valid, distances=None):
-    """Return a neighbor spectrum, its MAD uncertainty, and sample counts."""
+    """Return a neighbor spectrum, its MAD uncertainty, and sample counts.
+
+    Both Local Volume and Magellanic cleaners estimate the local spectrum from valid
+    surrounding fibers.
+
+    Parameters
+    ----------
+    spectra : array-like
+        Flux densities with one row per spectrum and one column per wavelength.
+    valid : ndarray of bool
+        Usable neighbor spectra or pixels for the local estimate.
+    distances : array-like
+        One separation per neighbor in common spatial units for inverse-distance weighting.
+        Defaults to ``None``.
+
+    Returns
+    -------
+    tuple
+        Neighbor flux density, robust uncertainty and usable neighbor count at each
+        wavelength.
+    """
     if distances is not None:
         coincident = distances == 0
         if coincident.any():

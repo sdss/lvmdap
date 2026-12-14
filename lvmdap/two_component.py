@@ -1,4 +1,8 @@
-"""Stage 1 measurements of a secondary gas component from the V1 scan."""
+"""Stage 1 measurements of a secondary gas component from the V1 scan.
+
+This stage uses component scan candidates to revise the primary and measure the
+secondary, including sequential subtraction and masked or partial fits.
+"""
 
 from time import perf_counter
 
@@ -17,7 +21,36 @@ from lvmdap.strong_priority import (
 
 
 def pick_pair(velocities, kinds, scores, seed, wave, lsf, bounds=(-np.inf, np.inf)):
-    """Keep the primary in the gas-prior interval; rank remaining peaks by score."""
+    """Keep the primary in the gas-prior interval; rank remaining peaks by score.
+
+    The preliminary and final component passes use this choice to distinguish a
+    prior-supported primary from a separate peak.
+
+    Parameters
+    ----------
+    velocities : array-like
+        Line or component velocities in km/s, indexed as described by the caller.
+    kinds : array-like
+        Candidate classifications alongside scan velocities, including Hα-only detections.
+    scores : array-like
+        Detection strengths used to rank candidate velocities.
+    seed : float
+        Preferred gas velocity in km/s.
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    lsf : array-like
+        Instrumental Gaussian sigma in Å on the observed wavelength grid.
+    bounds : tuple
+        Lower and upper allowed component velocities in km/s. Defaults to ``(-np.inf,
+        np.inf)``.
+
+    Returns
+    -------
+    tuple
+        Primary and secondary velocities in km/s, Hα-only flag and prior fallback flag, with
+        NaN for missing velocities.
+    """
     valid = np.flatnonzero(np.isfinite(velocities))
     candidates = valid[(velocities[valid]>=bounds[0]) & (velocities[valid]<=bounds[1])]
     fallback = not len(candidates)
@@ -37,7 +70,37 @@ def pick_pair(velocities, kinds, scores, seed, wave, lsf, bounds=(-np.inf, np.in
 
 
 def pick_cloud_pair(velocities, kinds, scores, seed, wave, lsf, cloud, mw):
-    """Use the Cloud prior for C01 and classify scan peaks by identity."""
+    """Use the Cloud prior for C01 and classify scan peaks by identity.
+
+    Cloud pointings need the foreground identity as well as a ranking when the two velocity
+    windows overlap.
+
+    Parameters
+    ----------
+    velocities : array-like
+        Line or component velocities in km/s, indexed as described by the caller.
+    kinds : array-like
+        Candidate classifications alongside scan velocities, including Hα-only detections.
+    scores : array-like
+        Detection strengths used to rank candidate velocities.
+    seed : float
+        Preferred gas velocity in km/s.
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    lsf : array-like
+        Instrumental Gaussian sigma in Å on the observed wavelength grid.
+    cloud : tuple
+        Cloud or foreground velocity interval in km/s for component assignment.
+    mw : tuple
+        Cloud or foreground velocity interval in km/s for component assignment.
+
+    Returns
+    -------
+    tuple
+        Ordered velocities in km/s, Hα-only and fallback flags, foreground identity code and
+        adopted primary limits in km/s.
+    """
     in_cloud = (velocities >= cloud[0]) & (velocities <= cloud[1])
     in_mw = (velocities >= mw[0]) & (velocities <= mw[1])
     if not np.any(in_cloud | in_mw):
@@ -73,6 +136,36 @@ def pick_cloud_pair(velocities, kinds, scores, seed, wave, lsf, cloud, mw):
 
 
 def primary_component_choice(velocities, kinds, scores, seed, wave, lsf, bounds, mw_bounds):
+    """Select the primary and secondary gas identities for a fiber.
+
+    Dispatches between the Cloud/MW windows and the ordinary gas-prior interval.
+
+    Parameters
+    ----------
+    velocities : array-like
+        Line or component velocities in km/s, indexed as described by the caller.
+    kinds : array-like
+        Candidate classifications alongside scan velocities, including Hα-only detections.
+    scores : array-like
+        Detection strengths used to rank candidate velocities.
+    seed : float
+        Preferred gas velocity in km/s.
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    lsf : array-like
+        Instrumental Gaussian sigma in Å on the observed wavelength grid.
+    bounds : tuple
+        Lower and upper allowed component velocities in km/s.
+    mw_bounds : tuple
+        Cloud or foreground velocity interval in km/s for component assignment.
+
+    Returns
+    -------
+    tuple
+        Ordered velocities in km/s, Hα-only and fallback flags, foreground identity code and
+        adopted primary limits in km/s.
+    """
     if mw_bounds is None:
         primary, secondary, only, fallback = pick_pair(
             velocities, kinds, scores, seed, wave, lsf, bounds)
@@ -81,10 +174,52 @@ def primary_component_choice(velocities, kinds, scores, seed, wave, lsf, bounds,
 
 
 def keep_preliminary_primary(primary, pair, fallback):
+    """Decide whether the preliminary primary fit can be kept.
+
+    The decision depends on the selected pair, primary and fallback state.
+
+    Parameters
+    ----------
+    primary : float
+        Primary component velocity in km/s.
+    pair : bool
+        Whether the scan resolved two components.
+    fallback : bool
+        Whether component assignment fell back to the prior.
+
+    Returns
+    -------
+    bool
+        True when the component loop retains the preliminary primary fit.
+    """
     return not np.isfinite(primary) or (fallback and not pair)
 
 
 def component_bad(wave, lsf, strong, velocity):
+    """Mask strong lines of the other gas component.
+
+    The mask follows strong transitions at a supplied component velocity. Not called within
+    lvmdap.
+
+    Combines the strong catalogue and LSF widths at the supplied velocity.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    lsf : array-like
+        Instrumental Gaussian sigma in Å on the observed wavelength grid.
+    strong : array-like
+        Rest wavelengths of the strong transitions in Å.
+    velocity : float
+        Line-of-sight velocity in km/s.
+
+    Returns
+    -------
+    ndarray of bool
+        Spectral pixels covered by strong lines at the trial velocity.
+    """
     if not np.isfinite(velocity):
         return np.zeros(wave.shape,dtype=bool)
     return line_windows(wave,lsf, np.asarray(strong)*(1+velocity/C_KMS),
@@ -93,6 +228,52 @@ def component_bad(wave, lsf, strong, velocity):
 
 def _np_measure(wave, gas, err, bad, lsf, catalog, velocity, stellar, hdr, args,
                 halfwidth, *, mc_lines=True, direct_names=True):
+    """Measure the supplied component with the NP estimator.
+
+    Uses the configured Monte Carlo or intermediate error mode and returns tabular line
+    measurements.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    gas : array-like
+        Gas flux density on the observed wavelength grid.
+    err : array-like
+        One-sigma uncertainties matching the spectrum or RSS in flux-density units.
+    bad : array-like
+        Boolean array aligned with the spectral samples. True excludes a pixel.
+    lsf : array-like
+        Instrumental Gaussian sigma in Å on the observed wavelength grid.
+    catalog : astropy.table.Table
+        Catalogue whose row and column conventions are used by this routine.
+    velocity : float
+        Line-of-sight velocity in km/s.
+    stellar : array-like
+        Stellar flux density sampled at each observed wavelength, one row per spectrum for RSS
+        input.
+    hdr : astropy.io.fits.Header
+        FITS header containing the spectral or exposure metadata.
+    args : argparse.Namespace
+        DAP configuration and run-time settings used by the routine.
+    halfwidth : float
+        Velocity search half-width in km/s.
+    mc_lines : ndarray of bool
+        Catalogue lines whose reported uncertainties require Monte Carlo draws. Defaults to
+        ``True``.
+    direct_names : bool
+        Return column names directly for per-fiber table assembly. Defaults to ``True``.
+
+    Returns
+    -------
+    astropy.table.Table
+        One NP measurement row with line fluxes, kinematics, equivalent widths and errors.
+
+    Notes
+    -----
+    May modify ``hdr`` in place.
+    """
     from lvmdap.flux_elines_tools import flux_elines_RSS_EW_cl
 
     if not direct_names:
@@ -111,6 +292,41 @@ def _np_measure(wave, gas, err, bad, lsf, catalog, velocity, stellar, hdr, args,
 
 
 def _linfit(wave, gas, err, bad, lsf, rest, starts, labels, fixed=None, primary_bounds=None, *, flux_lower_nsigma=None):
+    """Fit component amplitudes and kinematics with the linked line solver.
+
+    The supplied starts and optional limits define the component fit.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    gas : array-like
+        Gas flux density on the observed wavelength grid.
+    err : array-like
+        One-sigma uncertainties matching the spectrum or RSS in flux-density units.
+    bad : array-like
+        Boolean array aligned with the spectral samples. True excludes a pixel.
+    lsf : array-like
+        Instrumental Gaussian sigma in Å on the observed wavelength grid.
+    rest : array-like
+        Rest wavelength in Å for each fitted line.
+    starts : array-like
+        Initial component velocities in km/s.
+    labels : array-like
+        Component identifier for each line in the joint fit.
+    fixed : dict
+        Kinematic constraints keyed by component. Defaults to ``None``.
+    primary_bounds : tuple
+        Lower and upper allowed component velocities in km/s. Defaults to ``None``.
+    flux_lower_nsigma : float
+        Noise multiplier setting the lower bound on fitted line flux. Defaults to ``None``.
+
+    Returns
+    -------
+    dict
+        Joint Gaussian fit with per-line amplitudes and kinematics.
+    """
     start=dict(enumerate(starts))
     bounds={k:(v-33,v+33) for k,v in start.items()}
     if primary_bounds is not None:
@@ -127,6 +343,29 @@ def _linfit(wave, gas, err, bad, lsf, rest, starts, labels, fixed=None, primary_
 
 
 def _kinematics(wave, lsf, fitted, index, rest):
+    """Read one line's fitted velocity and wavelength width.
+
+    Uses the fit output and the instrumental profile on the observed grid.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    lsf : array-like
+        Instrumental Gaussian sigma in Å on the observed wavelength grid.
+    fitted : dict
+        Linked-line fit containing measured velocities and widths.
+    index : int
+        Zero-based row or element selected for processing.
+    rest : float
+        Rest wavelength of the selected transition in Å.
+
+    Returns
+    -------
+    tuple
+        Velocity and deconvolved Gaussian sigma in km/s or None for invalid kinematics.
+    """
     v=fitted['vel'][index]
     center=rest*(1+v/C_KMS)
     width=fitted['disp'][index]
@@ -137,6 +376,33 @@ def _kinematics(wave, lsf, fitted, index, rest):
 
 
 def _store(row, suffix, keys, data, columns, continuum, wave):
+    """Store per-line measurements in the component result row.
+
+    The destination fields are identified by their catalogue keys and method suffix.
+
+    Parameters
+    ----------
+    row : astropy.table.Table
+        Single-fiber line measurements for the current component.
+    suffix : str
+        Measurement method suffix appended to line column names.
+    keys : sequence
+        Line identifiers in catalogue order.
+    data : dict
+        Fitted line parameters and uncertainties to store.
+    columns : array-like
+        Positions of fitted lines in the complete catalogue.
+    continuum : array-like
+        Stellar continuum on the observed grid in input flux-density units, one spectrum per
+        fitted fiber.
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+
+    Notes
+    -----
+    May modify ``row`` in place.
+    """
     for i,j in enumerate(columns):
         key=keys[j]
         if 'fbound' in data:
@@ -152,6 +418,26 @@ def _store(row, suffix, keys, data, columns, continuum, wave):
 
 
 def blank_row(pt, index, keys, suffix):
+    """Create an empty measurement row for a pointing-table fiber.
+
+    Populates identifiers and the initial missing measurements for the given keys.
+
+    Parameters
+    ----------
+    pt : astropy.table.Table
+        Pointing table in the same row order as the spectra.
+    index : int
+        Zero-based row or element selected for processing.
+    keys : sequence
+        Line identifiers in catalogue order.
+    suffix : str
+        Measurement method suffix appended to line column names.
+
+    Returns
+    -------
+    astropy.table.Table
+        Fiber identifiers and empty measurement columns for one component.
+    """
     identity={name:[pt[name][index]] for name in ('id','fiberid') if name in pt.colnames}
     identity['id_fib']=[index]
     row=Table(identity)
@@ -163,7 +449,52 @@ def blank_row(pt, index, keys, suffix):
 
 def linked_clusters(wave, gas, err, bad, lsf, stellar, catalog, groups,
                     strong, flag, velocities, rows, suffix, ha_only, bounds, elapsed):
-    """Fit both components, then solve weak line amplitudes at fixed kinematics."""
+    """Fit both components, then solve weak line amplitudes at fixed kinematics.
+
+    The joint branch of the component fit uses the strong transitions to constrain weaker
+    neighbors.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    gas : array-like
+        Gas flux density on the observed wavelength grid.
+    err : array-like
+        One-sigma uncertainties matching the spectrum or RSS in flux-density units.
+    bad : array-like
+        Boolean array aligned with the spectral samples. True excludes a pixel.
+    lsf : array-like
+        Instrumental Gaussian sigma in Å on the observed wavelength grid.
+    stellar : array-like
+        Stellar flux density sampled at each observed wavelength, one row per spectrum for RSS
+        input.
+    catalog : astropy.table.Table
+        Catalogue whose row and column conventions are used by this routine.
+    groups : sequence
+        Groups of catalogue line indices fitted together.
+    strong : ndarray of bool
+        Strong-line membership in catalogue order.
+    flag : ndarray of bool
+        Blended or excluded lines in catalogue order, per component for joint fits.
+    velocities : array-like
+        Line or component velocities in km/s, indexed as described by the caller.
+    rows : sequence
+        Measurement tables used for component selection.
+    suffix : str
+        Measurement method suffix appended to line column names.
+    ha_only : bool
+        Restrict secondary measurements to the Hα-only case.
+    bounds : tuple
+        Lower and upper allowed component velocities in km/s.
+    elapsed : dict
+        Timing counters updated for the component fitting stages.
+
+    Notes
+    -----
+    May modify ``elapsed`` in place.
+    """
     started=perf_counter()
     rest=np.asarray(catalog['wl'],float)
     keys=line_keys(catalog)
@@ -216,6 +547,59 @@ def linked_clusters(wave, gas, err, bad, lsf, stellar, catalog, groups,
 def _fit_sequential_secondary(wave, gas, err, bad, lsf, stellar, catalog,
                               strong, flag, v, pt, i, hdr, args, only, bounds=None, *,
                               intermediate=False, direct_names=True, skip_intermediate_mc=False):
+    """Fit the secondary component from the primary-subtracted spectrum.
+
+    Uses the supplied velocity, masks, and supporting lines to build the secondary
+    measurements.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    gas : array-like
+        Gas flux density on the observed wavelength grid.
+    err : array-like
+        One-sigma uncertainties matching the spectrum or RSS in flux-density units.
+    bad : array-like
+        Boolean array aligned with the spectral samples. True excludes a pixel.
+    lsf : array-like
+        Instrumental Gaussian sigma in Å on the observed wavelength grid.
+    stellar : array-like
+        Stellar flux density sampled at each observed wavelength, one row per spectrum for RSS
+        input.
+    catalog : astropy.table.Table
+        Catalogue whose row and column conventions are used by this routine.
+    strong : ndarray of bool
+        Strong-line membership in catalogue order.
+    flag : ndarray of bool
+        Blended or excluded lines in catalogue order, per component for joint fits.
+    v : float
+        Line-of-sight velocity in km/s.
+    pt : astropy.table.Table
+        Pointing table in the same row order as the spectra.
+    i : int
+        Zero-based spectrum index in the current batch.
+    hdr : astropy.io.fits.Header
+        FITS header containing the spectral or exposure metadata.
+    args : argparse.Namespace
+        DAP configuration and run-time settings used by the routine.
+    only : bool
+        Restrict secondary measurements to the Hα-only case.
+    bounds : tuple
+        Lower and upper allowed component velocities in km/s. Defaults to ``None``.
+    intermediate : bool
+        Mark a provisional measurement that will be superseded. Defaults to ``False``.
+    direct_names : bool
+        Return column names directly for per-fiber table assembly. Defaults to ``True``.
+    skip_intermediate_mc : bool
+        Allow analytic errors for provisional measurements. Defaults to ``False``.
+
+    Returns
+    -------
+    tuple
+        Secondary NP and PEK rows including empty fields for unmeasured lines.
+    """
     from lvmdap.pek_tools import fit_pek_rss
 
     keys=line_keys(catalog)
@@ -279,7 +663,26 @@ def _fit_sequential_secondary(wave, gas, err, bad, lsf, stellar, catalog,
 
 
 def lock_halpha_only(np_row, pek, keys, strong):
-    """Keep the fixed-kinematics measurement of supporting strong lines."""
+    """Keep the fixed-kinematics measurement of supporting strong lines.
+
+    After a secondary Hα-only detection, preserve the supporting lines measured at its
+    kinematics.
+
+    Parameters
+    ----------
+    np_row : astropy.table.Table
+        Single-fiber line measurements for the current component.
+    pek : astropy.table.Table
+        Single-fiber line measurements for the current component.
+    keys : sequence
+        Line identifiers in catalogue order.
+    strong : ndarray of bool
+        Strong-line membership in catalogue order.
+
+    Notes
+    -----
+    May modify ``np_row`` in place.
+    """
     for key, is_strong in zip(keys,strong):
         if not is_strong or key=='Halpha_6562.85':
             continue
@@ -292,6 +695,66 @@ def lock_halpha_only(np_row, pek, keys, strong):
 def _primary_sequential(wave, gas, error, lsf, stellar, bad, catalog, groups, pm_groups, strong,
                         flag, v, pt, index, hdr, args, old, bounds, elapsed, *,
                         direct_names=True, skip_intermediate_mc=False):
+    """Refit the primary spectrum after accounting for the secondary.
+
+    Keeps the configured PM and NP measurements and the component diagnostics.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    gas : array-like
+        Gas flux density on the observed wavelength grid.
+    error : array-like
+        One-sigma error aligned with the flux samples, in the same flux-density units.
+    lsf : array-like
+        Instrumental Gaussian sigma in Å on the observed wavelength grid.
+    stellar : array-like
+        Stellar flux density sampled at each observed wavelength, one row per spectrum for RSS
+        input.
+    bad : array-like
+        Boolean array aligned with the spectral samples. True excludes a pixel.
+    catalog : astropy.table.Table
+        Catalogue whose row and column conventions are used by this routine.
+    groups : sequence
+        Groups of catalogue line indices fitted together.
+    pm_groups : sequence
+        Groups of catalogue line indices fitted together.
+    strong : ndarray of bool
+        Strong-line membership in catalogue order.
+    flag : ndarray of bool
+        Blended or excluded lines in catalogue order, per component for joint fits.
+    v : float
+        Line-of-sight velocity in km/s.
+    pt : astropy.table.Table
+        Pointing table in the same row order as the spectra.
+    index : int
+        Zero-based row or element selected for processing.
+    hdr : astropy.io.fits.Header
+        FITS header containing the spectral or exposure metadata.
+    args : argparse.Namespace
+        DAP configuration and run-time settings used by the routine.
+    old : sequence
+        Preliminary measurements available for reuse.
+    bounds : tuple
+        Lower and upper allowed component velocities in km/s.
+    elapsed : dict
+        Timing counters updated for the component fitting stages.
+    direct_names : bool
+        Return column names directly for per-fiber table assembly. Defaults to ``True``.
+    skip_intermediate_mc : bool
+        Allow analytic errors for provisional measurements. Defaults to ``False``.
+
+    Returns
+    -------
+    tuple
+        Primary NP, PM and PEK measurements for this fiber.
+
+    Notes
+    -----
+    May modify ``elapsed`` in place.
+    """
     from lvmdap.dap_core import fit_rss_pm_clusters
     from lvmdap.pek_tools import fit_pek_rss
 
@@ -353,6 +816,41 @@ def _primary_sequential(wave, gas, error, lsf, stellar, bad, catalog, groups, pm
 
 
 def _best(wave, gas, error, bad, catalog, groups, flag, rows, ratio, priority, *, retain_partial=False):
+    """Select the BEST measurements among component methods.
+
+    Applies common-pixel scoring and the configured priority or partial-group rules.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    gas : array-like
+        Gas flux density on the observed wavelength grid.
+    error : array-like
+        One-sigma error aligned with the flux samples, in the same flux-density units.
+    bad : array-like
+        Boolean array aligned with the spectral samples. True excludes a pixel.
+    catalog : astropy.table.Table
+        Catalogue whose row and column conventions are used by this routine.
+    groups : sequence
+        Groups of catalogue line indices fitted together.
+    flag : ndarray of bool
+        Blended or excluded lines in catalogue order, per component for joint fits.
+    rows : sequence
+        Measurement tables used for component selection.
+    ratio : float
+        Line ratio constraint used for strong-line selection.
+    priority : bool
+        Apply strong-line precedence to blended measurements.
+    retain_partial : bool
+        Keep eligible partial measurements when fitting is incomplete. Defaults to ``False``.
+
+    Returns
+    -------
+    astropy.table.Table
+        Selected line measurements and winning methods after applying blend restrictions.
+    """
     from lvmdap.dap_core import select_best_emission_lines
 
     keys=line_keys(catalog)
@@ -370,6 +868,26 @@ def _best(wave, gas, error, bad, catalog, groups, flag, rows, ratio, priority, *
 
 
 def _remove_outside_prior(table, keys, suffix, bounds):
+    """Clear line measurements outside the adopted velocity limits.
+
+    Applies the limits to the method-specific fields of the supplied table.
+
+    Parameters
+    ----------
+    table : astropy.table.Table
+        Measurement table with one row per spectrum.
+    keys : sequence
+        Line identifiers in catalogue order.
+    suffix : str
+        Measurement method suffix appended to line column names.
+    bounds : tuple
+        Lower and upper allowed component velocities in km/s.
+
+    Returns
+    -------
+    bool
+        Whether any velocity fell outside the prior and triggered removal.
+    """
     outside=np.zeros(len(keys),bool)
     for j,key in enumerate(keys):
         name=f'vel_{key}{suffix}'
@@ -383,6 +901,23 @@ def _remove_outside_prior(table, keys, suffix, bounds):
 
 
 def _copy_primary_best(target, index, row):
+    """Copy a selected BEST row into the primary table.
+
+    Copies only fields available at the specified primary index.
+
+    Parameters
+    ----------
+    target : astropy.table.Table
+        Measurement table with one row per spectrum.
+    index : int
+        Zero-based row or element selected for processing.
+    row : astropy.table.Table
+        Single-fiber line measurements for the current component.
+
+    Notes
+    -----
+    May modify ``target`` in place.
+    """
     for name in row.colnames:
         if name not in target.colnames:
             target[name] = np.zeros(len(target), dtype=row[name].dtype)
@@ -390,7 +925,42 @@ def _copy_primary_best(target, index, row):
 
 
 def subtract_component(wave, observed, error, bad, row, keys, groups, *, qa=None):
-    """Subtract every valid BEST profile and add available prediction variance."""
+    """Subtract every valid BEST profile and add available prediction variance.
+
+    Sequential fitting propagates model uncertainty into the errors used to fit the remaining
+    component.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    observed : array-like
+        Measured BP and RP fluxes in that order.
+    error : array-like
+        One-sigma error aligned with the flux samples, in the same flux-density units. The
+        leading axis indexes spectra when the routine consumes an RSS.
+    bad : array-like
+        Boolean array aligned with the spectral samples. True excludes a pixel.
+    row : astropy.table.Table
+        Single-fiber line measurements for the current component.
+    keys : sequence
+        Line identifiers in catalogue order.
+    groups : sequence
+        Groups of catalogue line indices fitted together.
+    qa : dict
+        Diagnostic counters accumulated during component fitting. Defaults to ``None``.
+
+    Returns
+    -------
+    tuple of numpy.ndarray
+        Residual flux density and its propagated one-sigma errors, in the same units and
+        shape as the observed spectrum.
+
+    Notes
+    -----
+    May modify ``qa`` in place.
+    """
     from lvmdap.dap_core import create_best_emission_model
     from lvmdap.flux_lower_bound import coefficient_covariance
 
@@ -399,6 +969,22 @@ def subtract_component(wave, observed, error, bad, row, keys, groups, *, qa=None
     valid = ~bad & np.isfinite(error) & (error > 0) & np.isfinite(observed)
 
     def number(field, key):
+        """Read a scalar BEST field for the selected line.
+
+        Missing fields are represented as undefined in the subtraction calculation.
+
+        Parameters
+        ----------
+        field : str
+            Physical quantity prefix of the measurement column.
+        key : str
+            Line identifier combining name and rest wavelength.
+
+        Returns
+        -------
+        float
+            Requested scalar from the BEST row, or NaN when the field is absent.
+        """
         name = f'{field}_{key}_best'
         return float(row[name][0]) if name in row.colnames else np.nan
 
@@ -449,6 +1035,73 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
 
     With best_table, update it in place and return the changed-row count.
     Callers without a destination receive the historical mapping of BEST rows.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    gas : array-like
+        Gas flux density on the observed wavelength grid.
+    error : array-like
+        One-sigma error aligned with the flux samples, in the same flux-density units.
+    lsf : array-like
+        Instrumental Gaussian sigma in Å on the observed wavelength grid.
+    stellar : array-like
+        Stellar flux density sampled at each observed wavelength, one row per spectrum for RSS
+        input.
+    bad : array-like
+        Boolean array aligned with the spectral samples. True excludes a pixel.
+    catalog : astropy.table.Table
+        Catalogue whose row and column conventions are used by this routine.
+    strong_cat : astropy.table.Table
+        Reference subset defining strong transitions.
+    pt : astropy.table.Table
+        Pointing table in the same row order as the spectra.
+    hdr : astropy.io.fits.Header
+        FITS header containing the spectral or exposure metadata.
+    args : argparse.Namespace
+        DAP configuration and run-time settings used by the routine.
+    primary_tables : sequence
+        First-pass primary measurements by method.
+    velocities : array-like
+        Line or component velocities in km/s, indexed as described by the caller.
+    kinds : array-like
+        Candidate classifications alongside scan velocities, including Hα-only detections.
+    scores : array-like
+        Detection strengths used to rank candidate velocities.
+    seeds : array-like
+        Initial velocity in km/s for each fiber.
+    el_clusters : sequence
+        Groups of catalogue line indices fitted together.
+    bounds : tuple
+        Lower and upper allowed component velocities in km/s. Defaults to ``(-np.inf,
+        np.inf)``.
+    elapsed : dict
+        Timing counters updated for the component fitting stages. Defaults to ``None``.
+    best_table : astropy.table.Table
+        Measurement table with one row per spectrum. Defaults to ``None``.
+    pilot_qa : dict
+        Diagnostic counters accumulated during component fitting. Defaults to ``None``.
+    mw_bounds : tuple
+        Cloud or foreground velocity interval in km/s for component assignment. Defaults to
+        ``None``.
+    fiber_np : bool
+        Select the per-fiber NP measurement path. Defaults to ``False``.
+    fiber_workers : int
+        Number of processes used for the independent fiber fits. Defaults to ``1``.
+
+    Returns
+    -------
+    tuple
+        Primary fit change flags, sparse secondary tables, the secondary-model RSS, fit
+        counters and emission-line keys.
+
+    Notes
+    -----
+    May modify ``elapsed``, ``pilot_qa``, ``pt`` in place.
+
+    May print progress, diagnostics, or the result to the terminal.
     """
     from lvmdap.dap_core import create_best_emission_model, resolve_pilot_fit
     from lvmdap import memory_diagnostics as _mem
@@ -480,6 +1133,17 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
     n_changed = 0
 
     def save_primary(index, row):
+        """Save the revised primary at its original fiber index.
+
+        The callback updates the primary result table using the supplied row.
+
+        Parameters
+        ----------
+        index : int
+            Zero-based row or element selected for processing.
+        row : astropy.table.Table
+            Single-fiber line measurements for the current component.
+        """
         nonlocal n_changed
         if best_table is None:
             primary_best[index] = row
@@ -492,6 +1156,22 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
     totals=np.zeros(len(catalog),int)
     suffixes=('','_pm','_pek')
     def fit_component_fiber(i):
+        """Fit the candidate gas components of one RSS fiber.
+
+        Uses the scan velocities and configured fit mode to return the fiber's component
+        results.
+
+        Parameters
+        ----------
+        i : int
+            Zero-based spectrum index in the current batch.
+
+        Returns
+        -------
+        tuple
+            Replacement primary rows, primary BEST, secondary fit, fallback and identity codes,
+            blend counts, timings, subtraction diagnostics and pilot flag.
+        """
         timing = defaultdict(float)
         subtraction_counts = Counter()
         inst=lsf[i]
@@ -654,6 +1334,21 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
     from lvmdap.random_seed import fiber_random_state
 
     def fit_seeded_fiber(i):
+        """Recompute the fiber measurement using its gas seed.
+
+        Used by the ordered component worker when the preliminary row needs revision.
+
+        Parameters
+        ----------
+        i : int
+            Zero-based spectrum index in the current batch.
+
+        Returns
+        -------
+        tuple
+            Replacement primary rows, primary BEST, secondary fit, fallback and identity codes,
+            blend counts, timings, subtraction diagnostics and pilot flag.
+        """
         if fiber_np:
             with fiber_random_state(3, i):
                 return fit_component_fiber(i)
@@ -712,6 +1407,22 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
 
 
 def _as_best_model(table, suffix):
+    """Adapt component measurements to BEST model columns.
+
+    Converts the component-suffixed schema for spectral model reconstruction.
+
+    Parameters
+    ----------
+    table : astropy.table.Table
+        Measurement table with one row per spectrum.
+    suffix : str
+        Measurement method suffix appended to line column names.
+
+    Returns
+    -------
+    astropy.table.Table
+        Line measurements renamed to the column convention used for model synthesis.
+    """
     renamed=table.copy()
     for key in list(renamed.colnames):
         if key.endswith(suffix):
@@ -720,6 +1431,21 @@ def _as_best_model(table, suffix):
 
 
 def mw_result(source):
+    """Resolve the exposure-level Milky Way component marker.
+
+    The source label determines the returned component number when the identity is
+    established.
+
+    Parameters
+    ----------
+    source : str
+        Gas prior identifying the foreground component.
+
+    Returns
+    -------
+    int
+        Foreground code 1 for Gaia priors, 2 for Cloud or LV priors, otherwise 0.
+    """
     if source in ('gaia','gaia-mixed'):
         return 1
     if source in ('LMC','SMC','MagBridge','LV'):
@@ -729,7 +1455,24 @@ def mw_result(source):
 
 
 def mw_lsr_outside(pt, header, velocity):
-    """Count fitted Galactic Halpha velocities outside ±100 km/s in LSRK."""
+    """Count fitted Galactic Halpha velocities outside ±100 km/s in LSRK.
+
+    The exposure summary uses this count to flag unusually fast foreground emission.
+
+    Parameters
+    ----------
+    pt : astropy.table.Table
+        Pointing table in the same row order as the spectra.
+    header : astropy.io.fits.Header
+        FITS header to read or update as stated below.
+    velocity : array-like
+        Measured line-of-sight velocities in km/s in fiber or component order.
+
+    Returns
+    -------
+    int or float
+        Count beyond 100 km/s in absolute LSRK velocity, or NaN if unavailable.
+    """
     from astropy.coordinates import LSRK, SkyCoord
     from astropy import units as u
 

@@ -21,8 +21,9 @@ _FIELDS = ('flux', 'e_flux', 'vel', 'e_vel', 'disp', 'e_disp', 'EW', 'e_EW')
 
 
 def print_progress_bar(i, total, label="Fit. progress", bar_width=40):
-    """
-    Display a progress bar updated on the same terminal line.
+    """Display a progress bar updated on the same terminal line.
+
+    This alternative PEK implementation updates the display as each spectrum is fitted.
 
     Parameters
     ----------
@@ -32,8 +33,19 @@ def print_progress_bar(i, total, label="Fit. progress", bar_width=40):
         Total number of iterations.
     label : str
         Progress description.
+        Defaults to ``'Fit. progress'``.
     bar_width : int
         Width of the progress bar.
+        Defaults to ``40``.
+
+    Returns
+    -------
+    None
+        This routine returns no value.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
     """
     if total <= 0:
         return
@@ -58,6 +70,20 @@ def print_progress_bar(i, total, label="Fit. progress", bar_width=40):
 
 
 def _line_key(line):
+    """Build the lookup key for a catalogue emission line.
+
+    Combines the normalized identifier and rest wavelength for matching a fit-table column.
+
+    Parameters
+    ----------
+    line : astropy.table.Row
+        Catalogue entry containing line identifier and rest wavelength in Å.
+
+    Returns
+    -------
+    str
+        Catalogue identifier followed by rest wavelength in Å to two decimals.
+    """
     name = line['id']
     if isinstance(name, bytes):
         name = name.decode('utf-8')
@@ -65,7 +91,31 @@ def _line_key(line):
 
 
 def _table_value(tab, i, field, linekey, suffix='', default=np.nan):
-    """Read PM/NP values, accepting old filenames missing a trailing zero."""
+    """Read PM/NP values, accepting old filenames missing a trailing zero.
+
+    The PM-dependent PEK pass reads the current fiber's line parameters before constructing
+    its initial guesses.
+
+    Parameters
+    ----------
+    tab : astropy.table.Table
+        Measurement table with one row per spectrum.
+    i : int
+        Zero-based spectrum index in the current batch.
+    field : str
+        Physical quantity prefix of the measurement column.
+    linekey : str
+        Line identifier combining name and rest wavelength.
+    suffix : str
+        Measurement method suffix appended to line column names. Defaults to ``''``.
+    default : float
+        Substitute when the measurement is missing or nonfinite. Defaults to ``np.nan``.
+
+    Returns
+    -------
+    float
+        Finite measurement at this fiber or the supplied fallback.
+    """
     if tab is None:
         return default
     names = tab.colnames if hasattr(tab, 'colnames') else tab.keys()
@@ -86,6 +136,24 @@ def _table_value(tab, i, field, linekey, suffix='', default=np.nan):
 
 
 def _clusters(tab_el, max_span, max_gap):
+    """Group the catalogue lines for a PEK fit.
+
+    Applies the cluster-span and neighbor-separation limits in Å.
+
+    Parameters
+    ----------
+    tab_el : astropy.table.Table
+        Emission-line catalogue with rest-frame wavelengths in Å.
+    max_span : float
+        Maximum separation of the first and last cluster members in Å.
+    max_gap : float
+        Maximum gap between successive cluster members in Å.
+
+    Returns
+    -------
+    sequence
+        Line index groups satisfying both span and gap limits.
+    """
     order = np.argsort(np.asarray(tab_el['wl'], dtype=float))
     groups = []
     group = []
@@ -105,10 +173,32 @@ def _clusters(tab_el, max_span, max_gap):
 def interpolate_ha_kinematics(tab_pt, tab_pm, sn_cut=3.0):
     """Interpolate observed Halpha velocities (km/s) and sigmas (Angstrom).
 
+    The alternative PEK path fills gaps in the PM velocity and observed-width maps.
+
     ID/row order must agree between tab_pt and tab_pm. Low-S/N or nonfinite
     points are excluded as interpolation anchors. Use linear interpolation
     where possible, with nearest-neighbor extrapolation (spline oscillations
     and negative dispersion are avoided).
+
+    Parameters
+    ----------
+    tab_pt : astropy.table.Table
+        Pointing table aligned with the input data rows.
+    tab_pm : astropy.table.Table
+        PM line measurements providing the velocity and width of the reference line.
+    sn_cut : float
+        Minimum signal-to-noise ratio for using a measurement. Defaults to ``3.0``.
+
+    Returns
+    -------
+    tuple
+        Velocity in km/s and observed Gaussian sigma in Å per pointing row after
+        interpolation.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``tab_pt and tab_pm must have one row per same fiber in same order``.
     """
     x = np.asarray(tab_pt['ra'], dtype=float)
     y = np.asarray(tab_pt['dec'], dtype=float)
@@ -133,6 +223,20 @@ def interpolate_ha_kinematics(tab_pt, tab_pm, sn_cut=3.0):
     src = coords[source]
 
     def interpolate(values):
+        """Interpolate one PM kinematic quantity onto the pointing positions.
+
+        Uses the retained Hα measurements as interpolation anchors.
+
+        Parameters
+        ----------
+        values : array-like
+            Measured samples to interpolate at missing positions.
+
+        Returns
+        -------
+        array-like
+            Field values filled from valid spatial samples with nearest-neighbor fallback.
+        """
         nearest = griddata(src, values[source], coords, method='nearest')
         # A linear triangulation requires at least three noncollinear points.
         if source.sum() >= 3 and np.linalg.matrix_rank(src - src.mean(axis=0)) >= 2:
@@ -155,38 +259,86 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
                 min_valid_pixels=8, max_nfev=120, verbose=False):
     """Fit Gaussian emission lines plus a constant per cluster.
 
-    Inputs
-    ------
-    gas_spectrum, error_spectrum: arrays (n_fiber,n_wave) or (n_wave,).
-    vel_interp: interpolated Halpha LOS velocity, km/s (one per fiber).
-    disp_interp: interpolated Halpha observed Gaussian sigma, Angstrom.
-    tab_el: line catalog Table with columns 'id', 'wl', optionally 'lsf'.
-    tab_PM, tab_fe: wide per-fiber tables from current DAP PM/NP processing;
-        starting integrated flux = mean of finite PM and NP fluxes (signed).
-    wl: observed wavelength grid, Angstrom (required; not inferred from shape).
-    lsf_spectrum: instrumental Gaussian sigma in Angstrom, a vector (n_wave,)
-        or RSS (n_fiber,n_wave), strongly preferred. If absent, use
-        tab_el['lsf'] at each reference line, with an interpolation for Halpha.
-    bad_pixel_mask: 0=valid, nonzero=invalid; same shape as gas spectrum.
-    velocity_tolerance: +-km/s around each interpolated Halpha velocity.
-    dispersion_tolerance: +-Angstrom around interpolated *observed* Halpha sigma.
-    fit_padding: +-Angstrom around the first/last line in a cluster.
+    This alternative fitter takes its starting kinematics from the PM measurements.
+
+    Parameters
+    ----------
+    gas_spectrum : array-like
+        Stellar-subtracted flux density, shape (n_wave,) or (n_fiber, n_wave).
+    error_spectrum : array-like
+        One-sigma errors, with the same shape and flux-density units as the gas spectrum.
+    vel_interp : float or array-like, shape (n_fiber,)
+        Line-of-sight H-alpha seed velocity in km/s.
+    disp_interp : float or array-like, shape (n_fiber,)
+        Observed H-alpha Gaussian seed sigma in Å.
+    tab_el : astropy.table.Table
+        Emission-line catalogue with rest-frame wavelengths in Å.
+    tab_PM : astropy.table.Table
+        PM measurements, one row per fiber. For the starting flux, take the mean of
+        finite signed PM and NP integrated fluxes.
+    tab_fe : astropy.table.Table
+        Wide nonparametric emission-line measurements.
+    wl : array-like
+        Observed wavelength grid in Å, shape (n_wave,), shared by the spectra.
+    lsf_spectrum : array-like or None
+        Instrumental Gaussian sigma in Å, shape (n_wave,) or (n_fiber, n_wave). If None,
+        use the catalogue LSF at each line and interpolate it for H-alpha.
+        Defaults to ``None``.
+    bad_pixel_mask : array-like of bool or None
+        Mask aligned with the associated flux samples, with True for excluded pixels.
+        Defaults to ``None``.
+    velocity_tolerance : float
+        Maximum allowed velocity difference in km/s. Defaults to ``5.0``.
+    dispersion_tolerance : float
+        Allowed variation around the observed H-alpha seed sigma in Å. Defaults to ``1.0``.
+    fit_padding : float
+        Padding in Å around the fitted line wavelengths. Defaults to ``20.0``.
+    max_cluster_span : float
+        Maximum interval in Å spanned by a line cluster. Defaults to ``75.0``.
+    max_adjacent_distance : float
+        Maximum separation in Å between adjacent lines in the same cluster. Defaults to
+        ``25.0``.
+    min_valid_pixels : int
+        Minimum unmasked samples required in the fit interval. Defaults to ``8``.
+    max_nfev : int
+        Limit on nonlinear objective evaluations. Defaults to ``120``.
+    verbose : bool
+        Enable additional diagnostic output. Defaults to ``False``.
 
     Returns
     -------
-    tab_PEK: Astropy Table with id/id_fib and flux, e_flux, vel, e_vel,
-        disp, e_disp, EW, e_EW columns ending in '_pek'. 'disp' is observed
+    tab_PEK : astropy.table.Table
+        Contains id/id_fib and flux, e_flux, vel, e_vel, disp, e_disp, EW and e_EW columns ending in '_pek'. 'disp' is observed
         Gaussian sigma in Angstrom, not FWHM and not intrinsic sigma.
         EW is derived from an existing PM/NP continuum estimate; if no
         trustworthy continuum is available it is NaN. e_EW propagates only
         line-flux uncertainty because the original stellar spectrum is absent.
-    model: fitted emission-only RSS with shape matching gas_spectrum.
+    model : numpy.ndarray
+        Fitted emission-only RSS with shape matching the input gas spectrum.
         The fitted per-cluster constant background is not included, to avoid
         piecewise background offsets in the summed emission spectrum.
 
+    Raises
+    ------
+    ValueError
+        Reported for ``gas_spectrum and error_spectrum shapes must agree``, ``wl must be a
+        finite, strictly increasing 1D wavelength array``, ``PM and NP tables must have
+        exactly one row per RSS fiber in the same order``, ``Tolerances and fit_padding
+        must be positive``, ``bad_pixel_mask shape mismatch``, ``lsf_spectrum or
+        tab_el["lsf"] is required for LSF corrections``, ``tab_el["lsf"] must contain
+        positive finite Gaussian sigmas (Angstrom)``, ``lsf_spectrum must be (n_wave,) or
+        (n_fiber,n_wave) in Gaussian sigma Angstrom``, ``Two catalog lines have the same
+        two-decimal identifier``.
+    np.linalg.LinAlgError
+        Reported for ``Rank-deficient Gaussian fit``.
+
+    Notes
+    -----
     Errors are from the weighted fit's local (J^T W J)^-1 covariance, without
     rescaling by chi-squared. Bound-active/degenerated parameters can have
     unreliable symmetric errors; those are NaN when SVD is singular.
+
+    May print progress, diagnostics, or the result to the terminal.
     """
     from astropy.table import Table
 
@@ -312,12 +464,42 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
             # Shared velocity and intrinsic variance, signed integrated fluxes,
             # and one unconstrained constant background.
             def gaussian_matrix(v, v_intr):
+                """Build the local line design matrix at trial kinematics.
+
+                Uses the fitted velocity and intrinsic width with the instrumental profile.
+
+                Parameters
+                ----------
+                v : float
+                    Line-of-sight velocity in km/s.
+                v_intr : float
+                    Intrinsic velocity dispersion in km/s.
+
+                Returns
+                -------
+                array-like
+                    Unit-area Gaussian profiles for the cluster on the fitted pixels.
+                """
                 sig = np.sqrt(v_intr + inst**2)
                 centers = rest*(1+v/_C)
                 dx = (x[:,None]-centers[None,:])/sig[None,:]
                 return np.exp(-0.5*dx**2)/(_ROOT2PI*sig[None,:])
 
             def residual(p):
+                """Return the weighted residual for one PEK trial.
+
+                Used by the optimizer with the locally selected wavelength samples.
+
+                Parameters
+                ----------
+                p : array-like
+                    Trial fit parameters in optimizer order.
+
+                Returns
+                -------
+                array-like
+                    Model residuals divided by one-sigma errors, one per fitted pixel.
+                """
                 return (gaussian_matrix(p[n],p[n+1]) @ p[:n] + p[n+2] - y)/ey
 
             p0 = np.r_[starting_flux,vs[i],var0,background0]

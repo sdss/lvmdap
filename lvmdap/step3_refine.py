@@ -1,4 +1,8 @@
-"""Opt-in overlap and forced-secondary measurements after the sequential fit."""
+"""Opt-in overlap and forced-secondary measurements after the sequential fit.
+
+The third gas stage uses sequential fits and shared-pixel fits to produce measured and
+forced component properties with conditional uncertainties.
+"""
 import warnings
 import numpy as np
 from scipy.spatial import cKDTree
@@ -18,7 +22,30 @@ DEFAULTS = dict(multicomp_refine=False,multicomp_refine_dv=250.,
 
 
 def joint_flux_calibration(args):
-    """Return effective calibration settings for the joint flux errors."""
+    """Return effective calibration settings for the joint flux errors.
+
+    Read from the YAML options ``joint_flux_error_scale`` (multiplicative factor, positive),
+    ``joint_flux_error_systematic`` (fraction of the flux added in quadrature, non-negative) and
+    ``joint_flux_error_source`` (label recorded in the products). Used by ``refine`` for the step-3
+    joint flux errors and by ``dap.py`` to record the settings in the INFO table.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        DAP configuration and run-time settings used by the routine.
+
+    Returns
+    -------
+    dict
+        ``joint_flux_error_scale``, ``joint_flux_error_systematic`` and
+        ``joint_flux_error_source``.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``Joint flux error scale must be positive and systematic fraction
+        non-negative``.
+    """
     scale = float(getattr(args, 'joint_flux_error_scale', 1.0))
     systematic = float(getattr(args, 'joint_flux_error_systematic', 0.0))
     source = str(getattr(args, 'joint_flux_error_source', 'neutral_pending_validation'))
@@ -29,7 +56,25 @@ def joint_flux_calibration(args):
 
 
 def calibrated_flux_error(error, flux, calibration):
-    """Apply the calibration after the residual-scaled analytic uncertainty."""
+    """Apply the calibration after the residual-scaled analytic uncertainty.
+
+    Used by ``refine`` on each joint-fit flux error: the error is multiplied by the scale and, when
+    a systematic fraction is set, combined in quadrature with that fraction of the flux.
+
+    Parameters
+    ----------
+    error : array-like
+        One-sigma error aligned with the flux samples, in the same flux-density units.
+    flux : array-like
+        Flux density in the working units of the fit.
+    calibration : dict
+        Settings from ``joint_flux_calibration``.
+
+    Returns
+    -------
+    float or numpy.ndarray
+        scale × error, or sqrt((scale × error)² + (systematic × flux)²).
+    """
     scale = calibration['joint_flux_error_scale']
     systematic = calibration['joint_flux_error_systematic']
     if systematic == 0:
@@ -38,15 +83,65 @@ def calibrated_flux_error(error, flux, calibration):
 
 
 def coordinates(pt):
+    """Convert pointing-table sky positions to Cartesian unit vectors.
+
+    The unit vectors support local spatial queries for the two-component fits.
+
+    Parameters
+    ----------
+    pt : astropy.table.Table
+        Pointing table with ``ra`` and ``dec`` in degrees.
+
+    Returns
+    -------
+    numpy.ndarray, shape (n_fiber, 3)
+        Cartesian unit vectors of the fiber positions.
+    """
     ra,dec = np.deg2rad(pt['ra']),np.deg2rad(pt['dec'])
     return np.column_stack((np.cos(ra)*np.cos(dec),np.sin(ra)*np.cos(dec),np.sin(dec)))
 
 
 def chord(arcsec):
+    """Convert an angular separation in arcseconds to a unit-sphere chord.
+
+    The result can be compared with distances from a unit-vector search.
+
+    Parameters
+    ----------
+    arcsec : float or numpy.ndarray
+        Angular separation in arcsec.
+
+    Returns
+    -------
+    float or numpy.ndarray
+        Chord length 2 sin(θ/2) on the unit sphere, comparable with distances between
+        ``coordinates`` vectors.
+    """
     return 2*np.sin(np.deg2rad(arcsec/3600)/2)
 
 
 def spectrum_columns(table,suffix,n,rows):
+    """Extract per-fiber velocity values from a wide measurement table.
+
+    Used by ``dap.py`` to collect the Halpha BEST measurements of the primary and secondary
+    components as the starting point of step 3.
+
+    Parameters
+    ----------
+    table : astropy.table.Table or None
+        Line table of one component (e.g. BEST).
+    suffix : str
+        Column suffix, e.g. ``'_best'``.
+    n : int
+        Number of fibers of the output arrays.
+    rows : slice or numpy.ndarray of int
+        Output fibers that correspond to the rows of ``table``.
+
+    Returns
+    -------
+    data : numpy.ndarray, shape (5, n)
+        Halpha velocity, its error, flux, its error and dispersion; NaN where unavailable.
+    """
     data=np.full((5,n),np.nan)
     if table is not None:
         for j,name in enumerate(('vel','e_vel','flux','e_flux','disp')):
@@ -57,6 +152,36 @@ def spectrum_columns(table,suffix,n,rows):
 
 
 def windows(xyz,p,s,args):
+    """Compute spatial windows for primary and secondary velocities.
+
+    Used by ``dap.py`` before step 3 to set the velocity half-window searched for each component of
+    each fiber. With ``multicomp_refine_vwin: auto`` the window is the ``multicomp_refine_vwin_q``
+    percentile of the velocity differences between fiber pairs closer than 40 arcsec whose Halpha
+    S/N exceeds ``multicomp_refine_vwin_sn`` (the other component's value, or 10 km/s, when fewer
+    than 30 pairs exist), at least 3 times the fiber's velocity error, and capped at half the
+    primary-secondary separation. Otherwise the configured value is used for all fibers.
+
+    Parameters
+    ----------
+    xyz : numpy.ndarray, shape (n_fiber, 3)
+        Fiber unit vectors from ``coordinates``.
+    p : numpy.ndarray, shape (5, n_fiber)
+        Primary-component Halpha measurements from ``spectrum_columns``.
+    s : numpy.ndarray, shape (5, n_fiber)
+        Secondary-component Halpha measurements.
+    args : argparse.Namespace
+        DAP configuration and run-time settings used by the routine.
+
+    Returns
+    -------
+    win : numpy.ndarray, shape (n_fiber, 2)
+        Velocity half-windows in km/s for the primary and secondary components.
+    capped : numpy.ndarray of bool, shape (n_fiber,)
+        True where a window was capped at half the component separation.
+    record : dict
+        Number of pairs, percentile, adopted value and its source for each component (written to
+        the products).
+    """
     finite=np.isfinite(xyz).all(axis=1)
     idx=np.flatnonzero(finite)
     pairs=idx[cKDTree(xyz[idx]).query_pairs(chord(40),output_type='ndarray')]
@@ -97,11 +222,54 @@ def windows(xyz,p,s,args):
 
 
 def profiles(wave,center,sigma):
+    """Evaluate unit-area Gaussian profiles at the supplied centres.
+
+    The wavelength sampling and Gaussian sigma are in the same units.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    center : numpy.ndarray
+        Line centres in the units of ``wave`` (Å).
+    sigma : float or numpy.ndarray
+        Gaussian sigma in the same units, broadcastable to ``center``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Unit-area Gaussian profiles, one column per centre.
+    """
     sigma=np.asarray(sigma,float)
     return np.exp(-.5*((wave[...,None]-center)/sigma)**2)/(np.sqrt(2*np.pi)*sigma)
 
 
 def linear(design,y,error):
+    """Solve weighted coefficients on the supplied design matrix.
+
+    Weighted linear least squares used by the step-3 pair scan for the line fluxes and background at
+    fixed velocities.
+
+    Parameters
+    ----------
+    design : numpy.ndarray, shape (n_pixel, n_param)
+        Profiles and background columns (unweighted).
+    y : array-like
+        Gas flux density on the supplied grid, in the working fit units.
+    error : array-like
+        One-sigma error aligned with the flux samples, in the same flux-density units. The
+        leading axis indexes spectra when the routine consumes an RSS.
+
+    Returns
+    -------
+    a : numpy.ndarray
+        Best-fit coefficients.
+    covariance : numpy.ndarray
+        Coefficient covariance (inverse of the weighted normal matrix).
+    chi : float
+        Chi-square of the fit.
+    """
     weighted=design/error[:,None]
     if len(y)<=weighted.shape[1]:
         return None
@@ -115,12 +283,59 @@ def linear(design,y,error):
 
 
 def velocity_grid(v, w, step=.5):
+    """Generate sampled velocities around a component seed.
+
+    The half-width and step are in km/s.
+
+    Parameters
+    ----------
+    v : float
+        Centre velocity in km/s.
+    w : array-like
+        Observed wavelengths in Å, shape (n_wave,).
+    step : float
+        Grid step in km/s. Defaults to ``0.5``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Velocities from v − w to v + w with spacing of at most ``step``; just ``[v]`` when w =
+        0.
+    """
     if w == 0:
         return np.array([v])
     return np.linspace(v-w, v+w, 2*int(np.ceil(w/step))+1)
 
 
 def _scan_velocity_pairs(x, y, e, rest, sigma, grids, background):
+    """Score pairs of component velocities over a coarse grid.
+
+    The scoring evaluates weighted fits with fixed Gaussian widths.
+
+    Parameters
+    ----------
+    x : array-like
+        Observed wavelengths in Å for the selected pixels, shape (n_pixel,).
+    y : array-like
+        Gas flux density on the supplied grid, in the working fit units.
+    e : array-like
+        One-sigma flux-density error on the supplied grid, in the same units as the
+        spectrum.
+    rest : sequence of numpy.ndarray
+        Rest wavelengths in Å of the lines of the primary and secondary component.
+    sigma : sequence of numpy.ndarray
+        Fixed observed Gaussian sigma in Å of each line, per component.
+    grids : sequence of numpy.ndarray
+        Velocity grids in km/s of the two components.
+    background : numpy.ndarray, shape (n_pixel, n_bg)
+        Background columns (constant and linear) included in each linear fit.
+
+    Returns
+    -------
+    best : tuple or None
+        ``(coefficients, covariance, chi2, [v_primary, v_secondary])`` of the pair with the
+        lowest chi-square; None when no pair can be solved.
+    """
     templates=[profiles(x[None,:],lines[None,None,:]*(1+g[:,None,None]/C),sd)
                for lines,sd,g in zip(rest,sigma,grids)]
     best=None
@@ -152,6 +367,43 @@ def _scan_velocity_pairs(x, y, e, rest, sigma, grids, background):
 
 def _bounded_joint(x, y, e, rest, sigma, grids, background, scale, pixel_step,
                    *, scipy_velocity=False):
+    """Refine a two-component fit over its allowed velocity intervals.
+
+    The nonlinear or local-grid search retains the best bounded amplitude solution.
+
+    Parameters
+    ----------
+    x : array-like
+        Observed wavelengths in Å for the selected pixels, shape (n_pixel,).
+    y : array-like
+        Gas flux density on the supplied grid, in the working fit units.
+    e : array-like
+        One-sigma flux-density error on the supplied grid, in the same units as the
+        spectrum.
+    rest : sequence of numpy.ndarray
+        Rest wavelengths in Å of the lines of each component.
+    sigma : sequence of numpy.ndarray
+        Fixed observed Gaussian sigma in Å of each line, per component.
+    grids : sequence of numpy.ndarray
+        Velocity grids in km/s; with ``scipy_velocity`` only their ends are used as bounds.
+    background : numpy.ndarray, shape (n_pixel, n_bg)
+        Unbounded background columns.
+    scale : float
+        Number of sigma for the flux lower bounds (``flux_lower_nsigma``) passed to
+        ``line_limits``.
+    pixel_step : float
+        Median wavelength step in Å, used by ``line_limits``.
+    scipy_velocity : bool
+        If True, optimize the two velocities continuously with ``scipy.optimize.least_squares``
+        within the grid ends instead of scanning the grid. Defaults to ``False``.
+
+    Returns
+    -------
+    tuple or None
+        ``(fluxes, covariance, chi2, velocities, flux_bound_flags)`` for the best solution;
+        covariance entries of fluxes at their bound use the unconstrained diagonal; None when
+        the optimizer fails.
+    """
     from scipy.optimize import least_squares
     from lvmdap.flux_lower_bound import (
         bounded_coefficients, coefficient_covariance, flags_for_flux, line_limits,
@@ -163,6 +415,21 @@ def _bounded_joint(x, y, e, rest, sigma, grids, background, scale, pixel_step,
     labels = np.repeat([0, 1], [len(g) for g in sigma])
 
     def evaluate(velocity):
+        """Evaluate the joint fit at a trial velocity pair.
+
+        The fixed-width profile matrix is assembled for the bounded amplitude solve.
+
+        Parameters
+        ----------
+        velocity : numpy.ndarray, shape (2,)
+            Primary and secondary velocities in km/s.
+
+        Returns
+        -------
+        tuple
+            Weighted residuals, weighted design matrix, coefficients, active-bound flags, flux lower
+            limits and upper-limit flags.
+        """
         centers = rest * (1 + velocity[labels] / C)
         matrix = np.column_stack((profiles(x, centers, widths), background))
         weighted = matrix / e[:, None]
@@ -177,6 +444,20 @@ def _bounded_joint(x, y, e, rest, sigma, grids, background, scale, pixel_step,
         velocity = (lo + hi) / 2
         if free.any():
             def objective(trial):
+                """Return residuals for the local velocity optimizer.
+
+                The objective calls the current pair evaluation on the shared fit pixels.
+
+                Parameters
+                ----------
+                trial : numpy.ndarray
+                    Values of the free velocities in km/s.
+
+                Returns
+                -------
+                numpy.ndarray
+                    Weighted residuals for ``least_squares``.
+                """
                 candidate = velocity.copy()
                 candidate[free] = trial
                 return evaluate(candidate)[0]
@@ -210,7 +491,35 @@ def _bounded_joint(x, y, e, rest, sigma, grids, background, scale, pixel_step,
 
 
 def joint_pixels(w, y, e, bad, rest, grids, padding):
-    """Select the original fit window and usable input samples."""
+    """Select the original fit window and usable input samples.
+
+    Used by ``joint_fit`` and the sequential step-3 fit to choose the pixels of a fit: those between
+    the bluest and reddest line positions reachable within the velocity grids, extended by
+    ``padding``, that are not bad and have finite flux and positive finite error.
+
+    Parameters
+    ----------
+    w : array-like
+        Observed wavelengths in Å, shape (n_wave,).
+    y : array-like
+        Gas flux density on the supplied grid, in the working fit units.
+    e : array-like
+        One-sigma flux-density error on the supplied grid, in the same units as the
+        spectrum.
+    bad : array-like
+        Boolean array aligned with the spectral samples. True excludes a pixel.
+    rest : sequence of numpy.ndarray
+        Rest wavelengths in Å of the lines of each component.
+    grids : sequence of numpy.ndarray
+        Velocity grids in km/s of each component.
+    padding : float
+        Margin in Å added on both sides.
+
+    Returns
+    -------
+    numpy.ndarray of bool
+        True for the pixels used in the fit.
+    """
     ends = np.concatenate([lines*(1+speed/C) for lines, grid in zip(rest, grids)
                            for speed in (grid[0], grid[-1])])
     return ((w >= ends.min() - padding) & (w <= ends.max() + padding)
@@ -218,7 +527,50 @@ def joint_pixels(w, y, e, bad, rest, grids, padding):
 
 
 def joint_fit(w, y, e, bad, rest, sigma, v, win, padding, *, full_grid=False, flux_lower_nsigma=None, scipy_velocity=False):
-    """Fit fixed-width profiles on a coarse grid, then refine locally."""
+    """Fit fixed-width profiles on a coarse grid, then refine locally.
+
+    Used by ``refine`` for each line group of a fiber with two components. Without flux bounds the
+    velocity pair is chosen by an unbounded linear scan (``_scan_velocity_pairs``); with
+    ``flux_lower_nsigma`` by the bounded solver (``_bounded_joint``). Unless ``full_grid`` or
+    ``scipy_velocity`` is set, a 2 km/s coarse scan is followed by a 0.5 km/s scan within ±4 km/s of
+    the coarse optimum.
+
+    Parameters
+    ----------
+    w : array-like
+        Observed wavelengths in Å, shape (n_wave,).
+    y : array-like
+        Gas flux density on the supplied grid, in the working fit units.
+    e : array-like
+        One-sigma flux-density error on the supplied grid, in the same units as the
+        spectrum.
+    bad : array-like
+        Boolean array aligned with the spectral samples. True excludes a pixel.
+    rest : sequence of numpy.ndarray
+        Rest wavelengths in Å of the lines of the primary and secondary component.
+    sigma : sequence of numpy.ndarray
+        Fixed observed Gaussian sigma in Å of each line, per component.
+    v : sequence of float
+        Starting velocities in km/s of the two components.
+    win : sequence of float
+        Velocity half-windows in km/s (0 keeps that velocity fixed).
+    padding : float
+        Margin in Å around the reachable line positions (``joint_pixels``).
+    full_grid : bool
+        If True, scan the full 0.5 km/s grid without the coarse stage. Defaults to ``False``.
+    flux_lower_nsigma : float or None
+        If set, use the bounded solver with flux lower limits at this number of sigma. Defaults
+        to ``None``.
+    scipy_velocity : bool
+        If True (bounded solver only), optimize the velocities continuously. Defaults to
+        ``False``.
+
+    Returns
+    -------
+    tuple or None
+        ``(flux, covariance, chi2, velocities, at_window_edge)``, plus the flux-bound flags with
+        the bounded solver; None when there are too few pixels or no solution.
+    """
     fine_grids = [velocity_grid(a, b) for a, b in zip(v, win)]
     take = joint_pixels(w, y, e, bad, rest, fine_grids, padding)
     x, y, e = w[take], y[take], e[take]
@@ -265,7 +617,34 @@ def joint_fit(w, y, e, bad, rest, sigma, v, win, padding, *, full_grid=False, fl
 
 
 def _fit_fixed(w,y,e,bad,centers,width):
-    """Batch independent fixed-profile fits on ±4 Å windows."""
+    """Batch independent fixed-profile fits on ±4 Å windows.
+
+    Used by ``forced_fit`` for the forced-secondary fluxes and for the null measurements that
+    calibrate their errors. Each line is fitted alone with a Gaussian of fixed centre and width plus
+    a linear background, using valid pixels within ±4 Å.
+
+    Parameters
+    ----------
+    w : array-like
+        Observed wavelengths in Å, shape (n_wave,).
+    y : array-like
+        Gas flux density on the supplied grid, in the working fit units.
+    e : array-like
+        One-sigma flux-density error on the supplied grid, in the same units as the
+        spectrum.
+    bad : array-like
+        Boolean array aligned with the spectral samples. True excludes a pixel.
+    centers : numpy.ndarray, shape (n_line,)
+        Line centres in Å.
+    width : numpy.ndarray, shape (n_line,)
+        Gaussian sigma in Å.
+
+    Returns
+    -------
+    tuple
+        ``(flux, error, n_pixels)`` per line; flux and error are NaN where the fit is not
+        possible.
+    """
     pix=np.searchsorted(w,centers)
     n=int(np.ceil(4/np.min(np.diff(w))))+1
     idx=np.clip(pix[:,None]+np.arange(-n,n+1),0,len(w)-1)
@@ -296,6 +675,28 @@ def _fit_fixed(w,y,e,bad,centers,width):
 
 
 def _forced_catalog(catalog):
+    """Select catalogue lines for forced-secondary measurements.
+
+    Used by ``forced_fit``: takes from the configured line list exactly one entry within 2 Å of each
+    of Hbeta, [OIII] 5007, [NII] 6548, Halpha, [NII] 6583 and [SII] 6716/6731, and raises ValueError
+    otherwise.
+
+    Parameters
+    ----------
+    catalog : astropy.table.Table
+        Catalogue whose row and column conventions are used by this routine.
+
+    Returns
+    -------
+    astropy.table.Table
+        The seven selected catalogue rows.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``f'Expected one {name} entry near {hint} Å in the configured line
+        list'``.
+    """
     ids=np.asarray(catalog['id']).astype(str)
     wave=np.asarray(catalog['wl'],float)
     indices=[]
@@ -308,7 +709,57 @@ def _forced_catalog(catalog):
 
 
 def forced_fit(w,res,e,bad,lsf,pt,catalog,p,s,xyz,args, *, fiber_workers=1):
-    """Forced signed line fluxes and conditional, null-calibrated uncertainties."""
+    """Forced signed line fluxes and conditional, null-calibrated uncertainties.
+
+    Called by ``dap.py`` when ``multicomp_forced`` is enabled. Fibers with an individually detected
+    secondary keep its kinematics (status 1); other fibers use the median of at least
+    ``multicomp_forced_min_anchors`` anchors within ``multicomp_forced_radius`` arcsec (status 2),
+    else the median of all anchors (status 3). Anchors are detected secondaries with Halpha S/N ≥
+    ``multicomp_forced_anchor_sn`` and velocity within ``multicomp_forced_anchor_dv`` of their
+    median. The fluxes are then fitted at fixed kinematics (``_fit_fixed``), and the errors are
+    scaled by the robust scatter (1.4826 MAD) of flux/error measured at line-free positions in
+    6450-6700 Å when at least 100 such samples exist.
+
+    Parameters
+    ----------
+    w : array-like
+        Observed wavelengths in Å, shape (n_wave,).
+    res : numpy.ndarray, shape (n_fiber, n_wave)
+        Gas residual after subtracting the current BEST model.
+    e : array-like
+        One-sigma flux-density error on the supplied grid, in the same units as the
+        spectrum.
+    bad : array-like
+        Boolean array aligned with the spectral samples. True excludes a pixel.
+    lsf : array-like
+        Instrumental Gaussian sigma in Å on the observed wavelength grid.
+    pt : astropy.table.Table
+        Pointing table; uses ``id`` and ``second`` and receives ``forced_status``.
+    catalog : astropy.table.Table
+        Catalogue whose row and column conventions are used by this routine.
+    p : numpy.ndarray, shape (5, n_fiber)
+        Primary Halpha measurements (``spectrum_columns``), used to exclude the primary lines
+        from the null positions.
+    s : numpy.ndarray, shape (5, n_fiber)
+        Secondary Halpha measurements: velocity, error, flux, flux error, dispersion.
+    xyz : numpy.ndarray, shape (n_fiber, 3)
+        Fiber unit vectors from ``coordinates``.
+    args : argparse.Namespace
+        DAP configuration and run-time settings used by the routine.
+    fiber_workers : int
+        Number of processes used for the independent fiber fits. Defaults to ``1``.
+
+    Returns
+    -------
+    tuple
+        ``(table, model, record)``: the FORCED_SEC table (status, velocity, dispersion, number
+        of anchors and per-line flux, error and pixel count), the forced model spectra, and a
+        dict with the error scale, number of null samples and number of anchors.
+
+    Notes
+    -----
+    May modify ``pt`` in place.
+    """
     from lvmdap.strong_priority import line_keys
     cat=_forced_catalog(catalog)
     rest=np.asarray(cat['wl'],float)
@@ -347,6 +798,21 @@ def forced_fit(w,res,e,bad,lsf,pt,catalog,p,s,xyz,args, *, fiber_workers=1):
         from lvmdap.fiber_parallel import fiber_results
 
         def fit_forced_fiber(i):
+            """Fit the fixed secondary templates for one fiber.
+
+            Used by the parallel forced-fit stage to return independently measured rows.
+
+            Parameters
+            ----------
+            i : int
+                Fiber index.
+
+            Returns
+            -------
+            tuple
+                ``(fluxes, errors, n_pixels, model_row, null_samples)``: forced-fit results, model row
+                (None if no line was fitted) and flux/error values measured at line-free positions.
+            """
             centers=rest*(1+vel[i]/C)
             widths=np.maximum(np.interp(centers,w,lsf[i]),disp[i])
             fitted, uncertainty, n_pixels = _fit_fixed(w,res[i],e[i],bad[i],centers,widths)
@@ -393,7 +859,35 @@ def forced_fit(w,res,e,bad,lsf,pt,catalog,p,s,xyz,args, *, fiber_workers=1):
 
 
 def store_measurement(table,idx,suffix,key,flux,error,velocity,continuum):
-    """Save the replaced sequential quantities and write the conditional fit."""
+    """Save the replaced sequential quantities and write the conditional fit.
+
+    Used by ``refine`` to replace a sequential BEST or PEK measurement by the joint fit, keeping the
+    previous value in a ``_seq`` column. The equivalent width is −flux/abs(continuum) at the shifted
+    line centre (NaN when the continuum is not finite or ≤ 1e-20 in absolute value).
+
+    Parameters
+    ----------
+    table : astropy.table.Table
+        BEST or PEK table, updated in place.
+    idx : int
+        Row to update.
+    suffix : str
+        Column suffix (``'_best'`` or ``'_pek'``).
+    key : str
+        Line key ``name_wavelength``.
+    flux : array-like
+        Flux density in the working units of the fit.
+    error : array-like
+        One-sigma error aligned with the flux samples, in the same flux-density units.
+    velocity : float
+        Fitted velocity in km/s.
+    continuum : callable
+        Returns the stellar continuum at a wavelength in Å.
+
+    Notes
+    -----
+    May modify ``table`` in place.
+    """
     columns=dict(flux=flux,e_flux=error,vel=velocity)
     center=float(key.rsplit('_',1)[1])*(1+velocity/C)
     level=continuum(center)
@@ -412,7 +906,54 @@ def store_measurement(table,idx,suffix,key,flux,error,velocity,continuum):
 
 def refinement_errors(w, gas, error, bad, rest, widths, starts, windows,
                       padding, flux, velocity, at_floor, chi, sequential):
-    """Apply the error model on the same pixels as the joint fit."""
+    """Apply the error model on the same pixels as the joint fit.
+
+    Used by ``refine`` for the uncertainties of an adopted joint fit: the joint-fit errors
+    (``joint_errors``) and, for comparison, the analytic errors of the sequential solution evaluated
+    on the same pixels.
+
+    Parameters
+    ----------
+    w : array-like
+        Observed wavelengths in Å, shape (n_wave,).
+    gas : array-like
+        Gas flux density on the observed wavelength grid.
+    error : array-like
+        One-sigma error aligned with the flux samples, in the same flux-density units.
+    bad : array-like
+        Boolean array aligned with the spectral samples. True excludes a pixel.
+    rest : sequence of numpy.ndarray
+        Rest wavelengths in Å per component.
+    widths : sequence of numpy.ndarray
+        Gaussian sigma in Å per component.
+    starts : sequence of float
+        Starting velocities in km/s.
+    windows : numpy.ndarray
+        Velocity half-windows in km/s.
+    padding : float
+        Margin in Å (``joint_pixels``).
+    flux : array-like
+        Flux density in the working units of the fit.
+    velocity : numpy.ndarray
+        Fitted velocities in km/s.
+    at_floor : numpy.ndarray of bool
+        Fluxes at their lower bound.
+    chi : float
+        Chi-square of the joint fit.
+    sequential : tuple
+        ``(fluxes, velocities)`` of the sequential solution.
+
+    Returns
+    -------
+    e_new : numpy.ndarray
+        Joint-fit errors of flux, velocity and dispersion.
+    e_linear : numpy.ndarray
+        Errors before the residual scaling.
+    e_seq : numpy.ndarray
+        Analytic errors of the sequential solution on the same pixels.
+    dof : int
+        Degrees of freedom.
+    """
     from lvmdap.joint_uncertainty import analytic_errors, joint_errors
 
     grids = [velocity_grid(v, win) for v, win in zip(starts, windows)]
@@ -434,6 +975,34 @@ def refinement_errors(w, gas, error, bad, rest, widths, starts, windows,
 
 
 def store_refinement_errors(table, row, suffix, key, values, raw, sequential):
+    """Write raw and calibrated errors for a replaced measurement.
+
+    Used by ``refine`` after ``store_measurement``: the uncalibrated errors go to ``_raw`` columns,
+    the sequential analytic errors to ``_analytic_seq`` columns, and the velocity and dispersion
+    errors replace the stored ones (previous values in ``_seq``); the flux error is stored by
+    ``store_measurement``.
+
+    Parameters
+    ----------
+    table : astropy.table.Table
+        BEST or PEK table, updated in place.
+    row : int
+        Row to update.
+    suffix : str
+        Column suffix.
+    key : str
+        Line key.
+    values : sequence of float
+        Adopted errors of flux, velocity and dispersion.
+    raw : sequence of float
+        Errors before calibration.
+    sequential : sequence of float
+        Analytic errors of the sequential solution.
+
+    Notes
+    -----
+    May modify ``table`` in place.
+    """
     for field, value, original, seq in zip(('e_flux','e_vel','e_disp'), values, raw, sequential):
         name = f'{field}_{key}{suffix}'
         for column, entry in ((name+'_raw', original), (name+'_analytic_seq', seq)):
@@ -458,7 +1027,28 @@ DOUBLET_RATIOS = (
 
 
 def doublet_ratios(rest, args):
-    """Make numerator/denominator indices for complete configured doublets."""
+    """Make numerator/denominator indices for complete configured doublets.
+
+    Used by ``refine`` and ``overlapping_pair`` to bound the [OII] and [SII] doublet ratios
+    (``oii_doublet_ratio``, ``sii_doublet_ratio``) when both lines of a doublet are fitted.
+
+    Parameters
+    ----------
+    rest : numpy.ndarray
+        Rest wavelengths in Å of the fitted lines.
+    args : argparse.Namespace
+        DAP configuration and run-time settings used by the routine.
+
+    Returns
+    -------
+    pairs : dict
+        Numerator index → (denominator index, lower bound, upper bound).
+
+    Raises
+    ------
+    ValueError
+        Reported for ``f'{key} requires two increasing positive bounds'``.
+    """
     pairs = {}
     for key, numerator, denominator, default in DOUBLET_RATIOS:
         num = np.flatnonzero(np.isclose(rest, numerator, rtol=0, atol=.005))
@@ -472,7 +1062,46 @@ def doublet_ratios(rest, args):
 
 
 def overlapping_pair(w, gas, error, bad, lsf, rest, group, subset, widths, starts, windows, args):
-    """Fit the complete overlapping doublet at the measured component seeds."""
+    """Fit the complete overlapping doublet at the measured component seeds.
+
+    Used by ``refine`` when a doublet is only partly measured in one component: the complete doublet
+    is fitted for both components with ``fit_linked_lines`` at the measured velocities and windows,
+    and the result is accepted only if every added line is detected at ≥ 3 sigma.
+
+    Parameters
+    ----------
+    w : array-like
+        Observed wavelengths in Å, shape (n_wave,).
+    gas : array-like
+        Gas flux density on the observed wavelength grid.
+    error : array-like
+        One-sigma error aligned with the flux samples, in the same flux-density units.
+    bad : array-like
+        Boolean array aligned with the spectral samples. True excludes a pixel.
+    lsf : array-like
+        Instrumental Gaussian sigma in Å on the observed wavelength grid.
+    rest : numpy.ndarray
+        Rest wavelengths in Å of the catalogue.
+    group : numpy.ndarray of int
+        Catalogue indices of the overlapping line group.
+    subset : sequence of numpy.ndarray
+        Lines measured in each component.
+    widths : sequence of numpy.ndarray
+        Measured Gaussian sigma in Å for those lines.
+    starts : numpy.ndarray, shape (2,)
+        Starting velocities in km/s.
+    windows : numpy.ndarray, shape (2,)
+        Velocity half-windows in km/s (0 = fixed).
+    args : argparse.Namespace
+        DAP configuration and run-time settings used by the routine.
+
+    Returns
+    -------
+    tuple or None
+        ``(candidates, fitted_widths, result, secondary_added)``, where ``result`` has the same
+        layout as ``joint_fit`` plus ratio-bound flags and velocity and dispersion errors; None
+        when the fit fails or an added line is not significant.
+    """
     from lvmdap.linked_line_fitter import fit_linked_lines
 
     lines = rest[group]
@@ -540,6 +1169,60 @@ def overlapping_pair(w, gas, error, bad, lsf, rest, group, subset, widths, start
 
 
 def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped,args, *, lsf=None):
+    """Run the third-stage joint gas refinement.
+
+    Called by ``dap.py`` (and for the integrated spectrum) when ``multicomp_refine`` is enabled. For
+    each fiber with two components and each group of lines whose windows overlap, a successful joint
+    fit replaces the sequential BEST/PEK measurements; the replaced values are kept in ``_seq``
+    columns and step-3 flags are added to ``pt``.
+
+    Parameters
+    ----------
+    w : array-like
+        Observed wavelengths in Å, shape (n_wave,).
+    gas : array-like
+        Gas flux density on the observed wavelength grid.
+    e : array-like
+        One-sigma flux-density error on the supplied grid, in the same units as the
+        spectrum.
+    bad : array-like
+        Boolean array aligned with the spectral samples. True excludes a pixel.
+    stellar : numpy.ndarray, shape (n_fiber, n_wave)
+        Stellar model, used for the equivalent widths.
+    pt : astropy.table.Table
+        Pointing table; receives the ``refine_*`` columns.
+    catalog : astropy.table.Table
+        Catalogue whose row and column conventions are used by this routine.
+    tab_best : astropy.table.Table
+        Selected BEST emission-line measurements.
+    tab_pek : astropy.table.Table
+        PEK emission-line measurements.
+    second : dict
+        Secondary-component tables, keys ``'BEST'`` and ``'PEK'``.
+    p : numpy.ndarray, shape (5, n_fiber)
+        Primary Halpha measurements (``spectrum_columns``).
+    s : numpy.ndarray, shape (5, n_fiber)
+        Secondary Halpha measurements.
+    win : numpy.ndarray, shape (n_fiber, 2)
+        Velocity half-windows from ``windows``.
+    capped : numpy.ndarray of bool
+        Window-capping flags from ``windows``, stored in ``pt['refine_vcap']``.
+    args : argparse.Namespace
+        DAP configuration and run-time settings used by the routine.
+    lsf : array-like
+        Instrumental Gaussian sigma in Å on the observed wavelength grid. Defaults to
+        ``None``.
+
+    Returns
+    -------
+    astropy.table.Table
+        QA table with one row per refined group: id, cluster, chi2, velocity-bound flag and the
+        primary and secondary velocity limits.
+
+    Notes
+    -----
+    May modify ``p``, ``pt`` in place.
+    """
     calibration = joint_flux_calibration(args)
     from lvmdap.strong_priority import line_keys
     from lvmdap.pek_tools import _clusters, print_progress_bar
@@ -628,6 +1311,20 @@ def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped
                     a,b=np.flatnonzero(np.asarray(flat)==HA)
                     rho[i]=cov[a,b]/(errors[a]*errors[b]) if errors[a]*errors[b]>0 else np.nan
                 def cont(wl):
+                    """Interpolate the stellar continuum at a line wavelength.
+
+                    Used when computing a selected line's equivalent width.
+
+                    Parameters
+                    ----------
+                    wl : array-like
+                        Observed wavelength grid in Å, shape (n_wave,), shared by the spectra.
+
+                    Returns
+                    -------
+                    float
+                        Stellar continuum of the current fiber at ``wl``.
+                    """
                     return np.interp(wl,w,stellar[i])
                 offset=0
                 for c,group in enumerate(subset):
@@ -705,7 +1402,26 @@ def refine(w,gas,e,bad,stellar,pt,catalog,tab_best,tab_pek,second,p,s,win,capped
 
 
 def status_hdu(table, name, *, extra_signed=()):
-    """Encode signed byte status via FITS B with TZERO = -128."""
+    """Encode signed byte status via FITS B with TZERO = -128.
+
+    Used by ``dap.py`` and ``gaia_live`` to write tables with signed status columns (``refined``,
+    ``forced_status`` and ``extra_signed``) as unsigned bytes with TZERO = -128, so readers recover
+    the signed values.
+
+    Parameters
+    ----------
+    table : astropy.table.Table
+        Table to write.
+    name : str
+        EXTNAME of the HDU.
+    extra_signed : tuple of str
+        Further signed byte columns. Defaults to ``()``.
+
+    Returns
+    -------
+    hdu : astropy.io.fits.BinTableHDU
+        Table HDU with the encoded columns.
+    """
     from astropy.io import fits
     signed=[key for key in ('refined', 'forced_status', *extra_signed) if key in table.colnames]
     copy=table.copy(copy_data=False)

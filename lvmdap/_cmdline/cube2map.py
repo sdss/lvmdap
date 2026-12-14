@@ -1,3 +1,8 @@
+"""Extract maps from a DAP parameter cube.
+
+This command reads the labelled cube planes and writes selected maps as FITS images.
+"""
+
 import os
 import sys
 import argparse
@@ -14,10 +19,44 @@ WL_RANGE = (5450, 5550)
 
 
 def _no_traceback(type, value, traceback):
+  """The command-line exception hook prints the exception message without expanding the Python
+  stack.
+
+  Parameters
+  ----------
+  type : type
+      Exception class supplied by the interpreter.
+  value : BaseException
+      Exception instance whose message is printed.
+  traceback : types.TracebackType
+      Interpreter traceback omitted from the concise diagnostic.
+
+  Notes
+  -----
+  May print progress, diagnostics, or the result to the terminal.
+  """
   print(value)
 
 
 def _main(cmd_args=sys.argv[1:]):
+    """Run the FITS parameter-plane extraction command.
+
+    Reads the user selections and writes the requested spatial maps.
+
+    Parameters
+    ----------
+    cmd_args : sequence of str or None
+        Command-line tokens to parse, in argument order. Defaults to ``sys.argv[1:]``.
+
+    Returns
+    -------
+    None
+        This routine returns no value.
+
+    Notes
+    -----
+    Writes the selected parameter map as a FITS image.
+    """
     parser = argparse.ArgumentParser(
         description="Convert a MUSE cube into a 2D map within a given spectral range"
     )

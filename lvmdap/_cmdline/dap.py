@@ -27,17 +27,69 @@ from lvmdap.production_products import (
 )
 
 def _resolve_multicomp_forced(args, secondary):
-    """Use the normalized secondary switch when no override is supplied."""
+    """Use the normalized secondary switch when no override is supplied.
+
+    The exposure driver resolves forced measurements before deciding which secondary rows to
+    generate.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        DAP configuration and run-time settings used by the routine.
+    secondary : bool
+        Enable fitting of the secondary component.
+
+    Returns
+    -------
+    bool
+        Whether forced secondary measurements are enabled.
+    """
     return str_to_bool(getattr(args, 'multicomp_forced', secondary))
 
 
 def _stamp_pilot_header(header, configured, qa):
+    """Write the effective secondary-pilot settings and QA to a header.
+
+    The output records the configured pilot state and any available diagnostics.
+
+    Parameters
+    ----------
+    header : astropy.io.fits.Header
+        FITS header to read or update as stated below.
+    configured : bool
+        Pilot fitting choice from the run configuration.
+    qa : dict
+        Diagnostic counters accumulated during component fitting.
+
+    Notes
+    -----
+    May modify ``header`` in place.
+    """
     header['PILOTFIT'] = (configured, 'Secondary pilot configured')
     header['NPILOT'] = (qa.get('count', 0), 'Number of spectra fitted with a pilot')
 
 
 def _cloud_scan_windows(args):
-    """Use the two observed velocity windows stamped for a Cloud pointing."""
+    """Use the two observed velocity windows stamped for a Cloud pointing.
+
+    For a Cloud exposure the scan separates the foreground interval from the primary gas
+    prior.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        DAP configuration and run-time settings used by the routine.
+
+    Returns
+    -------
+    tuple
+        Cloud and MW velocity limits in km/s or None without a Cloud prior.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``Cloud secondary bounds must be finite and increasing``.
+    """
     if getattr(args, 'gas_prior_source', None) not in ('LMC', 'SMC', 'MagBridge'):
         return None
     limits = (getattr(args, 'gas_prior_secondary_min_kms', None),
@@ -53,7 +105,32 @@ def _cloud_scan_windows(args):
 
 
 def _cap_cloud_refinement(win, capped, primary, secondary, cloud_windows, mw_component):
-    """Keep the existing symmetric Step 3 search inside both stamped limits."""
+    """Keep the existing symmetric Step 3 search inside both stamped limits.
+
+    The refinement stage limits each velocity search according to the assigned foreground
+    identity.
+
+    Parameters
+    ----------
+    win : array-like
+        Symmetric half-widths in km/s by fiber and component, narrowed in place to the
+        permitted intervals.
+    capped : ndarray of bool
+        Entries whose refinement bounds were limited.
+    primary : array-like
+        Component measurement arrays with radial velocities in km/s in the first row.
+    secondary : array-like
+        Component measurement arrays with radial velocities in km/s in the first row.
+    cloud_windows : tuple
+        Velocity windows in km/s for the Cloud and foreground.
+    mw_component : array-like
+        Foreground component assignment per fiber.
+
+    Returns
+    -------
+    None
+        This routine returns no value.
+    """
     if cloud_windows is None:
         return
     starts = np.column_stack((primary[0], secondary[0]))
@@ -65,6 +142,19 @@ def _cap_cloud_refinement(win, capped, primary, secondary, cloud_windows, mw_com
 
 
 def _main(cmd_args=sys.argv[1:]):
+    """Print the placeholder command output.
+
+    This entry point has no fitting workflow.
+
+    Parameters
+    ----------
+    cmd_args : sequence of str or None
+        Command-line tokens to parse, in argument order. Defaults to ``sys.argv[1:]``.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
+    """
     print("########################################")
     print("### Do nothing")
 
@@ -73,6 +163,23 @@ def _main(cmd_args=sys.argv[1:]):
 # MAIN script. Uses the entries from commands lines and the YAML file
 #########################################################################
 def _dap_yaml(cmd_args=sys.argv[1:]):
+    """Run the YAML-configured DAP with a scoped random seed.
+
+    The lvm-dap-conf entry point runs the YAML analysis inside the run-level random-seed
+    context.
+
+    The wrapper establishes the run's reproducibility context around the fitting workflow.
+
+    Parameters
+    ----------
+    cmd_args : sequence of str or None
+        Command-line tokens to parse, in argument order. Defaults to ``sys.argv[1:]``.
+
+    Returns
+    -------
+    int
+        Command exit status, zero for success.
+    """
     token = run_random_seed.set(None)
     try:
         return _run_dap_yaml(cmd_args)
@@ -81,6 +188,44 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
 
 
 def _run_dap_yaml(cmd_args):
+    """Fit the configured exposure and write DAP products.
+
+    The run prepares the integrated fit, individual spectra, gas diagnostics and product
+    serialization.
+
+    Parameters
+    ----------
+    cmd_args : sequence of str or None
+        Command-line tokens to parse, in argument order.
+
+    Returns
+    -------
+    int
+        Zero on normal command completion.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``secondary requires multicomp_continuum_mask: true``,
+        ``multicomp_fit_mode must be sequential or joint``, ``heii6560_max_ratio must be
+        finite and nonnegative``, ``Stage 1 measurements require fit_PEK: true``, ``f'{key}
+        must be positive and finite'``, ``Halpha-weighted seeds require the spatial gas
+        prepass``, ``Halpha-weighted seeds require joint spatial settings``, ``f'{key} must
+        be positive when spatial gas seeds are enabled'``, ``gas_map_spatial_fit_fraction
+        cannot exceed 1``, ``velocity_tolerance must be positive when spatial gas seeds are
+        enabled``, ``pek_flux_lower_nsigma must be finite and positive or null``,
+        ``random_seed must be an integer from 0 to 4294967295``, ``f'Unexpected integrated
+        MODEL shape: {m_planes.shape}'``, ``Stage 1 requires a positive finite gas-prior
+        half-width``, ``Step 3 requires sequential two-component RSS fitting``, ``f"MODEL
+        shape {getattr(output_model, 'shape', None)} is inconsistent with MASK shape
+        {bad_pixels.shape}"``, ``Average MODEL has an unexpected spectral shape``.
+
+    Notes
+    -----
+    Writes the exposure and integrated products and requested diagnostic plots.
+
+    May print progress, diagnostics, or the result to the terminal.
+    """
     if list(cmd_args) == ['--version']:
         print(f'lvm-dap {__version__} ({lvmdap.__file__})')
         return 0
@@ -988,6 +1133,22 @@ def _run_dap_yaml(cmd_args):
     out_file_m_dap = os.path.join(args.output_path, f"m_{args.label}.dap{fits_suffix}")
 
     def append_gaia(stellar):
+        """Append Gaia foreground information for the current exposure.
+
+        The annotation updates the pointing diagnostics and accumulates the Gaia output
+        extensions.
+
+        Parameters
+        ----------
+        stellar : array-like
+            Stellar flux density sampled at each observed wavelength, one row per spectrum for RSS
+            input.
+
+        Returns
+        -------
+        tuple
+            Configuration values, product extensions and Gaia provenance.
+        """
         from types import SimpleNamespace
         from lvmdap import gaia_live
 
@@ -1077,6 +1238,20 @@ def _run_dap_yaml(cmd_args):
             from lvmdap.multicomp_continuum import catalogue_prior_mask
 
             def star_emission_mask(i):
+                """Mask emission lines when fitting the foreground star in one fiber.
+
+                Combines the stellar and gas prior windows and the available multi-component mask.
+
+                Parameters
+                ----------
+                i : int
+                    Zero-based spectrum index in the current batch.
+
+                Returns
+                -------
+                ndarray of bool
+                    Emission-line exclusion mask for the stellar fit.
+                """
                 instrument = np.where(np.isfinite(LSF_rss[i]) & (LSF_rss[i] > 0),
                                       LSF_rss[i], lsf_mean)
                 mask = catalogue_prior_mask(wl__w, instrument, tab_el['wl'], float(args.redshift[0]))
@@ -1152,6 +1327,20 @@ def _run_dap_yaml(cmd_args):
         stellar_master = SPS
 
         def fit_bright_fiber(i):
+            """Fit the stellar continuum for a bright RSS fiber.
+
+            The result supplies template and population measurements for spatial interpolation.
+
+            Parameters
+            ----------
+            i : int
+                Index in the bright-fiber subset before mapping to the input RSS.
+
+            Returns
+            -------
+            tuple
+                Stellar, coefficient and emission measurements for the bright fiber.
+            """
             nonlocal SPS
             master = copy_stellar_fit(stellar_master) if parallel_stellar else SPS
             with fiber_random_state(1, int(bright_fibers[i])):
@@ -1440,6 +1629,20 @@ def _run_dap_yaml(cmd_args):
     stellar_master = SPS
 
     def fit_rss_fiber(i):
+        """Fit the DAP measurements for a single science RSS row.
+
+        Uses the per-row stellar interpolation, gas seed and masks prepared for the exposure.
+
+        Parameters
+        ----------
+        i : int
+            Zero-based spectrum index in the current batch.
+
+        Returns
+        -------
+        tuple
+            Measurement tables, spectral model data and header, and fiber fit diagnostics.
+        """
         nonlocal SPS
         f__w, ef__w = rss_flux[i], rss_eflux[i]
         master = copy_stellar_fit(stellar_master) if parallel_stellar else SPS

@@ -1,4 +1,8 @@
-"""Inverse-variance smoothing of the residual stellar continuum."""
+"""Inverse-variance smoothing of the residual stellar continuum.
+
+Residual fitting uses masked, error-weighted wavelength bins and guides rejection of
+sharp features.
+"""
 
 import numpy as np
 from scipy.interpolate import make_smoothing_spline
@@ -10,11 +14,43 @@ DEFAULT_SCALE = 25.
 
 
 def uses_weighted_spline(args):
+    """The residual fit checks the configured smoothing method before building its stellar
+    exclusion mask.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        DAP configuration and run-time settings used by the routine.
+
+    Returns
+    -------
+    bool
+        Whether residual smoothing uses the weighted spline.
+    """
     return getattr(args, 'smooth_method', 'wspline') == 'wspline'
 
 
 def scale_from_args(args):
-    """Use 25 Å by default and honor explicit wspline configurations."""
+    """Use 25 Å by default and honor explicit wspline configurations.
+
+    Both smoothing and provenance recording need the effective scale after configuration
+    parsing.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        DAP configuration and run-time settings used by the routine.
+
+    Returns
+    -------
+    float
+        Adopted residual smoothing scale.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``n_medium must be finite and positive for smooth_method: wspline``.
+    """
     if not hasattr(args, 'smooth_method'):
         return DEFAULT_SCALE
     scale = float(getattr(args, 'n_medium', DEFAULT_SCALE))
@@ -24,6 +60,19 @@ def scale_from_args(args):
 
 
 def metadata(args):
+    """The exposure writer records the residual smoothing parameters alongside the fit
+    configuration.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        DAP configuration and run-time settings used by the routine.
+
+    Returns
+    -------
+    dict
+        Smoothing settings to record in product metadata.
+    """
     if not uses_weighted_spline(args):
         return {}
     return {'res_smooth_scale': scale_from_args(args),
@@ -31,7 +80,37 @@ def metadata(args):
 
 
 def weighted_spline(wave, residual, mask, eflux, scale):
-    """Return the correction, fixed scale in Å, and clipped pixel count."""
+    """Return the correction, fixed scale in Å, and clipped pixel count.
+
+    After stellar subtraction the fit estimates the remaining broad baseline while excluding
+    masked pixels.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    residual : array-like
+        Residual flux density on the observed wavelength grid.
+    mask : ndarray of bool
+        Invalid spectral samples, aligned with the flux array.
+    eflux : array-like
+        One-sigma error aligned with the flux samples, in the same flux-density units.
+    scale : float
+        Residual smoothing scale.
+
+    Returns
+    -------
+    tuple
+        Continuum trend in input flux-density units, smoothing scale and number of rejected
+        samples.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``Continuum wavelength, residual, mask and error must have equal 1D
+        shapes``.
+    """
     wave, residual, eflux = (np.asarray(array, dtype=float)
                              for array in (wave, residual, eflux))
     mask = np.asarray(mask, dtype=bool)
@@ -44,6 +123,19 @@ def weighted_spline(wave, residual, mask, eflux, scale):
     initial_count = rows.size
 
     def fit():
+        """Each iteration refits the continuum on the surviving samples and computes residuals for
+        clipping.
+
+        Returns
+        -------
+        tuple
+            Fitted spline and residual differences at the selected samples.
+
+        Raises
+        ------
+        ValueError
+            Reported for ``Non-finite spline residual``.
+        """
         x, y, error = wave[rows], residual[rows], eflux[rows]
         # Rescale before squaring to avoid overflowing inverse variances.
         weights = (error.min() / error)**2

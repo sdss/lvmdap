@@ -1,3 +1,9 @@
+"""Measure emission-line properties with moments and Gaussian templates.
+
+The nonparametric measurement stage uses these routines for line moments, equivalent
+widths, uncertainties, and deblending.
+"""
+
 import sys
 from functools import lru_cache
 import numpy as np
@@ -44,6 +50,49 @@ import matplotlib.pyplot as plt
 
 def flux_elines_RSS_EW(flux__wyx, input_header, n_MC, elines_list, vel__yx, sigma__yx,
                         eflux__wyx=None, flux_ssp__wyx=None, w_range=60, plot=0):
+    """Measure legacy RSS emission-line fluxes, kinematics and equivalent widths.
+
+    The function reads a line list and populates an array and FITS header with measurement
+    planes.
+
+    Parameters
+    ----------
+    flux__wyx : array-like
+        Flux-density input in RSS or cube layout, with wavelength as the first axis for a
+        cube.
+    input_header : astropy.io.fits.Header
+        Input FITS header with wavelength calibration metadata.
+    n_MC : int
+        Number of Monte Carlo realizations.
+    elines_list : str or pathlib.Path
+        Emission-line catalogue with rest wavelengths in Å.
+    vel__yx : array-like
+        Starting line velocity in km/s for each input spectrum or spatial pixel.
+    sigma__yx : array-like
+        Starting Gaussian wavelength sigma in Å for each input spectrum or spatial pixel.
+    eflux__wyx : array-like or None
+        One-sigma flux-density error with the same layout and units as the input flux.
+        Defaults to ``None``.
+    flux_ssp__wyx : array-like or None
+        Stellar model flux density with the same layout and units as the input flux.
+        Defaults to ``None``.
+    w_range : float
+        Extra wavelength padding in Å around each measured line. Defaults to ``60``.
+    plot : int
+        Diagnostic plotting mode, zero disables plotting. Defaults to ``0``.
+
+    Returns
+    -------
+    tuple
+        Array of shape (8 * n_lines, n_spectra) with flux, velocity in km/s, observed sigma
+        and EW in Å and their errors, and the header labeling the rows.
+
+    Notes
+    -----
+    May modify ``eflux__wyx``, ``flux__wyx``, ``flux_ssp__wyx``, ``input_header`` in place.
+
+    May print progress, diagnostics, or the result to the terminal.
+    """
     nx, nw = flux__wyx.shape
     print(nx,nw,plot)
     crpix = input_header['CRPIX1']
@@ -187,6 +236,49 @@ def flux_elines_RSS_EW(flux__wyx, input_header, n_MC, elines_list, vel__yx, sigm
 
 def flux_elines_RSS_EW_cl_250427(flux__wyx, input_header, n_MC, tab_el, vel__yx, sigma__yx,
                           eflux__wyx=None, flux_ssp__wyx=None, w_range=60, plot=0, figsize=(12,4.5), verbose=False):
+    """Adapt a catalogue to the legacy April 2025 RSS measurement interface.
+
+    The dated catalogue wrapper retains the older NP interface. Not called within lvmdap.
+
+    The wrapper passes the catalogue measurements and continuum arrays to the table-based
+    implementation.
+
+    Parameters
+    ----------
+    flux__wyx : array-like
+        Flux-density input in RSS or cube layout, with wavelength as the first axis for a
+        cube.
+    input_header : astropy.io.fits.Header
+        Input FITS header with wavelength calibration metadata.
+    n_MC : int
+        Number of Monte Carlo realizations.
+    tab_el : astropy.table.Table
+        Emission-line catalogue with rest-frame wavelengths in Å.
+    vel__yx : array-like
+        Starting line velocity in km/s for each input spectrum or spatial pixel.
+    sigma__yx : array-like
+        Starting Gaussian wavelength sigma in Å for each input spectrum or spatial pixel.
+    eflux__wyx : array-like or None
+        One-sigma flux-density error with the same layout and units as the input flux.
+        Defaults to ``None``.
+    flux_ssp__wyx : array-like or None
+        Stellar model flux density with the same layout and units as the input flux.
+        Defaults to ``None``.
+    w_range : float
+        Extra wavelength padding in Å around each measured line. Defaults to ``60``.
+    plot : int
+        Diagnostic plotting mode, zero disables plotting. Defaults to ``0``.
+    figsize : tuple
+        Legacy figure dimensions in inches. Defaults to ``(12, 4.5)``.
+    verbose : bool
+        Enable additional diagnostic output. Defaults to ``False``.
+
+    Returns
+    -------
+    tuple
+        Array of shape (8 * n_lines, n_spectra) with flux, velocity in km/s, observed sigma
+        and EW in Å and their errors, and the header labeling the rows.
+    """
     nx, nw = flux__wyx.shape
     crpix = input_header['CRPIX1']
     crval = input_header['CRVAL1']
@@ -234,6 +326,53 @@ def flux_elines_RSS_EW_cl_250427(flux__wyx, input_header, n_MC, tab_el, vel__yx,
 
 def flux_elines_RSS_EW_tab_250427(flux__wyx, input_header, n_MC, tab_elines, vel__yx, sigma__yx,
                            eflux__wyx=None, flux_ssp__wyx=None, w_range=60, plot=0,verbose=False):
+    """Measure line moments from spectra with the April 2025 estimator.
+
+    This earlier table-based path measures lines across RSS spectra. Not called within lvmdap.
+
+    The legacy implementation populates wavelength-keyed moment and equivalent-width
+    planes.
+
+    Parameters
+    ----------
+    flux__wyx : array-like
+        Flux-density input in RSS or cube layout, with wavelength as the first axis for a
+        cube.
+    input_header : astropy.io.fits.Header
+        Input FITS header with wavelength calibration metadata.
+    n_MC : int
+        Number of Monte Carlo realizations.
+    tab_elines : astropy.table.Table
+        Emission-line table used for the requested measurements.
+    vel__yx : array-like
+        Starting line velocity in km/s for each input spectrum or spatial pixel.
+    sigma__yx : array-like
+        Starting Gaussian wavelength sigma in Å for each input spectrum or spatial pixel.
+    eflux__wyx : array-like or None
+        One-sigma flux-density error with the same layout and units as the input flux.
+        Defaults to ``None``.
+    flux_ssp__wyx : array-like or None
+        Stellar model flux density with the same layout and units as the input flux.
+        Defaults to ``None``.
+    w_range : float
+        Extra wavelength padding in Å around each measured line. Defaults to ``60``.
+    plot : int
+        Diagnostic plotting mode, zero disables plotting. Defaults to ``0``.
+    verbose : bool
+        Enable additional diagnostic output. Defaults to ``False``.
+
+    Returns
+    -------
+    tuple
+        Array of shape (8 * n_lines, n_spectra) with flux, velocity in km/s, observed sigma
+        and EW in Å and their errors, and the header labeling the rows.
+
+    Notes
+    -----
+    May modify ``eflux__wyx``, ``flux__wyx``, ``flux_ssp__wyx``, ``input_header`` in place.
+
+    May print progress, diagnostics, or the result to the terminal.
+    """
     nx, nw = flux__wyx.shape
     print(nx,nw,plot)
     crpix = input_header['CRPIX1']
@@ -389,6 +528,25 @@ _NP_LABELS = ('flux', 'vel', 'disp', 'EW', 'e_flux', 'e_vel', 'e_disp', 'e_EW')
 
 @lru_cache(maxsize=128)
 def _np_column_names(names, waves, strip_whitespace):
+    """Construct the NP product column names.
+
+    Names combine each line identifier and wavelength with the configured measurement
+    fields.
+
+    Parameters
+    ----------
+    names : sequence
+        Line identifiers in catalogue order.
+    waves : array-like
+        Catalogue wavelengths in Å.
+    strip_whitespace : bool
+        Strip surrounding whitespace from line names.
+
+    Returns
+    -------
+    tuple
+        Ordered column names matching the stacked measurement array.
+    """
     columns = []
     for label in _NP_LABELS:
         for name, wave in zip(names, waves):
@@ -400,6 +558,26 @@ def _np_column_names(names, waves, strip_whitespace):
 
 
 def _gaussian_kinematic_error(width, flux, flux_error):
+    """Propagate a Gaussian-line flux uncertainty into kinematic errors.
+
+    Uses the fitted width, flux and flux error in the analytic approximation for
+    intermediate NP fits.
+
+    Parameters
+    ----------
+    width : float
+        Gaussian width or corresponding velocity-width scale in the required output units.
+    flux : float
+        Signed integrated line flux.
+    flux_error : float
+        One-sigma uncertainty in integrated line flux, in the same units as flux.
+
+    Returns
+    -------
+    float
+        Analytic error in the same units as the input width, or NaN for nonfinite or zero
+        flux.
+    """
     if not (np.isfinite(flux) and flux != 0.0):
         return np.nan
     return (2.0 / np.sqrt(3.0)) * width * flux_error / abs(flux)
@@ -427,6 +605,9 @@ def momana_spec_wave_corrected(
 ):
     """Measure line flux, velocity, and observed velocity dispersion by moments.
 
+    The NP pass measures each unmasked transition around its redshifted center before
+    considering template recovery.
+
     Parameters
     ----------
     gas_flux__w : 1D array
@@ -443,42 +624,64 @@ def momana_spec_wave_corrected(
     n_MC : int
         Independent Gaussian MC realizations; original spectrum is NOT used
         as an MC draw. At least 2 for errors; 100-300 recommended.
+        Defaults to ``200``.
     egas_flux__w : 1D array, optional
         1-sigma error spectrum in flux-density units. If absent, a robust
         sideband noise estimate is used; errors are NaN if unavailable.
+        Defaults to ``None``.
     flux_ssp__w : 1D array, optional
         Stellar continuum flux density for emission equivalent width.
+        Defaults to ``None``.
     sigma_we : float
         RETAINED FOR API COMPATIBILITY, NOT USED. The original Gaussian
         weighting does not yield an unbiased integrated flux/moment width.
+        Defaults to ``0.8``.
     f_width : float
         Half-window in units of FWHM, i.e., +/- f_width*2.35482*sigma.
+        Defaults to ``1.5``.
     bad_pixel_mask : 1D array, optional
         Boolean or integer mask; all nonzero values are flagged and excluded.
+        Defaults to ``None``.
     eflux_ssp__w : 1D array, optional
         1-sigma stellar-continuum error. Independently randomized for EW MC.
+        Defaults to ``None``.
     subtract_gas_baseline : bool
         Estimate a constant residual gas baseline from external sidebands;
         recompute it on each MC realization so its uncertainty propagates.
+        Defaults to ``True``.
     baseline_sidebands : (inner, outer)
         Offsets (Angstrom) outside each measurement-window edge, default
         30-60 A, used for gas baseline and stellar continuum.
     min_valid_fraction : float
         Reject if fraction of usable pixels in the line window is smaller.
+        Defaults to ``0.9``.
     reject_masked_core : bool
         Reject if any missing/invalid pixel lies within +/- sigma of the
         predicted line center. Do not silently interpolate a line peak.
+        Defaults to ``True``.
     continuum_systematic : float
         Optional 1-sigma correlated residual gas baseline uncertainty in
         flux-density units, added by one offset per MC draw.
+        Defaults to ``0.0``.
     flux_systematic_fraction : float
         Optional fractional flux-calibration systematic, quadrature added.
+        Defaults to ``0.0``.
     velocity_systematic_kms, dispersion_systematic_kms : float
         Optional velocity/width systematic floors added in quadrature.
+        Defaults are ``velocity_systematic_kms`` = ``0.0``, ``dispersion_systematic_kms`` =
+        ``0.0``.
     ssp_continuum_fractional_error : float
         Optional 1-sigma fractional stellar continuum systematic for EW MC.
+        Defaults to ``0.0``.
     random_state : int or numpy.random.Generator, optional
         MC random seed/generator; set an integer for reproducible diagnostics.
+        Defaults to ``None``.
+
+    _analytic_errors : bool
+        Estimate intermediate errors analytically instead of drawing noise. Defaults to
+        ``False``.
+    _flux_error_only : bool
+        Limit uncertainty propagation to integrated line flux. Defaults to ``False``.
 
     Returns
     -------
@@ -498,6 +701,17 @@ def momana_spec_wave_corrected(
       rejected, and larger gaps require a profile fit to valid pixels.
     - The original function's arbitrary factors 2.35482 and fixed 10%, 2%
       floors have been removed; optional systematic floors are explicit.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``Invalid wavelength grid, center, line sigma, or f_width``, ``n_MC
+        must be at least 2 for uncertainty estimation``, ``min_valid_fraction must be in
+        (0, 1]``, ``baseline_sidebands must be (inner, outer), 0 <= inner < outer``,
+        ``Systematic terms must be finite and nonnegative``, ``bad_pixel_mask must match
+        the gas spectrum shape``, ``egas_flux__w must match the gas spectrum shape``,
+        ``flux_ssp__w must match the gas spectrum shape``, ``eflux_ssp__w must match the
+        gas spectrum shape``.
     """
     nan_result = (np.nan,) * 8
 
@@ -584,7 +798,24 @@ def momana_spec_wave_corrected(
     dw = cdelt                           # integral for regularly sampled RSS
 
     def _moments(draws, offsets):
-        """Vectorized, signed-moment estimator for N draws."""
+        """Vectorized, signed-moment estimator for N draws.
+
+        The moment estimator applies the same signed integration to the spectrum and its noise
+        realizations.
+
+        Parameters
+        ----------
+        draws : array-like
+            Noise realizations with wavelength samples along the last axis.
+        offsets : array-like
+            Baseline flux density subtracted from each draw before taking moments.
+
+        Returns
+        -------
+        tuple
+            Signed integrated flux and the velocity and dispersion in km/s per draw. Nonpositive
+            integrals retain NaN kinematics.
+        """
         line = draws - offsets[:, None]
         total = np.sum(line, axis=1) * dw
         first = np.full(total.size, np.nan, dtype=float)
@@ -705,6 +936,52 @@ def _fit_emission_components_mc(
     NOTE: this is an explicitly parametric fallback/deblender, not a pure
     non-parametric moment.  The line widths and velocities are common within
     a blended group.  Use the PM result for more complex line profiles.
+
+    Parameters
+    ----------
+    wl : array-like
+        Observed wavelength grid in Å, shape (n_wave,), shared by the spectra.
+    flux : array-like
+        Sampled flux density on the input wavelength grid, in the input spectral units.
+    eflux : array-like
+        One-sigma error aligned with the flux samples, in the same flux-density units.
+    bad : ndarray of bool
+        Invalid spectral samples, aligned with the flux array.
+    centers_rest : array-like
+        Rest-frame template centres in Å, one per line.
+    input_vel : float
+        Starting gas velocity in km/s.
+    input_sigma : float
+        Initial Gaussian width in Å.
+    n_MC : int
+        Number of Monte Carlo realizations.
+    ssp : array-like
+        Stellar model flux density on the observed wavelength grid. Defaults to ``None``.
+    essp : array-like
+        One-sigma uncertainty of the stellar flux density at each wavelength. Defaults to
+        ``None``.
+    min_snr : float
+        Minimum signal-to-noise ratio for accepting a template fit. Defaults to ``None``.
+    rng : numpy.random.Generator
+        Generator for noise realizations. Defaults to ``None``.
+    velocity_range : float
+        Allowed velocity excursion in km/s for template fitting. Defaults to ``60.0``.
+    width_range : tuple
+        Lower and upper multiplicative limits on the initial Gaussian sigma. Defaults to
+        ``(0.6, 1.8)``.
+    full_refit_mc : bool
+        Refit kinematics for the Monte Carlo realizations. Defaults to ``False``.
+    fixed_velocity : bool
+        Hold the velocity at the supplied seed during fitting. Defaults to ``False``.
+    _analytic_errors : bool
+        Estimate intermediate errors analytically instead of drawing noise. Defaults to
+        ``False``.
+
+    Returns
+    -------
+    ndarray
+        Array of shape (8, n_lines) containing integrated flux, velocity in km/s, observed
+        Gaussian sigma and EW in Å, then their errors. Missing measurements are NaN.
     """
     from scipy.optimize import least_squares
 
@@ -734,6 +1011,22 @@ def _fit_emission_components_mc(
     root2pi = np.sqrt(2 * np.pi)
 
     def templates(v, sigma_a):
+        """Evaluate normalized Gaussian templates at trial kinematics.
+
+        The profiles share the supplied observed wavelength grid.
+
+        Parameters
+        ----------
+        v : float
+            Line-of-sight velocity in km/s.
+        sigma_a : float
+            Gaussian wavelength sigma in Å.
+
+        Returns
+        -------
+        array-like
+            Unit-area Gaussian profiles by wavelength and line.
+        """
         cc = centers_rest * (1 + v / _C_KMS)
         d = (x[:, None] - cc[None, :]) / sigma_a
         return np.exp(-0.5 * d*d) / (root2pi * sigma_a)
@@ -755,9 +1048,39 @@ def _fit_emission_components_mc(
         upper = np.r_[np.full(nlines, np.inf), input_vel + velocity_range, sigma_hi]
 
     def fitted_v(p):
+        """Resolve the velocity for the current template parameter vector.
+
+        The result uses the adopted input velocity when the fit holds velocity fixed.
+
+        Parameters
+        ----------
+        p : array-like
+            Trial fit parameters in optimizer order.
+
+        Returns
+        -------
+        float
+            Fixed or fitted radial velocity in km/s.
+        """
         return input_vel if fixed_velocity else p[-2]
 
     def resid(p, ys):
+        """Evaluate the weighted template residual.
+
+        The nonlinear optimizer compares the model with the observed or simulated samples.
+
+        Parameters
+        ----------
+        p : array-like
+            Trial fit parameters in optimizer order.
+        ys : array-like
+            Trial spectrum in the same units as the measured flux density.
+
+        Returns
+        -------
+        array-like
+            Model residuals divided by one-sigma errors, one per fitted pixel.
+        """
         return (templates(fitted_v(p), p[-1]) @ p[:nlines] - ys) / ey
 
     try:
@@ -865,6 +1188,87 @@ def flux_elines_RSS_EW_tab(
 
     Output blocks: F, vel [km/s], sigma [Angstrom], EW [Angstrom],
     eF, e_vel [km/s], e_sigma [Angstrom], eEW.
+
+    Parameters
+    ----------
+    flux__wyx : array-like
+        Flux-density input in RSS or cube layout, with wavelength as the first axis for a
+        cube.
+    input_header : astropy.io.fits.Header
+        Input FITS header with wavelength calibration metadata.
+    n_MC : int
+        Number of Monte Carlo realizations.
+    tab_elines : astropy.table.Table
+        Emission-line table used for the requested measurements.
+    vel__yx : array-like
+        Starting line velocity in km/s for each input spectrum or spatial pixel.
+    sigma__yx : array-like
+        Starting Gaussian wavelength sigma in Å for each input spectrum or spatial pixel.
+    eflux__wyx : array-like or None
+        One-sigma flux-density error with the same layout and units as the input flux.
+        Defaults to ``None``.
+    flux_ssp__wyx : array-like or None
+        Stellar model flux density with the same layout and units as the input flux.
+        Defaults to ``None``.
+    w_range : float
+        Legacy wavelength padding in Å accepted for compatibility and unused in the current
+        measurement. Defaults to ``60``.
+    plot : int
+        Diagnostic plotting mode, zero disables plotting. Defaults to ``0``.
+    figsize : tuple
+        Figure width and height in inches. Defaults to ``(8, 4)``.
+    f_width : float
+        Half-window expressed as a multiple of the observed Gaussian FWHM. Defaults to ``2``.
+    sigma_we : float
+        Legacy width argument accepted for compatibility. The moment calculation ignores it.
+        Defaults to ``2``.
+    verbose : bool
+        Enable additional diagnostic output. Defaults to ``False``.
+    bad_pixel_mask : array-like of bool or None
+        Mask aligned with the associated flux samples, with True for excluded pixels.
+        Defaults to ``None``.
+    eflux_ssp__wyx : array-like or None
+        One-sigma stellar-continuum error with the same layout and units as the input flux.
+        Defaults to ``None``.
+    min_valid_fraction : float
+        Minimum usable fraction of a line window. Defaults to ``0.9``.
+    reject_masked_core : bool
+        Reject a measurement when its line core is masked. Defaults to ``True``.
+    subtract_gas_baseline : bool
+        Remove the local gas baseline estimated from sidebands. Defaults to ``True``.
+    random_state : int or Generator
+        Seed or random generator for repeatable noise draws. Defaults to ``None``.
+    weak_line_snr : float
+        Signal-to-noise boundary for weak-line treatment. Defaults to ``None``.
+    min_template_snr : float
+        Minimum signal-to-noise ratio for accepting a template fit. Defaults to ``None``.
+    full_refit_mc : bool
+        Refit kinematics for the Monte Carlo realizations. Defaults to ``False``.
+    fixed_velocity : bool
+        Hold the velocity at the supplied seed during fitting. Defaults to ``False``.
+    template_velocity_range : float
+        Allowed velocity excursion in km/s for template fitting. Defaults to ``60.0``.
+    _direct_names : bool
+        Return column names directly for per-fiber table assembly. Defaults to ``False``.
+    _mc_lines : bool or array
+        Monte Carlo selection broadcast over catalogue lines, false for analytic intermediate
+        errors. Defaults to ``True``.
+
+    Returns
+    -------
+    tuple
+        Measurement array and metadata. Metadata are the FITS header by default, or the
+        direct column names when requested.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``flux__wyx must be a 2D RSS``, ``CDELT1 must be positive``,
+        ``f'{name} RSS shape mismatch'``, ``bad_pixel_mask RSS shape mismatch``.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
     """
     flux = np.asarray(flux__wyx, dtype=float)
     if flux.ndim != 2:
@@ -890,6 +1294,27 @@ def flux_elines_RSS_EW_tab(
         bad |= ~np.isfinite(err) | (err <= 0)
 
     def per_fiber(value, name):
+        """Broadcast a scalar or validate a per-fiber input.
+
+        Aligns the input with the spectra being measured.
+
+        Parameters
+        ----------
+        value : float or array
+            Scalar or one value per fiber to broadcast over the RSS.
+        name : str
+            Field or extension identifier used to label the output.
+
+        Returns
+        -------
+        array-like
+            One value for each input spectrum.
+
+        Raises
+        ------
+        ValueError
+            Reported for ``f'{name} must be scalar or one value per fiber'``.
+        """
         a = np.asarray(value, float)
         if a.ndim == 0:
             return np.full(nx, float(a))
@@ -927,6 +1352,26 @@ def flux_elines_RSS_EW_tab(
     rng = (np.random.default_rng(resolve_random_seed(random_state)) if mc_lines.any() or not _direct_names else None)
 
     def moments(i, k, *, flux_error_only=False):
+        """Measure one catalogue line in one spectrum.
+
+        Passes the spectral flux, error and mask to the moment estimator with the active error
+        mode.
+
+        Parameters
+        ----------
+        i : int
+            Zero-based spectrum index in the current batch.
+        k : int
+            Transition index in the emission-line catalogue.
+        flux_error_only : bool
+            Limit uncertainty propagation to integrated line flux. Defaults to ``False``.
+
+        Returns
+        -------
+        tuple
+            Integrated flux, radial velocity and dispersion in km/s, equivalent width in Å and
+            their respective one-sigma errors.
+        """
         return momana_spec_wave_corrected(
             flux[i], waves[k], vel[i], sig[i], crval, cdelt,
             n_MC=int(n_MC), egas_flux__w=None if err is None else err[i],
@@ -940,6 +1385,24 @@ def flux_elines_RSS_EW_tab(
             _flux_error_only=flux_error_only)
 
     def set_analytic_template_errors(result, k, flux_error):
+        """Populate intermediate NP template uncertainties.
+
+        Uses the supplied analytic flux uncertainty together with the fitted line width and
+        flux.
+
+        Parameters
+        ----------
+        result : array-like
+            Eight line measurements and errors updated in place for one transition.
+        k : int
+            Transition index in the emission-line catalogue.
+        flux_error : float
+            One-sigma integrated line-flux uncertainty.
+
+        Notes
+        -----
+        May modify ``result`` in place.
+        """
         width_error = _gaussian_kinematic_error(result[2], result[0], flux_error)
         result[4] = flux_error if np.isfinite(result[0]) else np.nan
         result[5] = np.nan if fixed_velocity else width_error * _C_KMS / waves[k]
@@ -1064,7 +1527,82 @@ def flux_elines_RSS_EW_cl(
     _direct_names=False,
     _mc_lines=True,
 ):
-    """Wrapper retaining the LVM-DAP FE data/header return convention."""
+    """Wrapper retaining the LVM-DAP FE data/header return convention.
+
+    The RSS and component fits call this catalogue interface for NP measurements, including
+    the direct column-name path.
+
+    Parameters
+    ----------
+    flux__wyx : array-like
+        Flux-density input in RSS or cube layout, with wavelength as the first axis for a
+        cube.
+    input_header : astropy.io.fits.Header
+        Input FITS header with wavelength calibration metadata.
+    n_MC : int
+        Number of Monte Carlo realizations.
+    tab_el : astropy.table.Table
+        Emission-line catalogue with rest-frame wavelengths in Å.
+    vel__yx : array-like
+        Starting line velocity in km/s for each input spectrum or spatial pixel.
+    sigma__yx : array-like
+        Starting Gaussian wavelength sigma in Å for each input spectrum or spatial pixel.
+    eflux__wyx : array-like or None
+        One-sigma flux-density error with the same layout and units as the input flux.
+        Defaults to ``None``.
+    flux_ssp__wyx : array-like or None
+        Stellar model flux density with the same layout and units as the input flux.
+        Defaults to ``None``.
+    w_range : float
+        Legacy wavelength padding in Å accepted for compatibility and unused in the current
+        measurement. Defaults to ``60``.
+    plot : int
+        Diagnostic plotting mode, zero disables plotting. Defaults to ``0``.
+    f_width : float
+        Half-window expressed as a multiple of the observed Gaussian FWHM. Defaults to ``2``.
+    sigma_we : float
+        Legacy width argument accepted for compatibility. The moment calculation ignores it.
+        Defaults to ``2``.
+    figsize : tuple
+        Figure width and height in inches. Defaults to ``(12, 4.5)``.
+    verbose : bool
+        Enable additional diagnostic output. Defaults to ``False``.
+    bad_pixel_mask : array-like of bool or None
+        Mask aligned with the associated flux samples, with True for excluded pixels.
+        Defaults to ``None``.
+    eflux_ssp__wyx : array-like or None
+        One-sigma stellar-continuum error with the same layout and units as the input flux.
+        Defaults to ``None``.
+    min_valid_fraction : float
+        Minimum usable fraction of a line window. Defaults to ``0.9``.
+    reject_masked_core : bool
+        Reject a measurement when its line core is masked. Defaults to ``True``.
+    subtract_gas_baseline : bool
+        Remove the local gas baseline estimated from sidebands. Defaults to ``True``.
+    random_state : int or Generator
+        Seed or random generator for repeatable noise draws. Defaults to ``None``.
+    weak_line_snr : float
+        Signal-to-noise boundary for weak-line treatment. Defaults to ``None``.
+    min_template_snr : float
+        Minimum signal-to-noise ratio for accepting a template fit. Defaults to ``None``.
+    full_refit_mc : bool
+        Refit kinematics for the Monte Carlo realizations. Defaults to ``False``.
+    fixed_velocity : bool
+        Hold the velocity at the supplied seed during fitting. Defaults to ``False``.
+    template_velocity_range : float
+        Allowed velocity excursion in km/s for template fitting. Defaults to ``60.0``.
+    _direct_names : bool
+        Return column names directly for per-fiber table assembly. Defaults to ``False``.
+    _mc_lines : bool or array
+        Monte Carlo selection broadcast over catalogue lines, false for analytic intermediate
+        errors. Defaults to ``True``.
+
+    Returns
+    -------
+    tuple
+        Measurement array and the FITS metadata or direct column names selected by the
+        wrapper options.
+    """
     out, hdr = flux_elines_RSS_EW_tab(
         flux__wyx, input_header, n_MC, tab_el, vel__yx, sigma__yx,
         eflux__wyx=eflux__wyx, flux_ssp__wyx=flux_ssp__wyx,

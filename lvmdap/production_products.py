@@ -1,4 +1,8 @@
-"""FITS serialization for full and compact DAP products."""
+"""FITS serialization for full and compact DAP products.
+
+The writers assign component suffixes, select columns and planes, and label the FITS
+product version.
+"""
 
 import re
 
@@ -35,7 +39,24 @@ MODEL_CONTENT = {'org_spec': 'observed', 'model_spec': 'stellar'}
 
 
 def combined_secondary_best(direct, forced, pointing):
-    """Add forced measurements to the serialized BEST table only."""
+    """Add forced measurements to the serialized BEST table only.
+
+    During product assembly, align detected and forced measurements with their parent fibers.
+
+    Parameters
+    ----------
+    direct : astropy.table.Table
+        Detected or forced secondary measurements to merge in pointing order.
+    forced : astropy.table.Table
+        Detected or forced secondary measurements to merge in pointing order.
+    pointing : astropy.table.Table
+        Pointing table defining fiber order.
+
+    Returns
+    -------
+    astropy.table.Table
+        Secondary measurements in pointing order combining direct and forced rows.
+    """
     indices = np.flatnonzero(
         np.isin(forced['forced_status'], (2, 3)) & ~np.asarray(pointing['second'], bool))
     if not len(indices):
@@ -63,6 +84,28 @@ def combined_secondary_best(direct, forced, pointing):
 
 
 def resolve_output_profile(value, debug):
+    """Resolve the requested FITS product profile.
+
+    Uses the explicit compact or full choice when present and applies the existing
+    debug-dependent default.
+
+    Parameters
+    ----------
+    value : str
+        Requested output profile, compact or full.
+    debug : bool
+        Select full diagnostics when the profile is unspecified.
+
+    Returns
+    -------
+    str
+        Resolved full or compact product profile.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``output_profile must be full or compact``.
+    """
     if value is None:
         return 'full' if debug else 'compact'
     if value not in ('full', 'compact'):
@@ -71,11 +114,40 @@ def resolve_output_profile(value, debug):
 
 
 def stamp_product(header, profile):
+    """Stamp the schema version and effective profile into a FITS header.
+
+    The output reader uses these cards to identify the layout.
+
+    Parameters
+    ----------
+    header : astropy.io.fits.Header
+        FITS header to read or update as stated below.
+    profile : str
+        Named product profile used when selecting the written fields.
+
+    Notes
+    -----
+    May modify ``header`` in place.
+    """
     header['PRODVER'] = (PRODUCT_VERSION, 'DAP FITS product schema version')
     header['OUTPROF'] = (profile, 'Effective DAP output profile')
 
 
 def compact_measurement(name):
+    """Decide whether a measurement column belongs in a compact table.
+
+    Uses the supported field categories and compact-product exclusions.
+
+    Parameters
+    ----------
+    name : str
+        Field or extension identifier used to label the output.
+
+    Returns
+    -------
+    bool
+        Whether the measurement belongs in compact output.
+    """
     primary_name = name.removesuffix('_sec')
     return name in IDENTIFIERS or (
         MEASUREMENT.match(name)
@@ -88,12 +160,45 @@ def compact_measurement(name):
 
 
 def component_column(name, component):
+    """Form the serialized column name for a component measurement.
+
+    Identifier fields retain their original names while measurements receive a component
+    suffix.
+
+    Parameters
+    ----------
+    name : str
+        Field or extension identifier used to label the output.
+    component : int
+        Gas component number identifying the associated measurements.
+
+    Returns
+    -------
+    str
+        Column or extension name in the requested product naming convention.
+    """
     if name in IDENTIFIERS:
         return name
     return f"{name.removesuffix('_sec') if component == 2 else name}_C{component:02d}"
 
 
 def legacy_component_column(name):
+    """Map a component-tagged column to its legacy name.
+
+    This conversion restores the earlier secondary column suffix. Not called within lvmdap.
+
+    This translation is used for consumers of the earlier column layout.
+
+    Parameters
+    ----------
+    name : str
+        Field or extension identifier used to label the output.
+
+    Returns
+    -------
+    str
+        Column or extension name in the requested product naming convention.
+    """
     if name.endswith('_c01'):
         return name[:-4]
     if name.endswith('_c02'):
@@ -102,16 +207,66 @@ def legacy_component_column(name):
 
 
 def compact_extension_name(stem, chunk, component):
+    """Build a FITS name for an emission-band extension chunk.
+
+    The name identifies the method, chunk number and component.
+
+    Parameters
+    ----------
+    stem : str
+        Extension family before chunk and component numbering.
+    chunk : int
+        Sequence number within the split table.
+    component : int
+        Gas component number identifying the associated measurements.
+
+    Returns
+    -------
+    str
+        Column or extension name in the requested product naming convention.
+    """
     return f'{stem}_{chunk}_C{component:02d}'
 
 
 def component_extension(name, match):
+    """Resolve the serialized extension name and component number.
+
+    Uses the parsed legacy extension name to identify the component and the chunk.
+
+    Parameters
+    ----------
+    name : str
+        Original measurement extension name.
+    match : re.Match
+        Parsed extension name with band and component information.
+
+    Returns
+    -------
+    tuple
+        Component-tagged extension name and associated component information.
+    """
     component = 2 if match[2] else 1
     stem = name[:match.start(2)] if match[2] else name[:match.start(3)]
     return compact_extension_name(stem, int(match[3] or 1), component), component
 
 
 def product_parameter_tables(tables, profile):
+    """Select and name tables for the requested parameter product.
+
+    Applies compact column selection and split FITS extension rules.
+
+    Parameters
+    ----------
+    tables : dict
+        Parameter tables keyed by product extension.
+    profile : str
+        Named product profile used when selecting the written fields.
+
+    Returns
+    -------
+    dict
+        Parameter tables organized by output extension.
+    """
     result = {}
     for name, table in tables.items():
         match = EMISSION_EXTENSION.fullmatch(name)
@@ -139,6 +294,22 @@ def product_parameter_tables(tables, profile):
 
 
 def compact_average_rows(sources, parameters):
+    """Select the summary statistics included in compact products.
+
+    Uses the source and parameter names to exclude verbose diagnostics.
+
+    Parameters
+    ----------
+    sources : sequence
+        Source extensions or parameter identifiers retained in compact statistics.
+    parameters : sequence
+        Source extensions or parameter identifiers retained in compact statistics.
+
+    Returns
+    -------
+    ndarray of bool
+        Statistics rows retained in the compact product.
+    """
     source = np.char.strip(sources.astype(str))
     parameter = np.char.strip(parameters.astype(str))
     return ((source != 'PM') & ~np.char.startswith(parameter, 'X_sq')
@@ -146,7 +317,23 @@ def compact_average_rows(sources, parameters):
 
 
 def dap_product_hdus(hdus, profile):
-    """Select the serialized product without mutating its measurement tables."""
+    """Select the serialized product without mutating its measurement tables.
+
+    The exposure writer applies component naming and output-profile selection before FITS
+    serialization.
+
+    Parameters
+    ----------
+    hdus : sequence
+        FITS extensions to assemble in the product.
+    profile : str
+        Named product profile used when selecting the written fields.
+
+    Returns
+    -------
+    fits.HDUList
+        Ordered extensions ready to serialize as the DAP product.
+    """
     stamp_product(hdus[0].header, profile)
     result = [hdus[0]]
     keep = {'PT', 'RSP', 'COEFFS', 'INFO', 'GAIA_FIBER', 'GAIA_PT', 'GAIA_STARS', 'NVALID', 'BADPIX', 'FORCED_SEC'}
@@ -181,6 +368,41 @@ def dap_product_hdus(hdus, profile):
 
 
 def model_product_hdus(data, header, error, mask, profile, *, secondary_accepted=True):
+    """Create a full or compact MODEL FITS product.
+
+    Selects the profile-specific planes, labels component names, and adds the error and
+    pixel-mask images.
+
+    Parameters
+    ----------
+    data : array-like
+        Spectral model planes with fiber and wavelength axes.
+    header : astropy.io.fits.Header
+        FITS header to read or update as stated below.
+    error : array-like
+        One-sigma uncertainties matching the spectrum or RSS in flux-density units.
+    mask : ndarray of bool
+        Invalid spectral samples, aligned with the flux array.
+    profile : str
+        Named product profile used when selecting the written fields.
+    secondary_accepted : bool
+        Include the secondary gas plane when selecting compact channels. Defaults to ``True``.
+
+    Returns
+    -------
+    astropy.io.fits.HDUList
+        Primary spectral model image plus ERROR and MASK extensions for the selected
+        profile.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``Compact MODEL needs observed, stellar, and primary BEST planes``.
+
+    Notes
+    -----
+    May modify ``header`` in place.
+    """
     header = header.copy()
     stamp_product(header, profile)
     error_hdu = fits.ImageHDU(error, name='ERROR')
@@ -219,7 +441,23 @@ COMPACT_DERIVED = ('mod_joint_spec', 'res_joint_spec', 'no_gas_spec')
 
 
 def compact_model_derived(data, names):
-    """Calculate full-compatible channels for the selected compact MODEL samples."""
+    """Calculate full-compatible channels for the selected compact MODEL samples.
+
+    Not called within lvmdap.
+
+    Parameters
+    ----------
+    data : array-like
+        Spectral model planes with fiber and wavelength axes.
+    names : sequence
+        Plane names in storage order.
+
+    Returns
+    -------
+    tuple
+        Combined model, residual and gas-subtracted flux density on the original spectral
+        grid.
+    """
     observed = data[names.index('org_spec')]
     stellar = data[names.index('model_spec')]
     primary = data[names.index('gas_model_best')]

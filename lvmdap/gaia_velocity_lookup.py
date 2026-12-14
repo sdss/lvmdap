@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-gaia_velocity_lookup.py
+"""gaia_velocity_lookup.py
 =======================
 
 Self-contained version of GaiaVelocityMap: a single public function, no
@@ -38,7 +37,22 @@ CLOUD_FOOTPRINTS = (
 
 
 def cloud_map_region(ra, dec):
-    """Return the Cloud label inside the approved map footprints."""
+    """Return the Cloud label inside the approved map footprints.
+
+    The pointing classifier checks this footprint before searching for Local Volume galaxies.
+
+    Parameters
+    ----------
+    ra : float or array-like
+        Right ascension in degrees.
+    dec : float or array-like
+        Declination in degrees.
+
+    Returns
+    -------
+    str
+        Cloud footprint name or None outside the supported regions.
+    """
     ra_rad, dec_rad = np.deg2rad([ra, dec])
     for name, _, center_ra, center_dec, radius in CLOUD_FOOTPRINTS:
         center_ra, center_dec = np.deg2rad([center_ra, center_dec])
@@ -64,10 +78,12 @@ def load_velocity_map(path, min_stars=1, value_col="avg_vel",
         ``dec`` are used only by the empty-pixel fallback.
     min_stars : int
         Cells holding fewer stars than this are treated as empty.
+        Defaults to ``1``.
     value_col, sigma_col : str
         Columns returned by the lookup function, in that order.  Switch to
         ``value_col="avg_vel_w"`` or ``sigma_col="std_vel_intr"`` for the
         inverse-variance weighted mean or the error-corrected dispersion.
+        Defaults are ``value_col`` = ``'avg_vel'``, ``sigma_col`` = ``'std_vel'``.
 
     Returns
     -------
@@ -76,6 +92,14 @@ def load_velocity_map(path, min_stars=1, value_col="avg_vel",
         ``(avg, std)`` as scalars for scalar input and as arrays for
         vector input.  With ``full=True`` it returns a dict holding every
         column of the map plus ``hpx`` and ``sep_deg``.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``f'NSIDE={nside} is not a power of two.'``, ``The map contains no
+        valid cell.``.
+    KeyError
+        Reported for ``f'The map has no column {need!r}; available: {sorted(data)}'``.
     """
     fmt = "ascii.ecsv" if str(path).lower().endswith((".ecsv", ".csv")) else "fits"
     tab = Table.read(path, format=fmt)
@@ -126,6 +150,32 @@ def load_velocity_map(path, min_stars=1, value_col="avg_vel",
 
     # ---------------------------------------------------------------------
     def velocity_at(ra, dec, max_sep_deg=None, full=False):
+        """Look up the velocity map for a sky position.
+
+        Uses the chosen map cells and optionally returns the extended diagnostics.
+
+        Parameters
+        ----------
+        ra : float or array-like
+            Right ascension in degrees.
+        dec : float or array-like
+            Declination in degrees.
+        max_sep_deg : float
+            Maximum accepted distance to a map sample in degrees. Defaults to ``None``.
+        full : bool
+            Include map diagnostics with the velocity and dispersion. Defaults to ``False``.
+
+        Returns
+        -------
+        tuple or dict
+            Velocity and dispersion in km/s as scalars or arrays, or a diagnostic mapping in full
+            mode.
+
+        Raises
+        ------
+        ValueError
+            Reported for ``ra and dec must have the same shape.``.
+        """
         ra_a = np.atleast_1d(np.asarray(ra, dtype=float))
         dec_a = np.atleast_1d(np.asarray(dec, dtype=float))
         if ra_a.shape != dec_a.shape:
@@ -193,7 +243,23 @@ def load_velocity_map(path, min_stars=1, value_col="avg_vel",
 
 
 def _unit_vec(ra_deg, dec_deg):
-    """Unit vectors (N, 3) from RA/DEC in degrees."""
+    """Unit vectors (N, 3) from RA/DEC in degrees.
+
+    The map reader and position lookup use Cartesian distances to avoid a discontinuity at
+    zero right ascension.
+
+    Parameters
+    ----------
+    ra_deg : float or array-like
+        Right ascension in degrees.
+    dec_deg : float or array-like
+        Declination in degrees.
+
+    Returns
+    -------
+    array-like
+        Cartesian unit vectors with shape (n_positions, 3).
+    """
     ra = np.radians(np.asarray(ra_deg, dtype=float))
     dec = np.radians(np.asarray(dec_deg, dtype=float))
     cd = np.cos(dec)
@@ -201,7 +267,20 @@ def _unit_vec(ra_deg, dec_deg):
 
 
 def _spread_bits(v):
-    """Interleave zeros between the bits (Morton encoding)."""
+    """Interleave zeros between the bits (Morton encoding).
+
+    NESTED indexing alternates bits from the two face coordinates.
+
+    Parameters
+    ----------
+    v : array-like
+        Integer HEALPix coordinates or indices to encode or decode.
+
+    Returns
+    -------
+    array-like
+        Integer words with interleaved or compacted coordinate bits.
+    """
     v = v.astype(np.uint64)
     v = (v | (v << np.uint64(16))) & np.uint64(0x0000FFFF0000FFFF)
     v = (v | (v << np.uint64(8))) & np.uint64(0x00FF00FF00FF00FF)
@@ -212,7 +291,21 @@ def _spread_bits(v):
 
 
 def _compress_bits(v):
-    """Inverse of _spread_bits: gather the even bits."""
+    """Inverse of _spread_bits: gather the even bits.
+
+    Pixel-center recovery separates the interleaved face coordinates before computing angular
+    position.
+
+    Parameters
+    ----------
+    v : array-like
+        Integer HEALPix coordinates or indices to encode or decode.
+
+    Returns
+    -------
+    array-like
+        Integer words with interleaved or compacted coordinate bits.
+    """
     v = v.astype(np.uint64) & np.uint64(0x5555555555555555)
     v = (v | (v >> np.uint64(1))) & np.uint64(0x3333333333333333)
     v = (v | (v >> np.uint64(2))) & np.uint64(0x0F0F0F0F0F0F0F0F)
@@ -223,7 +316,26 @@ def _compress_bits(v):
 
 
 def _xyf2nest(order, ix, iy, face):
-    """Combine face number and within-face (x, y) into a NESTED index."""
+    """Combine face number and within-face (x, y) into a NESTED index.
+
+    Angular lookup uses the face and both local coordinates to address the velocity map.
+
+    Parameters
+    ----------
+    order : int
+        Base-two logarithm of the HEALPix side resolution.
+    ix : array-like
+        Integer HEALPix coordinates or indices to encode or decode.
+    iy : array-like
+        Integer HEALPix coordinates or indices to encode or decode.
+    face : array-like
+        Integer HEALPix coordinates or indices to encode or decode.
+
+    Returns
+    -------
+    array-like
+        NESTED HEALPix index per sky position.
+    """
     return (
         (face.astype(np.int64) << np.int64(2 * order))
         + (_spread_bits(ix) | (_spread_bits(iy) << np.uint64(1))).astype(np.int64)
@@ -237,6 +349,22 @@ def _ang2pix_nest(nside, order, ra_deg, dec_deg):
     formally undefined, and this routine may pick a different one from
     healpy or astropy-healpix.  The set of measure-zero positions where
     that happens is irrelevant for real data.
+
+    Parameters
+    ----------
+    nside : int
+        Number of subdivisions along a HEALPix base pixel edge.
+    order : int
+        Base-two logarithm of the HEALPix side resolution.
+    ra_deg : float or array-like
+        Right ascension in degrees.
+    dec_deg : float or array-like
+        Declination in degrees.
+
+    Returns
+    -------
+    array-like
+        NESTED HEALPix index per sky position.
     """
     ra = np.asarray(ra_deg, dtype=float)
     dec = np.asarray(dec_deg, dtype=float)
@@ -283,7 +411,23 @@ def _ang2pix_nest(nside, order, ra_deg, dec_deg):
 
 
 def _pix2radec_nest(nside, ipix):
-    """Centre (RA, DEC) in degrees of NESTED HEALPix pixels."""
+    """Centre (RA, DEC) in degrees of NESTED HEALPix pixels.
+
+    Loading the velocity map requires sky positions for the pixel indices stored in the
+    catalogue.
+
+    Parameters
+    ----------
+    nside : int
+        Number of subdivisions along a HEALPix base pixel edge.
+    ipix : array-like
+        Integer HEALPix coordinates or indices to encode or decode.
+
+    Returns
+    -------
+    tuple
+        Right ascension and declination in degrees at the pixel centers.
+    """
     order = int(round(np.log2(nside)))
     ipix = np.asarray(ipix, dtype=np.int64)
     npface = nside * nside

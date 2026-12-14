@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
 
+"""Preserve the November 18, 2023 DAP script.
+
+This archived command-line implementation contains its integrated and individual RSS
+fitting workflow.
+"""
+
 import sys, os
 os.environ["OMP_NUM_THREADS"] = "1" # export OMP_NUM_THREADS=1
 os.environ["OPENBLAS_NUM_THREADS"] = "1" # export OPENBLAS_NUM_THREADS=1
@@ -50,6 +56,22 @@ EXT_RV = 3.1
 N_MC = 20
 
 def _no_traceback(type, value, traceback):
+  """The command-line exception hook prints the exception message without expanding the Python
+  stack.
+
+  Parameters
+  ----------
+  type : type
+      Exception class supplied by the interpreter.
+  value : BaseException
+      Exception instance whose message is printed.
+  traceback : types.TracebackType
+      Interpreter traceback omitted from the concise diagnostic.
+
+  Notes
+  -----
+  May print progress, diagnostics, or the result to the terminal.
+  """
   print(value)
 
 
@@ -70,6 +92,98 @@ def auto_rsp_elines_rnd(
   # If there is no RSP for the Non-Linear (nl) fitting, they it is 
   # used the one for the Linear Fitting (that it is slower)
   #
+    """This script-local wrapper configures a single-spectrum stellar and gas fit and returns its
+    synthesis state.
+
+    Parameters
+    ----------
+    wl__w : array-like
+        Observed wavelength grid in Å, shape (n_wave,).
+    f__w : array-like
+        Observed flux density for one spectrum, shape (n_wave,).
+    ef__w : array-like
+        One-sigma errors in the same flux-density units, shape (n_wave,).
+    ssp_file : str or pathlib.Path
+        Linear fit template library in FITS format.
+    spaxel_id : str
+        Identifier of this spectrum in synthesis output.
+    config_file : str or pathlib.Path
+        Synthesis configuration defining fit limits and emission systems. Defaults to
+        ``None``.
+    plot : int
+        Diagnostic plotting mode, zero disables plotting. Defaults to ``None``.
+    ssp_nl_fit_file : str or pathlib.Path
+        Stellar library used to estimate kinematics and extinction before the linear fit.
+        Defaults to ``None``.
+    sigma_inst : float
+        Instrumental Gaussian wavelength sigma, in the units of the wavelength grid.
+        Defaults to ``None``.
+    mask_list : str or pathlib.Path
+        File defining wavelength intervals excluded from the fit. Defaults to ``None``.
+    min : float
+        Lower flux-density limit on the spectrum plot. Defaults to ``None``.
+    max : float
+        Upper flux-density limit on the spectrum plot. Defaults to ``None``.
+    w_min : float
+        Blue limit of the fitting interval in observed Å. Defaults to ``None``.
+    w_max : float
+        Red limit of the fitting interval in observed Å. Defaults to ``None``.
+    nl_w_min : float
+        Blue limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.
+    nl_w_max : float
+        Red limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.
+    elines_mask_file : str or pathlib.Path
+        Emission-line catalogue used to exclude gas features from the stellar fit. Defaults to
+        ``None``.
+    fit_gas : bool
+        Include emission systems in the fit. Defaults to ``True``.
+    refine_gas : bool
+        Repeat gas fitting with updated stellar residuals. Defaults to ``True``.
+    input_redshift : float
+        Starting value for dimensionless stellar redshift. Defaults to ``None``.
+    delta_redshift : float
+        Search step for dimensionless stellar redshift. Defaults to ``None``.
+    min_redshift : float
+        Lower bound for dimensionless stellar redshift. Defaults to ``None``.
+    max_redshift : float
+        Upper bound for dimensionless stellar redshift. Defaults to ``None``.
+    input_sigma : float
+        Starting value for stellar velocity dispersion in km/s. Defaults to ``None``.
+    delta_sigma : float
+        Search step for stellar velocity dispersion in km/s. Defaults to ``None``.
+    min_sigma : float
+        Lower bound for stellar velocity dispersion in km/s. Defaults to ``None``.
+    max_sigma : float
+        Upper bound for stellar velocity dispersion in km/s. Defaults to ``None``.
+    sigma_gas : float
+        Initial emission-line Gaussian sigma in Å. Defaults to ``None``.
+    input_AV : float
+        Starting value for V-band attenuation in magnitudes. Defaults to ``None``.
+    delta_AV : float
+        Search step for V-band attenuation in magnitudes. Defaults to ``None``.
+    min_AV : float
+        Lower bound for V-band attenuation in magnitudes. Defaults to ``None``.
+    max_AV : float
+        Upper bound for V-band attenuation in magnitudes. Defaults to ``None``.
+    ratio : bool
+        Apply a wavelength-dependent continuum ratio correction. Defaults to ``True``.
+    y_ratio : array-like
+        Multiplicative correction sampled on the observed wavelength grid. Defaults to
+        ``None``.
+    fit_sigma_rnd : bool
+        Use a randomized search for stellar velocity dispersion. Defaults to ``True``.
+    out_path : str or pathlib.Path
+        Directory for the fitted spectral products. Defaults to ``None``.
+
+    Returns
+    -------
+    tuple
+        Fit configuration and synthesis instance holding the fitted spectrum and parameters.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
+    """
     ssp_nl_fit_file = ssp_file if ssp_nl_fit_file is None else ssp_nl_fit_file
     if delta_redshift == 0:
       cc_redshift_boundaries = None
@@ -205,6 +319,23 @@ def auto_rsp_elines_rnd(
 # MAIN script. Uses the entries from commands lines
 ####################################################
 def _main(cmd_args=sys.argv[1:]):
+    """The script entry point loads the requested spectra and writes the products of the stellar
+    and emission-line fits.
+
+    Parameters
+    ----------
+    cmd_args : sequence of str or None
+        Command-line tokens to parse, in argument order. Defaults to ``sys.argv[1:]``.
+
+    Raises
+    ------
+    NotImplementedError
+        Reported for ``f"--input-fmt='{args.input_fmt}'"``.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
+    """
     parser = argparse.ArgumentParser(
         description="Run the spectral fitting procedure for the LVM"
     )
@@ -482,6 +613,20 @@ def _main(cmd_args=sys.argv[1:]):
 # MAIN script. Uses the entries from commands lines
 ####################################################
 def _dap_yaml(cmd_args=sys.argv[1:]):
+    """The YAML entry point reads the exposure configuration before running the integrated and
+    fiber fits.
+
+    Parameters
+    ----------
+    cmd_args : sequence of str or None
+        Command-line tokens to parse, in argument order. Defaults to ``sys.argv[1:]``.
+
+    Notes
+    -----
+    Writes the fitted DAP product to the configured FITS file.
+
+    May print progress, diagnostics, or the result to the terminal.
+    """
     PLATESCALE = 112.36748321030637
 
 #    print(f'n_MC = {__n_Monte_Carlo__}')

@@ -1,4 +1,8 @@
-"""Identify a Local Volume galaxy in an LVM exposure."""
+"""Identify a Local Volume galaxy in an LVM exposure.
+
+The command provides the runner and scheduler with Cloud and Local Volume
+classifications and lookup provenance.
+"""
 
 import argparse
 import csv
@@ -27,6 +31,20 @@ GENERIC_YAML = LEGACY / 'lvm-dap_SN5_general_2.1.5.yaml'
 
 
 def number(value):
+    """Convert a numeric catalogue value to a float.
+
+    Masked and unconvertible values are represented by NaN.
+
+    Parameters
+    ----------
+    value : str or number
+        Candidate numeric field from the pointing catalogue.
+
+    Returns
+    -------
+    float
+        Parsed numeric value or NaN when unavailable.
+    """
     if np.ma.is_masked(value):
         return math.nan
     try:
@@ -36,14 +54,70 @@ def number(value):
 
 
 def lv_result(name, redshift, source):
+    """Build the JSON-ready Local Volume classification.
+
+    Records the selected object name, redshift and lookup source.
+
+    Parameters
+    ----------
+    name : str
+        Matched Local Volume galaxy designation.
+    redshift : float
+        Dimensionless redshift used to relate rest and observed wavelengths.
+    source : str
+        Origin of the accepted galaxy redshift.
+
+    Returns
+    -------
+    dict
+        Classification fields and provenance for the pointing, or None without a service
+        match.
+    """
     return dict(type='lv', name=name, redshift=redshift, source=source)
 
 
 def other_result(source):
+    """Build the JSON-ready ordinary-pointing classification.
+
+    Uses null name and redshift values with the supplied source.
+
+    Parameters
+    ----------
+    source : str
+        Lookup that classified the target outside the LV sample.
+
+    Returns
+    -------
+    dict
+        Classification fields and provenance for the pointing, or None without a service
+        match.
+    """
     return dict(type='other', name=None, redshift=None, source=source)
 
 
 def in_table(rows, pointing, radius, z_max):
+    """Find a matching Local Volume galaxy by sky position.
+
+    Filters the catalogue by radius and redshift and returns the smallest absolute redshift
+    match.
+
+    Parameters
+    ----------
+    rows : sequence
+        Local catalogue entries considered for this pointing.
+    pointing : SkyCoord
+        Sky position of the exposure center.
+    radius : float
+        Angular search radius in degrees.
+    z_max : float
+        Upper dimensionless redshift bound.
+
+    Returns
+    -------
+    dict or None
+        Classification fields for the qualifying table match with the lowest absolute
+        redshift, or None.
+    """
     candidates = []
     for row in rows:
         ra, dec, redshift = (number(row[key]) for key in ('ra', 'dec', 'redshift'))
@@ -63,6 +137,25 @@ def in_table(rows, pointing, radius, z_max):
 
 
 def in_services(pointing, radius, z_max):
+    """Find a qualifying galaxy using SIMBAD and NED.
+
+    Uses cone search positions and asks NED for unavailable SIMBAD redshifts.
+
+    Parameters
+    ----------
+    pointing : SkyCoord
+        Sky position of the exposure center.
+    radius : float
+        Angular search radius in degrees.
+    z_max : float
+        Upper dimensionless redshift bound.
+
+    Returns
+    -------
+    dict
+        Classification fields and provenance for the pointing, or None without a service
+        match.
+    """
     from astroquery.ipac.ned import Ned
     from astroquery.simbad import Simbad
 
@@ -92,6 +185,31 @@ def in_services(pointing, radius, z_max):
 
 
 def classify(header, cache, radius, z_max):
+    """Classify the exposure from its header and available catalogue entries.
+
+    The local runner and scheduler use this classification to decide whether to prepare a
+    Local Volume refit.
+
+    Cloud footprints are resolved first, and a newly matched Local Volume galaxy is saved
+    under a catalogue lock.
+
+    Parameters
+    ----------
+    header : astropy.io.fits.Header
+        FITS header to read or update as stated below.
+    cache : str or pathlib.Path
+        Location of the catalogue cache or cached file.
+    radius : float
+        Angular search radius in degrees.
+    z_max : float
+        Upper dimensionless redshift bound.
+
+    Returns
+    -------
+    dict
+        Classification containing the type and, when available, the galaxy name, redshift
+        and source. An unavailable pointing carries a reason field.
+    """
     ra, dec = (number(header.get(key)) for key in ('POSCIRA', 'POSCIDE'))
     if not math.isfinite(ra) or not abs(dec) <= 90:
         return dict(type='other', reason='no pointing')
@@ -132,6 +250,15 @@ def classify(header, cache, radius, z_max):
         ))
 
         def write(path):
+            """Write the updated exposure catalogue to a temporary path.
+
+            The writer preserves the existing field names and appends the requested exposure row.
+
+            Parameters
+            ----------
+            path : str or pathlib.Path
+                File path read or written by this routine.
+            """
             with path.open('w', newline='') as stream:
                 writer = csv.DictWriter(stream, fieldnames=fields)
                 writer.writeheader()
@@ -142,6 +269,23 @@ def classify(header, cache, radius, z_max):
 
 
 def main(argv=None):
+    """The pointing classifier checks Cloud footprints before looking for a Local Volume target
+    or assigning the Galactic path.
+
+    Parameters
+    ----------
+    argv : sequence of str or None
+        Command-line tokens for this invocation. Defaults to ``None``.
+
+    Returns
+    -------
+    int
+        Zero on normal command completion.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('lvm_file', type=Path)
     parser.add_argument('--catalog-cache', type=Path, required=True)

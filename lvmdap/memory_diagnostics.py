@@ -15,14 +15,41 @@ except (ValueError, TypeError):
 
 
 def enabled():
+    """Read whether the DAP memory profiler is enabled.
+
+    Uses the configured environment variable rather than starting profiling itself.
+
+    Returns
+    -------
+    bool
+        Whether memory profiling is enabled.
+    """
     return _ENABLED
 
 
 def every():
+    """Read the interval between memory reports.
+
+    Returns the number of fitting steps between profiling checkpoints.
+
+    Returns
+    -------
+    int
+        Fiber reporting interval.
+    """
     return _EVERY
 
 
 def _status_kib():
+    """Read process memory counters from Linux procfs.
+
+    The counters reported by the kernel are in KiB.
+
+    Returns
+    -------
+    dict
+        Process memory fields in KiB.
+    """
     out = {}
     try:
         with open('/proc/self/status', encoding='ascii') as f:
@@ -36,6 +63,15 @@ def _status_kib():
 
 
 def _uss_kib():
+    """Read unique process memory in KiB when available.
+
+    Sums the relevant private-memory fields from the process memory map.
+
+    Returns
+    -------
+    int
+        Process memory in KiB from the Linux memory counters.
+    """
     try:
         with open('/proc/self/smaps_rollup', encoding='ascii') as f:
             values = {}
@@ -49,7 +85,15 @@ def _uss_kib():
 
 
 def _cgroup_mib():
-    """Return cgroup v2 memory.current/max when visible in this namespace."""
+    """Return cgroup v2 memory.current/max when visible in this namespace.
+
+    The optional memory log compares process usage with the enclosing control group.
+
+    Returns
+    -------
+    tuple
+        Current cgroup consumption and limit in MiB when available.
+    """
     roots = ['/sys/fs/cgroup']
     try:
         with open('/proc/self/cgroup', encoding='ascii') as f:
@@ -81,7 +125,20 @@ def _cgroup_mib():
 
 
 def _nbytes(obj):
-    """Count allocated element buffers, not Python-object overhead or alias-safe RSS."""
+    """Count allocated element buffers, not Python-object overhead or alias-safe RSS.
+
+    Array summaries use buffer sizes to account for the major allocations during a fit.
+
+    Parameters
+    ----------
+    obj : Any
+        Array, column or other allocation inspected for memory usage.
+
+    Returns
+    -------
+    int
+        Allocated element buffer size in bytes when measurable.
+    """
     try:
         n = obj.nbytes
         return int(n) if n is not None else None
@@ -90,6 +147,20 @@ def _nbytes(obj):
 
 
 def _desc(obj):
+    """Describe one profiled data object.
+
+    Formats the available dimensions and allocated bytes for the memory report.
+
+    Parameters
+    ----------
+    obj : Any
+        Array, column or other allocation inspected for memory usage.
+
+    Returns
+    -------
+    str
+        Shape, data type and allocation summary for the profiling log.
+    """
     shape = getattr(obj, 'shape', None)
     dtype = getattr(obj, 'dtype', None)
     n = _nbytes(obj)
@@ -99,7 +170,21 @@ def _desc(obj):
 
 
 def _table_bytes(table):
-    """Estimate column buffers for an Astropy Table without materializing it."""
+    """Estimate column buffers for an Astropy Table without materializing it.
+
+    The profiler sums individual column storage while the table remains available to the RSS
+    writer.
+
+    Parameters
+    ----------
+    table : astropy.table.Table
+        Measurement table with one row per spectrum.
+
+    Returns
+    -------
+    int
+        Allocated element buffer size in bytes when measurable.
+    """
     if table is None or not hasattr(table, 'columns'):
         return None
     try:
@@ -109,6 +194,23 @@ def _table_bytes(table):
 
 
 def _report_table_objects(stage, name, sequence):
+    """Print the measured table object and column-buffer sizes.
+
+    Used when the profiling configuration requests the extra object-overhead detail.
+
+    Parameters
+    ----------
+    stage : str
+        Processing phase identifying this diagnostic.
+    name : str
+        Field or extension identifier used to label the output.
+    sequence : sequence
+        Currently retained tables in accumulation order.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
+    """
     tables = columns = shallow_bytes = 0
     for table in sequence:
         if not hasattr(table, 'colnames'):
@@ -123,6 +225,32 @@ def _report_table_objects(stage, name, sequence):
 
 
 def report(stage, arrays=None, lists=None, sps=None, max_arrays=16):
+    """Emit a memory checkpoint for an analysis stage.
+
+    Includes process memory and the configured array, table or synthesis details.
+
+    Parameters
+    ----------
+    stage : str
+        Processing phase identifying this diagnostic.
+    arrays : dict
+        Named arrays or sequences to include in the memory report. Defaults to ``None``.
+    lists : dict
+        Named arrays or sequences to include in the memory report. Defaults to ``None``.
+    sps : StellarSynthesis
+        Active fit whose template storage is profiled. Defaults to ``None``.
+    max_arrays : int
+        Maximum number of individual allocations to report. Defaults to ``16``.
+
+    Returns
+    -------
+    None
+        This routine returns no value.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
+    """
     if not _ENABLED:
         return
     status = _status_kib()

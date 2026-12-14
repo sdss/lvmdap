@@ -1,4 +1,8 @@
-"""Clean Gaia foreground stars from selected Magellanic RSS fibers."""
+"""Clean Gaia foreground stars from selected Magellanic RSS fibers.
+
+Before the per-fiber DAP fit, this module uses Gaia matches to interpolate nearby
+spectra or subtract a model of the foreground star.
+"""
 
 import json
 from types import SimpleNamespace
@@ -13,7 +17,27 @@ from lvmdap.gaia_velocity_lookup import cloud_map_region
 
 
 def fiber_adjacency(lvm_file):
-    """Find first-ring edges on the complete science slit map."""
+    """Find first-ring edges on the complete science slit map.
+
+    Magellanic cleaning uses this adjacency to identify the two rings of potential replacement
+    spectra.
+
+    Parameters
+    ----------
+    lvm_file : str or pathlib.Path
+        Input LVM spectral FITS file.
+
+    Returns
+    -------
+    dict
+        Maps a science fiber ID to the IDs of its first-ring neighbors in the full SLITMAP.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``Invalid science-fiber geometry for Gaia cleaning``, ``Duplicate
+        science-fiber positions in SLITMAP``.
+    """
     with fits.open(lvm_file) as hdus:
         slit = hdus['SLITMAP'].data
         science = slit['targettype'] == 'science'
@@ -34,7 +58,36 @@ def fiber_adjacency(lvm_file):
 
 
 def fit_star_residual(wave, residual, error, usable, parameters, library):
-    """Fit the annotation template shapes with linear wavelength multipliers."""
+    """Fit the annotation template shapes with linear wavelength multipliers.
+
+    Subtraction mode adjusts the predicted foreground spectrum against the local background
+    residual.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    residual : numpy.ndarray, shape (n_wave,)
+        Fiber flux density minus its two-ring background, in the DAP working units.
+    error : numpy.ndarray, shape (n_wave,)
+        Flux-density error of the residual in the same units, including the neighbor
+        estimate.
+    usable : array-like of bool, shape (n_wave,)
+        True for samples usable during the weighted residual fit.
+    parameters : array-like, shape (n_star, 3)
+        Gaia temperature in kelvin, log gravity in dex and A0 extinction in magnitudes per
+        star.
+    library : tuple
+        RSP wavelength, spectral template and parameter-grid arrays.
+
+    Returns
+    -------
+    tuple or None
+        Model and one-sigma model error of shape (n_wave,) in input flux-density units, the
+        template index pairs and reduced chi-square. Returns None when the fit has no
+        usable solution.
+    """
     from lvmdap.gaia_photometry import linear_extrapolate, redden, rsp_template_shape
 
     wavelength_factor = (wave - 6500.) / 1000.
@@ -71,7 +124,56 @@ def fit_star_residual(wave, residual, error, usable, parameters, library):
 def clean_magellanic_star_fibers(lvm_file, options, pt, flux, error, bad, code_version,
                                  *, method, wave=None, rsp_file=None,
                                  emission_mask=None):
-    """Clean MW-star fibers in place and flag the spectra that were changed."""
+    """Clean MW-star fibers in place and flag the spectra that were changed.
+
+    The Cloud path applies the selected cleaning method before the per-fiber analysis.
+
+    Parameters
+    ----------
+    lvm_file : str or pathlib.Path
+        Input LVM spectral FITS file.
+    options : mapping
+        Gaia acquisition and footprint options, passed to the catalogue client.
+    pt : astropy.table.Table
+        One row per RSS spectrum with RA and Dec in degrees and the fiber identifier.
+        Receives the Gaia flags.
+    flux : numpy.ndarray, shape (n_fiber, n_wave)
+        Observed flux density in DAP fit units, updated in place for cleaned fibers.
+    error : numpy.ndarray, shape (n_fiber, n_wave)
+        One-sigma flux-density error in the same units, updated in place.
+    bad : array-like of bool, shape (n_fiber, n_wave)
+        True for excluded pixels.
+    code_version : str
+        DAP version and revision string stored with Gaia provenance.
+    method : str
+        Either interpolate the surrounding spectra or subtract a fitted foreground
+        component, selected by interpolate or subtract.
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum. Defaults to ``None``.
+    rsp_file : str or pathlib.Path
+        Path to the stellar RSP template FITS file. Defaults to ``None``.
+    emission_mask : callable or None
+        In subtract mode, accepts a fiber index and returns the wavelength exclusions for
+        the stellar residual fit. Defaults to ``None``.
+
+    Returns
+    -------
+    numpy.ndarray of bool, shape (n_fiber,), or None
+        True marks each fiber changed in place. Returns None outside the Cloud footprint.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``gaia_star_cleaning_method must be interpolate or subtract``, ``Gaia
+        footprint exposure differs from input exposure``.
+
+    Notes
+    -----
+    May modify ``error``, ``flux``, ``pt`` in place.
+
+    May print progress, diagnostics, or the result to the terminal.
+    """
     if method not in ('interpolate', 'subtract'):
         raise ValueError('gaia_star_cleaning_method must be interpolate or subtract')
     footprint = options.get('gaia_footprint') or lvm_file

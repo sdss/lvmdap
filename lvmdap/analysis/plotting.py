@@ -1,4 +1,10 @@
 
+"""Generate figures for spectral and population diagnostics.
+
+Plotting routines compare measurements, distributions, and correlations from output
+tables.
+"""
+
 import itertools as it
 import numpy as np
 import pandas as pd
@@ -58,16 +64,19 @@ def find_confidence_interval(x, pdf, confidence_level):
     """Return the difference between the integrated PDF
     ABOVE a given threshold, and a target confidence level.
 
+    The contour finder uses this difference as the root function when solving for a density
+    threshold.
+
     Inspired by https://bit.ly/2A63f4A
 
     Parameters
     ----------
     x: float
         A threshold above which the PDF will be integrated
-    percent_dist: array_like
-        A PDF array
-    percent: float
-        Target confidence interval
+    pdf : array-like
+        Probability density sampled on the plotting grid.
+    confidence_level : float
+        Enclosed probability defining the contour or percentile.
 
     Returns
     -------
@@ -87,15 +96,17 @@ def contours_from_pdf(pdf_func, range_x, range_y, deltas=0.1, percentiles=[68,95
     pdf_func: function
         The PDF function from which to draw the confidence
         intervals
-    range_y, range_y: tuple
+    range_x, range_y : tuple
         The ranges within which calculate the support of the
         PDF.
     deltas: float, tuple
         The step of the grid If float, the step will
         be the same in x and y. If tuple, the steps
         in x and the y directions, respectively
+        Defaults to ``0.1``.
     percentiles: tuple
         The percentiles at which to compute the levels
+        Defaults to ``[68, 95, 99]``.
     return_grid: boolean
         Whether to return also the grid X, Y, Z to draw the
         contours. Defaults to False
@@ -136,7 +147,26 @@ def contours_from_pdf(pdf_func, range_x, range_y, deltas=0.1, percentiles=[68,95
     return np.asarray(levels)
 
 def plot_triang_pdfs(pdf_params_hdus, coeffs, cmap=None, axs=None):
-    """Return the PDF triangular plots and the corresponding margins, given the PDF HDU list"""
+    """Return the PDF triangular plots and the corresponding margins, given the PDF HDU list
+
+    Not called within lvmdap.
+
+    Parameters
+    ----------
+    pdf_params_hdus : sequence
+        FITS extensions containing template probability densities.
+    coeffs : array-like
+        Weight per stellar template in library order.
+    cmap : str
+        Matplotlib colormap for the density display. Defaults to ``None``.
+    axs : array-like
+        Plot axes indexed by parameter pair. Defaults to ``None``.
+
+    Returns
+    -------
+    array-like
+        Axes of the triangular distribution plot.
+    """
 
     margins = {}
     colors = []
@@ -209,6 +239,38 @@ def plot_triang_pdfs(pdf_params_hdus, coeffs, cmap=None, axs=None):
     return axs
 
 def plot_dap_fit(spec_hdu, weights, stellar_param, labels, cmap, color, true_param=None, rss_voxel=None):
+    """Plot the fitted spectrum with the adopted stellar weights.
+
+    This diagnostic places the observed spectrum alongside stellar parameter distributions.
+    Not called within lvmdap.
+
+    The figure includes the observed and model spectra and the supplied population
+    diagnostics.
+
+    Parameters
+    ----------
+    spec_hdu : fits.ImageHDU
+        Spectral data and wavelength header to display.
+    weights : array-like
+        Relative weights for the template distributions.
+    stellar_param : str
+        Stellar parameter selected for the diagnostic.
+    labels : sequence
+        Axis labels in parameter order.
+    cmap : str
+        Matplotlib colormap for the density display.
+    color : str
+        Matplotlib color of the corresponding plot layer.
+    true_param : array-like
+        Reference stellar parameters to mark on the plot. Defaults to ``None``.
+    rss_voxel : int
+        Spectrum row to display. Defaults to ``None``.
+
+    Returns
+    -------
+    tuple
+        Figure, spectral axis and stellar distribution axes.
+    """
     npars = len(labels)
     nproj = len(stellar_param) - 1
 
@@ -300,6 +362,34 @@ def plot_dap_fit(spec_hdu, weights, stellar_param, labels, cmap, color, true_par
     return fig, ax0, axs
 
 def build_comparison_table(tablea, tableb, labela, labelb, columns, delta_prefix=r"$\Delta$"):
+    r"""Join comparable stellar-fit values and calculate differences.
+
+    The comparison keeps shared sample indices and computes residuals for matched columns. Not
+    called within lvmdap.
+
+    The output labels the input products and adds a difference column for each requested
+    field.
+
+    Parameters
+    ----------
+    tablea : pandas.DataFrame
+        Measurements indexed by sample for comparison.
+    tableb : pandas.DataFrame
+        Measurements indexed by sample for comparison.
+    labela : str
+        Dataset label for the comparison or corresponding axis.
+    labelb : str
+        Dataset label for the comparison or corresponding axis.
+    columns : sequence
+        Column names to include in the result.
+    delta_prefix : str
+        Prefix identifying difference columns. Defaults to ``'$\\Delta$'``.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Paired measurements with difference columns.
+    """
     tablea_ = tablea.filter(items=columns)
     tableb_ = tableb.filter(items=columns)
 
@@ -312,6 +402,48 @@ def build_comparison_table(tablea, tableb, labela, labelb, columns, delta_prefix
 
 def consistency_plot(comparison_table, column, unit, is_logscale, labelx, labely, lims=None, filled_levels=(0.25,0.50,0.75,1.00), dashed_levels=(0.05,), filled_palette=QUARTILE_PALETTE, dashed_color=LIGHT_COLOR, guide_color="w", margins_color=MASTAR_COLOR):
 
+    """Plot agreement between two measurements with density contours.
+
+    The density contours compare two measurements of the same quantity. Not called within
+    lvmdap.
+
+    Uses the comparison table for the joint distribution and the side panels.
+
+    Parameters
+    ----------
+    comparison_table : pandas.DataFrame
+        Measurements indexed by sample for comparison.
+    column : str
+        Measured quantity to compare.
+    unit : str
+        Physical unit displayed on the axis.
+    is_logscale : bool
+        Use logarithmic scaling for the comparison.
+    labelx : str
+        Dataset label for the comparison or corresponding axis.
+    labely : str
+        Dataset label for the comparison or corresponding axis.
+    lims : tuple
+        Lower and upper plot limits. Defaults to ``None``.
+    filled_levels : sequence
+        Contour levels for the corresponding density layer. Defaults to ``(0.25, 0.5, 0.75,
+        1.0)``.
+    dashed_levels : sequence
+        Contour levels for the corresponding density layer. Defaults to ``(0.05,)``.
+    filled_palette : str
+        Color palette for filled density contours. Defaults to ``QUARTILE_PALETTE``.
+    dashed_color : str
+        Matplotlib color of the corresponding plot layer. Defaults to ``LIGHT_COLOR``.
+    guide_color : str
+        Matplotlib color of the corresponding plot layer. Defaults to ``'w'``.
+    margins_color : str
+        Matplotlib color of the corresponding plot layer. Defaults to ``MASTAR_COLOR``.
+
+    Returns
+    -------
+    seaborn.JointGrid
+        Comparison plot and marginal distributions.
+    """
     summary = comparison_table.describe(percentiles=(0.01,0.99))
 
     if lims is None:
@@ -352,6 +484,43 @@ def consistency_plot(comparison_table, column, unit, is_logscale, labelx, labely
 
 def consistency_plot_hist(comparison_table, column, unit, is_logscale, labelx, labely, lims=None, filled_color=MASTAR_COLOR, dashed_color=LIGHT_COLOR, guide_color="w", margins_color=MASTAR_COLOR):
 
+    """Plot agreement with a two-dimensional histogram.
+
+    The histogram view compares paired measurements and their marginal distributions. Not
+    called within lvmdap.
+
+    Displays the selected measurement pair and its marginal distributions.
+
+    Parameters
+    ----------
+    comparison_table : pandas.DataFrame
+        Measurements indexed by sample for comparison.
+    column : str
+        Measured quantity to compare.
+    unit : str
+        Physical unit displayed on the axis.
+    is_logscale : bool
+        Use logarithmic scaling for the comparison.
+    labelx : str
+        Dataset label for the comparison or corresponding axis.
+    labely : str
+        Dataset label for the comparison or corresponding axis.
+    lims : tuple
+        Lower and upper plot limits. Defaults to ``None``.
+    filled_color : str
+        Matplotlib color of the corresponding plot layer. Defaults to ``MASTAR_COLOR``.
+    dashed_color : str
+        Matplotlib color of the corresponding plot layer. Defaults to ``LIGHT_COLOR``.
+    guide_color : str
+        Matplotlib color of the corresponding plot layer. Defaults to ``'w'``.
+    margins_color : str
+        Matplotlib color of the corresponding plot layer. Defaults to ``MASTAR_COLOR``.
+
+    Returns
+    -------
+    seaborn.JointGrid
+        Comparison plot and marginal distributions.
+    """
     summary = comparison_table.describe(percentiles=(0.01,0.99))
 
     if lims is None:
@@ -389,6 +558,44 @@ def consistency_plot_hist(comparison_table, column, unit, is_logscale, labelx, l
     return g
 
 def delta_plot(comparison_table, column, unit, labelx, delta_prefix=r"$\delta$", limx=None, limy=None, filled_color=MASTAR_COLOR, dashed_color=LIGHT_COLOR, guide_color="w", margins_color=MASTAR_COLOR):
+    r"""Plot measurement differences against a reference quantity.
+
+    The residual view displays differences against the selected reference quantity. Not called
+    within lvmdap.
+
+    Uses the comparison table to show the distribution and the signed departure from
+    agreement.
+
+    Parameters
+    ----------
+    comparison_table : pandas.DataFrame
+        Measurements indexed by sample for comparison.
+    column : str
+        Measured quantity to compare.
+    unit : str
+        Physical unit displayed on the axis.
+    labelx : str
+        Dataset label for the comparison or corresponding axis.
+    delta_prefix : str
+        Prefix identifying difference columns. Defaults to ``'$\\delta$'``.
+    limx : tuple
+        Lower and upper plot limits. Defaults to ``None``.
+    limy : tuple
+        Lower and upper plot limits. Defaults to ``None``.
+    filled_color : str
+        Matplotlib color of the corresponding plot layer. Defaults to ``MASTAR_COLOR``.
+    dashed_color : str
+        Matplotlib color of the corresponding plot layer. Defaults to ``LIGHT_COLOR``.
+    guide_color : str
+        Matplotlib color of the corresponding plot layer. Defaults to ``'w'``.
+    margins_color : str
+        Matplotlib color of the corresponding plot layer. Defaults to ``MASTAR_COLOR``.
+
+    Returns
+    -------
+    seaborn.JointGrid
+        Comparison plot and marginal distributions.
+    """
     summary = comparison_table.describe(percentiles=(0.01,0.99))
 
     if limx is None:
@@ -424,8 +631,10 @@ def delta_plot(comparison_table, column, unit, labelx, delta_prefix=r"$\delta$",
 
 
 def create_RGB(cube, wavelength, R_filt, G_filt, B_filt):
-    """
-    return RGB image object from a given cube and filters
+    """return RGB image object from a given cube and filters
+
+    The three filtered images supply the color channels of a spatial preview. Not called
+    within lvmdap.
 
     Parameters:
     -----------
@@ -437,7 +646,25 @@ def create_RGB(cube, wavelength, R_filt, G_filt, B_filt):
     Returns:
     --------
     RGB_image: image.Image object
-        the RGB composite image    
+        the RGB composite image
+
+    Parameters
+    ----------
+    cube : array-like
+        Flux-density cube with axes wavelength, y and x.
+    wavelength : array-like
+        Observed wavelengths in Å, one per input flux sample.
+    R_filt : array-like
+        Passband for synthesizing the corresponding RGB channel.
+    G_filt : array-like
+        Passband for synthesizing the corresponding RGB channel.
+    B_filt : array-like
+        Passband for synthesizing the corresponding RGB channel.
+
+    Returns
+    -------
+    PIL.Image.Image
+        Three-channel spatial preview assembled from the filtered cube.
     """
 
     Rdata = np.mean(cube[(R_filt[0] <= wavelength) & (

@@ -1,3 +1,9 @@
+"""Spectral fitting, FITS readers, and diagnostic plotting utilities.
+
+The DAP and downstream tools use these routines to read spectra and products, estimate
+kinematics, combine tables, and display results.
+"""
+
 import io
 import sys
 import warnings
@@ -73,7 +79,12 @@ from lvmdap.pyFIT3D.common.constants import (
 
 
 class InsufficientEmissionLineDataError(ValueError):
-    """A line fitting window lacks the samples needed for a measurement."""
+    """A line fitting window lacks the samples needed for a measurement.
+
+    Raised by ``fit_emission_line_system`` when the fitting window has fewer than five valid
+    samples, no positive errors, or no valid data around a line. ``dap_core`` catches it so that the
+    affected line or cluster is stored as NaN instead of stopping the fiber or the pointing.
+    """
 
 
 def emission_line_data_issue(wl, flux, eflux, line_wavelengths,
@@ -81,8 +92,35 @@ def emission_line_data_issue(wl, flux, eflux, line_wavelengths,
                              local_window=50.0):
     """Return the existing FIT3D data-validation failure, or None.
 
-    No extra masks or scientific cuts are introduced.  This mirrors the
-    checks made by fit_emission_line_system before constructing the model.
+    No extra masks or scientific cuts are introduced. This mirrors the checks made by
+    fit_emission_line_system before constructing the model.
+
+    Parameters
+    ----------
+    wl : array-like
+        Observed wavelength grid in Å, shape (n_wave,), shared by the spectra.
+    flux : array-like
+        Flux density in the working units of the fit.
+    eflux : array-like
+        One-sigma error aligned with the flux samples, in the same flux-density units.
+    line_wavelengths : array-like
+        Rest-frame wavelengths of the requested lines in Å.
+    redshift : float
+        Dimensionless redshift used to relate rest and observed wavelengths.
+    fit_padding : float
+        Padding in Å around the fitted line wavelengths. Defaults to ``25.0``.
+    error_scale : float
+        Factor applied to ``eflux`` before testing for positive errors, matching the value given
+        to ``fit_emission_line_system``. Defaults to ``0.5``.
+    local_window : float
+        Width parameter in Å for the local data window. Defaults to ``50.0``.
+
+    Returns
+    -------
+    str or None
+        Message describing why the cluster cannot be fitted (too few valid samples in the
+        window, no positive errors, or no data within ``local_window`` Å of a line), or None
+        when the data are usable.
     """
     observed = np.asarray(line_wavelengths, dtype=float) * (1.0 + redshift)
     w_min = np.min(observed) - fit_padding
@@ -136,8 +174,13 @@ def fit_emission_line_system(
     fixed_velocity=False,
     bad_pixel_mask=None,
 ):
-    """
-    Fit a system of emission lines using pyFIT3D.
+    """Fit a system of emission lines using pyFIT3D.
+
+    Called by ``dap_core`` for the Ca H and K absorption-velocity fit and for every PM cluster
+    fitted with FIT3D (integrated and per fiber, including the second 'recovery' fit). It builds a
+    FIT3D ``ConfigEmissionModel`` with one Gaussian per line (shared velocity and width when
+    ``tie_kinematics``) plus an optional polynomial background, applies the redshift-centred
+    velocity bounds and sigma bounds, and runs ``fit_elines_main`` on the masked window.
 
     Parameters
     ----------
@@ -155,63 +198,94 @@ def fit_emission_line_system(
 
     redshift : float, optional
         Initial redshift of the emission-line system.
+        Defaults to ``0.0``.
 
     velocity_range : float, optional
         Allowed velocity interval around ``redshift * c``, in km/s.
+        Defaults to ``200.0``.
     initial_velocity : float or None, optional
         Alternative initial velocity in km/s, clipped to the existing bounds.
         Does not move the fitted interval, permitted velocity range, or data.
+        Defaults to ``None``.
 
     fit_padding : float, optional
         Wavelength padding added before the first line and after the last
         line when defining the fitted interval, in Angstrom.
+        Defaults to ``25.0``.
 
     local_window : float, optional
         Half-width of the interval used to estimate the initial flux of
         each line, in Angstrom.
+        Defaults to ``50.0``.
 
     sigma_guess : float, optional
         Initial Gaussian sigma, in Angstrom.
+        Defaults to ``1.2``.
 
     sigma_bounds : tuple of float, optional
         Minimum and maximum allowed Gaussian sigma, in Angstrom.
+        Defaults to ``(0.5, 2.0)``.
 
     error_scale : float, optional
         Multiplicative factor applied to ``eflux``. The original cells
         used ``0.5 * abs(eflux)``.
+        Defaults to ``0.5``.
 
     tie_kinematics : bool, optional
         When True, all lines share the same velocity and sigma.
+        Defaults to ``True``.
 
     add_background : bool, optional
         Add a first-order polynomial background.
+        Defaults to ``True``.
 
     chi_goal, chi_step : float, optional
         Parameters passed to ``ConfigEmissionModel``.
+        Defaults are ``chi_goal`` = ``1.0``, ``chi_step`` = ``0.05``.
 
     n_mc, n_loops : int, optional
         Number of Monte Carlo iterations and fitting loops.
+        Defaults are ``n_mc`` = ``30``, ``n_loops`` = ``15``.
 
     run_mode : {"RND", "LM", "both"}, optional
         pyFIT3D fitting mode.
+        Defaults to ``'both'``.
 
     redefine_max, redefine_min : bool, optional
         Allow pyFIT3D to redefine the line-flux boundaries.
+        Defaults are ``redefine_max`` = ``True``, ``redefine_min`` = ``True``.
 
     max_factor, min_factor : float, optional
         Factors used when redefining the flux boundaries.
+        Defaults are ``max_factor`` = ``2.0``, ``min_factor`` = ``0.012``.
 
     fine_search : bool, optional
         Activate the pyFIT3D fine search.
+        Defaults to ``False``.
 
     scale_ini : float, optional
         Initial scale used by the fitting algorithm.
+        Defaults to ``0.15``.
 
     plot : bool, optional
         Plot the input spectrum and fitted model.
+        Defaults to ``False``.
 
     ax : matplotlib.axes.Axes, optional
         Existing axis on which to draw the result.
+        Defaults to ``None``.
+
+    bg_order : int
+        Background model: 0 = no background, 1 = constant, 2 = constant plus linear term.
+        Defaults to ``2``.
+    verbose : bool
+        Enable additional diagnostic output. Defaults to ``False``.
+    fixed_velocity : bool
+        If True, the velocity is held at the value implied by ``redshift`` (not fitted).
+        Defaults to ``False``.
+    bad_pixel_mask : array-like of bool or None
+        Mask aligned with the associated flux samples, with True for excluded pixels.
+        Defaults to ``None``.
 
     Returns
     -------
@@ -238,6 +312,20 @@ def fit_emission_line_system(
 
         ``figure``, ``axis``
             Matplotlib objects, or None when ``plot=False``.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``wl, flux, and eflux must be one-dimensional arrays.``, ``wl, flux,
+        and eflux must have the same shape.``, ``line_wavelengths must contain at least one
+        wavelength.``, ``line_wavelengths contains non-finite values.``, ``velocity_range
+        must be greater than zero.``, ``sigma_bounds must satisfy 0 < minimum < maximum.``,
+        ``bad_pixel_mask must have the same shape as wl``, ``initial_velocity must be
+        finite``.
+    InsufficientEmissionLineDataError
+        Reported for ``f'Insufficient valid data between {w_min:.2f} and {w_max:.2f}
+        Angstrom.'``, ``eflux does not contain positive uncertainties.``, ``f'No valid data
+        around the line at {rest_wl:.2f} Angstrom.'``.
     """
 
     # --------------------------------------------------------------
@@ -591,7 +679,29 @@ __indices_sky_ = {
 
 
 class scatter():
+    """Draw a scatter plot with marker size in data units.
+
+    The wrapper connects a resize callback to update marker areas when the axes resize.
+    """
     def __init__(self,x,y,ax,size=1,**kwargs):
+        """Create the scatter artist and register its resize callback.
+
+        The wrapper saves the figure, axes and data-unit marker size.
+
+        Parameters
+        ----------
+        x : array-like
+            Horizontal data coordinates of the markers.
+        y : array-like
+            Vertical data coordinates of the markers.
+        ax : matplotlib.axes.Axes
+            Axes on which the markers are drawn.
+        size : float
+            Marker diameter in data units of the y axis (e.g. the fiber diameter in a map). Defaults
+            to ``1``.
+        **kwargs : dict
+            Extra keyword arguments forwarded by this routine.
+        """
         self.n = len(x)
         self.ax = ax
         self.ax.figure.canvas.draw()
@@ -602,6 +712,15 @@ class scatter():
         self.cid = ax.figure.canvas.mpl_connect('draw_event', self._resize)
 
     def _resize(self,event=None):
+        """Convert the current data-unit marker size to display area.
+
+        Updates the saved scatter artist and schedules a redraw.
+
+        Parameters
+        ----------
+        event : matplotlib.backend_bases.DrawEvent or None
+            Draw event that triggered the update (unused). Defaults to ``None``.
+        """
         ppd=72./self.ax.figure.dpi
         trans = self.ax.transData.transform
         s =  ((trans((1,self.size_data))-trans((0,0)))*ppd)[1]
@@ -611,6 +730,10 @@ class scatter():
             self._redraw_later()
 
     def _redraw_later(self):
+        """Schedule an idle redraw on a single-shot timer.
+
+        Invoked by the resize callback's timer.
+        """
         self.timer = self.ax.figure.canvas.new_timer(interval=10)
         self.timer.single_shot = True
         self.timer.add_callback(lambda : self.ax.figure.canvas.draw_idle())
@@ -619,14 +742,60 @@ class scatter():
 
 
 def gamma_scale(flux,gamma):
+    """Apply a signed power transform to flux.
+
+    Used by the spectrum plotting routines of this module to compress the dynamic range of the
+    plotted flux while keeping its sign: sign(flux) × abs(flux)**gamma. Zero flux gives NaN.
+
+    Parameters
+    ----------
+    flux : array-like
+        Flux density in the working units of the fit.
+    gamma : float
+        Exponent applied to the absolute flux (e.g. 0.5).
+
+    Returns
+    -------
+    numpy.ndarray or float
+        Signed power-scaled flux, same shape as ``flux``.
+    """
     return (flux/np.abs(flux))*(np.abs(flux))**gamma
 
 def gamma_scale_abs(flux,gamma):
+    """Apply a power transform to the magnitude of flux.
+
+    Unsigned variant of ``gamma_scale`` (abs(flux)**gamma). Not called within lvmdap.
+
+    Parameters
+    ----------
+    flux : array-like
+        Flux density in the working units of the fit.
+    gamma : float
+        Exponent applied to the absolute flux.
+
+    Returns
+    -------
+    numpy.ndarray or float
+        ``abs(flux) ** gamma``, same shape as ``flux``.
+    """
     return (np.abs(flux))**gamma
 
 def my_medfilt (x, k):
-    """Apply a length-k median filter to a 1D array x.
-    Boundaries are extended by repeating endpoints.
+    """Apply a length-k median filter to a 1D array x. Boundaries are extended by repeating endpoints.
+
+    Simple running median used by legacy code; not called within lvmdap.
+
+    Parameters
+    ----------
+    x : numpy.ndarray, shape (n,)
+        One-dimensional array to filter.
+    k : int
+        Odd window length in samples.
+
+    Returns
+    -------
+    numpy.ndarray, shape (n,)
+        Median of the ``k`` samples centred on each element.
     """
     import numpy as np
 
@@ -646,8 +815,21 @@ def my_medfilt (x, k):
 
 
 def my_meanfilt (x, k):
-    """Apply a length-k mean filter to a 1D array x.
-    Boundaries are extended by repeating endpoints.
+    """Apply a length-k mean filter to a 1D array x. Boundaries are extended by repeating endpoints.
+
+    Simple running mean used by legacy code; not called within lvmdap.
+
+    Parameters
+    ----------
+    x : numpy.ndarray, shape (n,)
+        One-dimensional array to filter.
+    k : int
+        Odd window length in samples.
+
+    Returns
+    -------
+    numpy.ndarray, shape (n,)
+        Mean of the ``k`` samples centred on each element.
     """
     
     import numpy as np
@@ -668,6 +850,27 @@ def my_meanfilt (x, k):
 
 def replace_nan_inf_with_adjacent_avg(arr):
     # Ensure the input is a numpy array of floats
+    """Replace nonfinite cells with an average of finite surrounding cells.
+
+    Used only by archival ``_cmdline`` scripts (e.g. ``dap.back.py``) to fill non-finite RSS values
+    with the mean of the finite values in a 5 × 7 neighbourhood (fiber × wavelength). The current
+    DAP uses ``repair_masked_rss_spectra`` instead.
+
+    Parameters
+    ----------
+    arr : array-like, shape (n_fiber, n_wave)
+        RSS flux or error array.
+
+    Returns
+    -------
+    numpy.ndarray
+        Floating array of the same shape. A missing cell stays NaN if its neighborhood has
+        no finite samples.
+
+    Notes
+    -----
+    May modify ``arr`` in place.
+    """
     arr = np.array(arr, dtype=float)
 
     # Define a kernel for convolution (4-connected neighbors)
@@ -705,14 +908,43 @@ def replace_nan_inf_with_adjacent_avg(arr):
 def repair_masked_rss_spectra(flux, eflux, bad_pixels, error_inflation=1e6):
     """Repair RSS values but keep original bad-pixel map separate.
 
-    Each flagged pixel is replaced by linear interpolation along its fiber's
-    wavelength coordinate (pixel index). Bad pixels are never interpolation
-    anchors. Full-invalid fibers use a cross-fiber median fallback, retaining
-    enormous errors and their original mask for downstream exclusion.
+    Each flagged pixel is replaced by linear interpolation along its fiber's wavelength coordinate
+    (pixel index). Bad pixels are never interpolation anchors. Full-invalid fibers use a cross-fiber
+    median fallback, retaining enormous errors and their original mask for downstream exclusion.
 
-    Interpolated flux is ONLY for numerical continuity; it is not a measurement.
-    Thus the returned error at masked pixels is inflated to suppress their
-    statistical weight in models which cannot ingest a pixel mask directly.
+    Interpolated flux is ONLY for numerical continuity; it is not a measurement. Thus the returned
+    error at masked pixels is inflated to suppress their statistical weight in models which cannot
+    ingest a pixel mask directly.
+
+    Parameters
+    ----------
+    flux : array-like
+        Flux density in the working units of the fit.
+    eflux : array-like
+        One-sigma error aligned with the flux samples, in the same flux-density units.
+    bad_pixels : array-like of bool
+        Mask on the flux grid, with True for excluded samples.
+    error_inflation : float
+        Factor by which the error of a repaired pixel is set above the larger of its local and
+        median error, so that the repaired value carries effectively zero weight in any fit.
+        Defaults to ``1000000.0``.
+
+    Returns
+    -------
+    flux : numpy.ndarray, shape (n_fiber, n_wave)
+        Copy of the flux with bad pixels replaced by linear interpolation along wavelength.
+    eflux : numpy.ndarray, shape (n_fiber, n_wave)
+        Copy of the errors with bad pixels inflated by ``error_inflation``.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``flux, eflux, bad_pixels must have identical 2D shapes``.
+
+    Notes
+    -----
+    The input arrays are copied and not modified. The bad-pixel map is not changed: downstream
+    statistics must still exclude these pixels through the mask.
     """
     flux = np.asarray(flux, dtype=float).copy()
     eflux = np.asarray(eflux, dtype=float).copy()
@@ -760,11 +992,44 @@ def repair_masked_rss_spectra(flux, eflux, bad_pixels, error_inflation=1e6):
 
 
 def nanaverage(A,weights,axis):
+    """Compute a weighted average on finite values.
+
+    Used by ``create_integrated_spectra`` for the Halpha-weighted integrated spectrum: a weighted
+    mean that ignores NaN values of ``A`` in both the sum and the normalization.
+
+    Parameters
+    ----------
+    A : numpy.ndarray
+        Data values; NaN entries are ignored.
+    weights : numpy.ndarray, broadcastable to ``A``
+        Non-negative weights.
+    axis : int
+        Axis over which to average.
+
+    Returns
+    -------
+    numpy.ndarray
+        sum(A × w) / sum(w) over the non-NaN entries along ``axis``.
+    """
     return np.nansum(A*weights,axis=axis)/((~np.isnan(A))*weights).sum(axis=axis)
 
         
 def _sky_map_aspect(dec):
-    """Convert RA coordinate degrees to projected angular degrees."""
+    """Convert RA coordinate degrees to projected angular degrees.
+
+    Used by ``map_plot_DAP`` and ``map_plot_DAP_rgb`` so that an RA-Dec fiber map has equal angular
+    scales on both axes: one degree of RA spans 1/cos(Dec) times the height of one degree of Dec.
+
+    Parameters
+    ----------
+    dec : float or array-like
+        Declination in degrees.
+
+    Returns
+    -------
+    float
+        Axes aspect ratio 1/cos(median Dec), or 1.0 when no declination is finite.
+    """
     finite = dec[np.isfinite(dec)]
     if not finite.size:
         return 1.0
@@ -772,7 +1037,24 @@ def _sky_map_aspect(dec):
 
 
 def _map_display_limits(values):
-    """Use central percentiles, with a finite interval for constant maps."""
+    """Use central percentiles, with a finite interval for constant maps.
+
+    Used by ``map_plot_DAP`` when no explicit colour limits are given: takes the 2nd and 98th
+    percentiles of the plotted values and widens a constant map by 1 percent so the colour scale is
+    never empty.
+
+    Parameters
+    ----------
+    values : numpy.ndarray
+        Finite values of the fibers shown in the map.
+
+    Returns
+    -------
+    lo : float
+        Lower colour limit.
+    hi : float
+        Upper colour limit.
+    """
     lo, hi = np.percentile(values, (2, 98))
     if lo == hi:
         padding = (abs(lo) or 1.0) * 0.01
@@ -785,6 +1067,52 @@ def map_plot_DAP(tab_DAP,line='flux_Halpha_6562.85', \
                  cmap='Spectral', fsize=5, figs_dir='.',fig_type='png',\
                  gamma=1.0, sf=1.0, tab_pt=None):
 
+    """Draw a fiber map for one DAP measurement column.
+
+    Called by ``dap.py`` at the end of a run to draw the fiber maps listed in the YAML (e.g. Halpha
+    flux, velocities). Each fiber is drawn as a circle with the LVM fiber diameter (35.6 arcsec ×
+    ``sf``) at its RA and Dec.
+
+    Parameters
+    ----------
+    tab_DAP : astropy.table.Table
+        Per-fiber DAP table with ``ra``, ``dec`` and the column to be mapped.
+    line : str
+        Name of the column to map. Defaults to ``'flux_Halpha_6562.85'``.
+    vmin : float
+        Lower colour limit; when equal to ``vmax`` both limits are set from the 2nd-98th
+        percentiles. Defaults to ``0``.
+    vmax : float
+        Upper colour limit. Defaults to ``0``.
+    title : str or None
+        Colour-bar label; ``None`` uses ``line`` with underscores replaced by spaces. Defaults
+        to ``None``.
+    filename : str
+        Output file name without directory or extension. Defaults to ``'junk'``.
+    cmap : str
+        Matplotlib colour map name. Defaults to ``'Spectral'``.
+    fsize : float
+        Figure width and height in inches. Defaults to ``5``.
+    figs_dir : str
+        Output directory. Defaults to ``'.'``.
+    fig_type : str
+        Image format and file extension. Defaults to ``'png'``.
+    gamma : float
+        Exponent of the power-law colour normalization (1 = linear). Defaults to ``1.0``.
+    sf : float
+        Scale factor applied to the plotted fiber diameter of 35.6 arcsec. Defaults to ``1.0``.
+    tab_pt : astropy.table.Table
+        Pointing table aligned with the input data rows. Defaults to ``None``.
+
+    Returns
+    -------
+    None
+        This routine returns no value.
+
+    Notes
+    -----
+    Writes ``<figs_dir>/<filename>.<fig_type>``.
+    """
     rc.update({'font.size': 19,\
                'font.weight': 900,\
                'text.usetex': False,\
@@ -856,6 +1184,61 @@ def map_plot_DAP_rgb(tab_DAP,\
                 fsize=5, figs_dir='.',fig_type='png',\
                      gamma=1.0, sf=1.0, tab_pt=None,fs=18, equal=True):
 
+    """Draw an RGB map from three DAP measurements.
+
+    Called by ``dap.py`` to draw a three-colour fiber map (by default [N II] 6583, Halpha and [O
+    III] 5007 fluxes in red, green and blue). Each channel is multiplied by its ``rgb_scale``,
+    scaled between ``vmin`` and ``vmax``, clipped to [0, 1] and raised to ``gamma``. The map is
+    skipped (nothing written) when no channel has positive flux.
+
+    Parameters
+    ----------
+    tab_DAP : astropy.table.Table
+        Per-fiber DAP table with ``ra``, ``dec`` and the three columns of ``rgb_key``.
+    rgb_key : tuple of str
+        Column names used for the red, green and blue channels. Defaults to
+        ``('flux_pe_6583.45', 'flux_pe_6562.85', 'flux_pe_5006.84')``.
+    rgb_scale : tuple of float
+        Multiplicative factor applied to each channel before scaling. Defaults to ``(1.0, 1.0,
+        1.0)``.
+    vmin : float
+        Lower flux limit common to the three channels; when equal to ``vmax`` the limits are 0
+        and the 98th percentile of the positive fluxes. Defaults to ``0``.
+    vmax : float
+        Upper flux limit. Defaults to ``0``.
+    titles : tuple of str
+        Labels of the three channels, written in red, green and blue. Defaults to ``('r', 'g',
+        'b')``.
+    filename : str
+        Output file name without directory or extension. Defaults to ``'junk'``.
+    fsize : float
+        Figure width in inches (height is 0.95 times this); also scales the font size. Defaults
+        to ``5``.
+    figs_dir : str
+        Output directory. Defaults to ``'.'``.
+    fig_type : str
+        Image format and file extension. Defaults to ``'png'``.
+    gamma : float
+        Exponent applied to the scaled channel values (1 = linear). Defaults to ``1.0``.
+    sf : float
+        Scale factor applied to the plotted fiber diameter of 35.6 arcsec. Defaults to ``1.0``.
+    tab_pt : astropy.table.Table
+        Pointing table aligned with the input data rows. Defaults to ``None``.
+    fs : float
+        Base font size for ``fsize = 5``. Defaults to ``18``.
+    equal : bool
+        If True, use equal angular scales on both axes (aspect 1/cos(Dec)). Defaults to
+        ``True``.
+
+    Returns
+    -------
+    None
+        This routine returns no value.
+
+    Notes
+    -----
+    Writes ``<figs_dir>/<filename>.<fig_type>`` unless the map is skipped.
+    """
     rc.update({'font.size': fs*fsize/5,\
                'font.weight': 900,\
                'text.usetex': False,\
@@ -925,8 +1308,10 @@ def map_plot_DAP_rgb(tab_DAP,\
     
     
 def list_columns(obj, cols=4, columnwise=True, gap=2):
-    """
-    Print the given list in evenly-spaced columns.
+    """Print the given list in evenly-spaced columns.
+
+    Used by ``read_DAP_file`` and similar helpers with ``verbose`` to print the column names of the
+    DAP tables compactly.
 
     Parameters
     ----------
@@ -934,6 +1319,7 @@ def list_columns(obj, cols=4, columnwise=True, gap=2):
         The list to be printed.
     cols : int
         The number of columns in which the list should be printed.
+        Defaults to ``4``.
     columnwise : bool, default=True
         If True, the items in the list will be printed column-wise.
         If False the items in the list will be printed row-wise.
@@ -941,6 +1327,11 @@ def list_columns(obj, cols=4, columnwise=True, gap=2):
         The number of spaces that should separate the longest column
         item/s from the next column. This is the effective spacing
         between columns based on the maximum len() of the list items.
+        Defaults to ``2``.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
     """
 
     sobj = [str(item) for item in obj]
@@ -959,6 +1350,48 @@ def list_columns(obj, cols=4, columnwise=True, gap=2):
 
 def dap_indices_spec(wave__w, flux_ssp__w, res__w, redshift, n_sim, plot=0, wl_half_range=200, verbose=False,\
                       __indices__=__indices__, _INDICES_POS=_INDICES_POS_):
+    """Measure spectral indices and propagate their Monte Carlo scatter.
+
+    Measures the stellar absorption indices defined in ``__indices__`` (Lick-type indices with a
+    central band and two pseudo-continuum bands) on a redshifted model spectrum, repeating the
+    measurement on ``n_sim`` noise realizations. Not called within lvmdap.
+
+    Parameters
+    ----------
+    wave__w : array-like
+        Wavelength grid in Å, shape (n_wave,).
+    flux_ssp__w : array-like or None
+        Stellar model flux density on the same wavelength grid, shape (n_wave,).
+    res__w : numpy.ndarray, shape (n_wave,) or None
+        Per-pixel noise amplitude added (times a unit normal deviate) in each realization;
+        ``None`` uses 100 at every pixel.
+    redshift : float
+        Dimensionless redshift used to relate rest and observed wavelengths.
+    n_sim : int
+        Number of noise realizations.
+    plot : int
+        If non-zero, draw the spectrum and the index bands. Defaults to ``0``.
+    wl_half_range : float
+        Margin in Å added around the outermost index band to select the spectral range. Defaults
+        to ``200``.
+    verbose : bool
+        Enable additional diagnostic output. Defaults to ``False``.
+    __indices__ : dict
+        Index definitions: name to band limits in Å. Defaults to the module table
+        ``__indices__``.
+    _INDICES_POS : dict
+        Positions of the band limits (e.g. ``'OLb1'``, ``'OLr2'``) within each definition.
+        Defaults to ``_INDICES_POS_``.
+
+    Returns
+    -------
+    EW__ki : numpy.ndarray, shape (n_sim, n_index)
+        Index value of every realization and index.
+    med_flux : float
+        Median of the finite input fluxes.
+    std_flux : float
+        Standard deviation of the finite input fluxes.
+    """
     if plot:
         from matplotlib import use as mpl_use
         mpl_use('Agg')
@@ -1154,6 +1587,32 @@ def dap_indices_spec(wave__w, flux_ssp__w, res__w, redshift, n_sim, plot=0, wl_h
 def sky_hack_f(data, sdata, hdr, m2a=10e9, band=np.array((7238,7242,7074,7084,7194,7265))):
     #nx=hdr['NAXIS1']
     #ny=hdr['NAXIS2']
+    """Apply the configured sky-band correction to the RSS data.
+
+    Optional correction of the sky subtraction, used by ``load_LVM_rss`` when ``sky_hack`` is set:
+    for each fiber it measures the line flux in the sky band 7238-7242 Å (minus the mean of the
+    7074-7084 and 7194-7265 Å continuum bands) in both the science and sky spectra, and subtracts
+    the sky spectrum scaled by their ratio.
+
+    Parameters
+    ----------
+    data : numpy.ndarray, shape (n_fiber, n_wave)
+        Sky-subtracted science spectra.
+    sdata : numpy.ndarray, shape (n_fiber, n_wave)
+        Sky spectra of the same fibers.
+    hdr : astropy.io.fits.Header
+        FITS header containing the spectral or exposure metadata.
+    m2a : float
+        Unused. Defaults to ``10000000000.0``.
+    band : numpy.ndarray of float, shape (6,)
+        Wavelength limits in Å: line band, blue continuum band and red continuum band. Defaults
+        to ``(7238, 7242, 7074, 7084, 7194, 7265)``.
+
+    Returns
+    -------
+    data_c : numpy.ndarray, shape (n_fiber, n_wave)
+        Corrected spectra.
+    """
     ny=hdu['FLUX'].data.shape[0]
     nx=hdu['FLUX'].data.shape[1]
 
@@ -1178,6 +1637,34 @@ def sky_hack_f(data, sdata, hdr, m2a=10e9, band=np.array((7238,7242,7074,7084,71
     return data_c
 
 def eline(w,W,F,D,V,dap_fwhm=2.354):
+  """Evaluate a Gaussian emission line on a sampled wavelength grid.
+
+  The rest wavelength and velocity set the observed centre, and the width and flux set
+  the profile.
+
+  Parameters
+  ----------
+  w : float or array-like
+      Observed wavelength in Å, used to sample the line profile.
+  W : float
+      Rest wavelength of the line in Å.
+  F : float
+      Integrated line flux in the working flux units.
+  D : float
+      Width parameter in Å. The routine divides it by dap_fwhm to obtain the Gaussian
+      sigma.
+  V : float
+      Line velocity in km/s, used to shift the rest wavelength.
+  dap_fwhm : float
+      Factor that converts the specified width to Gaussian sigma by division. Defaults to
+      ``2.354``.
+
+  Returns
+  -------
+  numpy.ndarray or float
+      Gaussian flux density at the input wavelengths, with the same shape as the sampling
+      grid.
+  """
   c = 299792.00
   w0 = W*(1+(V/c))
   sigma=D/dap_fwhm
@@ -1188,7 +1675,47 @@ def eline(w,W,F,D,V,dap_fwhm=2.354):
 #
 # m2a=10e9 : Pre v1.0 reduction!
 def load_LVM_rss(lvm_file, m2a=1, flux_scale=1e16, ny_range=None, sky_hack=True, nx_range=None, get_lsf=False, get_mask=False):
-    """Return the RSS from the given and LVM filename in the parsed command line arguments"""
+    """Return the RSS from the given and LVM filename in the parsed command line arguments
+
+    Called by ``load_input_data`` for LVM SFrame/CFrame files (the default input). Reads FLUX, the
+    errors (from IVAR as 1/sqrt(IVAR), or from ERR or ERROR), MASK and optionally LSF, builds the
+    wavelength grid from the header, multiplies flux and errors by the same ``flux_scale`` and
+    applies the optional row and wavelength trimming.
+
+    Parameters
+    ----------
+    lvm_file : str or pathlib.Path
+        Input LVM spectral FITS file.
+    m2a : float
+        Factor converting the header wavelength unit to Å (1 for current LVM frames). Defaults
+        to ``1``.
+    flux_scale : float
+        Factor applied to both flux and errors (1e16 gives units of 1e-16 erg/s/cm^2/Å). It is
+        reset to 1 when the median flux in pixels 5000-6000 exceeds 1e-3, i.e. the data appear
+        to be already scaled. Defaults to ``1e+16``.
+    ny_range : pair of int or None
+        Lower and upper spectrum-row indices for slicing the input. Defaults to ``None``.
+    sky_hack : bool
+        If True, try the sky correction of ``sky_hack_f`` (see its Notes). Defaults to ``True``.
+    nx_range : pair of int or None
+        Lower and upper wavelength indices for slicing the input. Defaults to ``None``.
+    get_lsf : bool
+        If True, also return the LSF extension converted from FWHM to Gaussian sigma (divided by
+        2.354), in Å. Defaults to ``False``.
+    get_mask : bool
+        If True, also return the DRP MASK extension (0 = valid). Defaults to ``False``.
+
+    Returns
+    -------
+    result : tuple
+        ``(wl, flux, eflux, hdr_flux, hdr_0)``, followed by ``LSF`` when ``get_lsf`` and
+        ``mask`` when ``get_mask``. Arrays have shape (n_fiber, n_wave); errors are absolute
+        values.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
+    """
     hdu = fits.open(lvm_file, memmap=False)
     rss_0_hdr = hdu[0].header
     rss_f_spectra = hdu['FLUX'].data
@@ -1291,7 +1818,43 @@ def load_LVM_rss(lvm_file, m2a=1, flux_scale=1e16, ny_range=None, sky_hack=True,
 
 
 def load_LVM_rss_old(lvm_file, m2a=1, flux_scale=1e16, ny_range=None, sky_hack= True,nx_range=None):
-    """Return the RSS+lsf from the given and LVM filename in the parsed command line arguments"""
+    """Return the RSS+lsf from the given and LVM filename in the parsed command line arguments
+
+    Earlier version of ``load_LVM_rss`` without the LSF and mask outputs. Not called within lvmdap.
+
+    Parameters
+    ----------
+    lvm_file : str or pathlib.Path
+        Input LVM spectral FITS file.
+    m2a : float
+        Factor converting the header wavelength unit to Å. Defaults to ``1``.
+    flux_scale : float
+        Factor applied to both flux and errors; reset to 1 when the data appear already scaled.
+        Defaults to ``1e+16``.
+    ny_range : pair of int or None
+        Lower and upper spectrum-row indices for slicing the input. Defaults to ``None``.
+    sky_hack : bool
+        If True, try the ``sky_hack_f`` correction. Defaults to ``True``.
+    nx_range : pair of int or None
+        Lower and upper wavelength indices for slicing the input. Defaults to ``None``.
+
+    Returns
+    -------
+    wl__w : numpy.ndarray, shape (n_wave,)
+        Wavelength in Å.
+    rss_f_spectra : numpy.ndarray, shape (n_fiber, n_wave)
+        Scaled flux.
+    rss_e_spectra : numpy.ndarray, shape (n_fiber, n_wave)
+        Scaled 1-sigma errors.
+    rss_f_hdr : astropy.io.fits.Header
+        FLUX header.
+    rss_0_hdr : astropy.io.fits.Header
+        Primary header.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
+    """
     hdu = fits.open(lvm_file, memmap=False)
     rss_0_hdr = hdu[0].header
     rss_f_spectra = hdu['FLUX'].data
@@ -1374,7 +1937,42 @@ def load_LVM_rss_old(lvm_file, m2a=1, flux_scale=1e16, ny_range=None, sky_hack= 
 # Load an standard LVM RSS file
 #
 def load_LVMSIM_rss(lvm_file, m2a=1, flux_scale=1e16, ny_range=None, nx_range=None):
-    """Return the RSS from the given and LVM filename in the parsed command line arguments"""
+    """Return the RSS from the given and LVM filename in the parsed command line arguments
+
+    Called by ``load_input_data`` for LVM simulator files (``--lvmsim``): reads the TARGET and ERR
+    extensions (or a constant error of 3 × the flux standard deviation when ERR is missing) and
+    scales flux and errors by the same ``flux_scale``.
+
+    Parameters
+    ----------
+    lvm_file : str or pathlib.Path
+        Input LVM spectral FITS file.
+    m2a : float
+        Factor converting the header wavelength unit to Å. Defaults to ``1``.
+    flux_scale : float
+        Factor applied to both flux and errors. Defaults to ``1e+16``.
+    ny_range : pair of int or None
+        Lower and upper spectrum-row indices for slicing the input. Defaults to ``None``.
+    nx_range : pair of int or None
+        Lower and upper wavelength indices for slicing the input. Defaults to ``None``.
+
+    Returns
+    -------
+    wl__w : numpy.ndarray, shape (n_wave,)
+        Wavelength in Å.
+    rss_f_spectra : numpy.ndarray, shape (n_fiber, n_wave)
+        Scaled flux.
+    rss_e_spectra : numpy.ndarray, shape (n_fiber, n_wave)
+        Scaled 1-sigma errors.
+    rss_f_hdr : astropy.io.fits.Header
+        TARGET header.
+    rss_0_hdr : astropy.io.fits.Header
+        Primary header.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
+    """
     hdu = fits.open(lvm_file, memmap=False)
     rss_0_hdr = hdu[0].header
     rss_f_spectra = hdu['TARGET'].data
@@ -1420,7 +2018,45 @@ def load_LVMSIM_rss(lvm_file, m2a=1, flux_scale=1e16, ny_range=None, nx_range=No
 # Load an standard LVM RSS file
 #
 def load_in_rss(lvm_file, nHDU=0, m2a=1, flux_scale=1e16, ny_range=None, nx_range=None):
-    """Return the RSS from the given and LVM filename in the parsed command line arguments"""
+    """Return the RSS from the given and LVM filename in the parsed command line arguments
+
+    Called by ``load_input_data`` for generic RSS files (``--in_rss``): flux from extension ``nHDU``
+    and errors from ERR, or, when ERR is missing, a per-fiber constant of 0.1 × the standard
+    deviation of the flux minus its 51-pixel median filter. Flux and errors are scaled by the same
+    ``flux_scale``.
+
+    Parameters
+    ----------
+    lvm_file : str or pathlib.Path
+        Input LVM spectral FITS file.
+    nHDU : int
+        Index of the extension holding the flux. Defaults to ``0``.
+    m2a : float
+        Factor converting the header wavelength unit to Å. Defaults to ``1``.
+    flux_scale : float
+        Factor applied to both flux and errors. Defaults to ``1e+16``.
+    ny_range : pair of int or None
+        Lower and upper spectrum-row indices for slicing the input. Defaults to ``None``.
+    nx_range : pair of int or None
+        Lower and upper wavelength indices for slicing the input. Defaults to ``None``.
+
+    Returns
+    -------
+    wl__w : numpy.ndarray, shape (n_wave,)
+        Wavelength in Å.
+    rss_f_spectra : numpy.ndarray, shape (n_fiber, n_wave)
+        Scaled flux.
+    rss_e_spectra : numpy.ndarray, shape (n_fiber, n_wave)
+        Scaled 1-sigma errors.
+    rss_f_hdr : astropy.io.fits.Header
+        Header of the flux extension.
+    rss_0_hdr : astropy.io.fits.Header
+        Primary header.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
+    """
     hdu = fits.open(lvm_file, memmap=False)
     rss_0_hdr = hdu[0].header
     rss_f_spectra = hdu[nHDU].data
@@ -1469,6 +2105,27 @@ PLATESCALE = 112.36748321030637
 def rotate(xx,yy,angle):
     # rotate x and y cartesian coordinates by angle (in degrees)
     # about the point (0,0)
+    """Rotate the supplied planar coordinates.
+
+    Used by ``make_radec`` to rotate focal-plane offsets by the position angle before converting
+    them to RA and Dec.
+
+    Parameters
+    ----------
+    xx : array-like
+        X coordinates.
+    yy : array-like
+        Y coordinates.
+    angle : float or None
+        Rotation angle in degrees (None = 0); the coordinates are rotated by −angle.
+
+    Returns
+    -------
+    xx1 : numpy.ndarray
+        Rotated x.
+    yy1 : numpy.ndarray
+        Rotated y.
+    """
     if (angle == None):
         angle=0.0
     theta = -1.*angle * np.pi / 180. # in radians
@@ -1477,6 +2134,33 @@ def rotate(xx,yy,angle):
     return xx1, yy1
 
 def make_radec(xx0,yy0,ra,dec,pa):
+    """Transform focal-plane offsets into sky coordinates.
+
+    Used by ``read_PT`` (and the diagnostic ``read_file``) when SLITMAP has no fiber coordinates:
+    focal-plane positions in mm are rotated by the position angle, converted to arcsec with the LVM
+    plate scale of 112.367 arcsec/mm and added to the pointing centre, with the RA offset divided by
+    cos(Dec).
+
+    Parameters
+    ----------
+    xx0 : array-like
+        Fiber x positions in the focal plane in mm (SLITMAP ``xpmm``).
+    yy0 : array-like
+        Fiber y positions in mm (SLITMAP ``ypmm``).
+    ra : float or array-like
+        Right ascension in degrees.
+    dec : float or array-like
+        Declination in degrees.
+    pa : float or None
+        Position angle in degrees (None = 0).
+
+    Returns
+    -------
+    ra_fib : array-like
+        Fiber right ascension in degrees.
+    dec_fib : array-like
+        Fiber declination in degrees.
+    """
     PLATESCALE = 112.36748321030637
     if (pa == None):
         pa = 0.0
@@ -1493,6 +2177,33 @@ def make_radec(xx0,yy0,ra,dec,pa):
 def make_line(wave, r1, sci, wl_shift_vel, whichone):
 
     # Halpha
+    """Extract an emission-band map from the science spectra.
+
+    Quick-look band sums used by ``read_file`` for diagnostic maps; not part of the DAP
+    measurements. Each quantity is the sum of the spectra in fixed rest-frame windows shifted by
+    ``wl_shift_vel``.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    r1 : numpy.ndarray, shape (n_fiber, n_wave)
+        RSS flux.
+    sci : numpy.ndarray of bool or int
+        Selection of the science fibers to return.
+    wl_shift_vel : float
+        Velocity in km/s used to shift the windows (λ × (1 + v/3e5)).
+    whichone : str
+        Quantity to return: ``'ha'``, ``'ha_sub'`` (continuum-subtracted Halpha), ``'sii'``,
+        ``'sii_ratio'`` (6717/6731, NaN where the sum is below 10), ``'siii'``, ``'oiii'``,
+        ``'oii'``, ``'oiii4363'``, ``'nii5755'`` or ``'r_cont'``.
+
+    Returns
+    -------
+    numpy.ndarray, shape (n_selected,)
+        The requested band sum or ratio per selected fiber.
+    """
     wl_ha = (wave > 6560 + wl_shift_vel/3e5*6560) & (wave < 6570+ wl_shift_vel/3e5*6570)
     iis_ha = np.where(wl_ha)[0]
     ha = np.sum(r1[:,iis_ha],axis=1)[sci]
@@ -1596,6 +2307,23 @@ def make_line(wave, r1, sci, wl_shift_vel, whichone):
 # Routine to aveage all rows in a table
 #
 def Table_mean_rows(input_table):
+    """Average the columns of a table over its rows.
+
+    Used by archival ``_cmdline`` scripts to build a one-row pointing table for the integrated
+    spectrum: numeric columns are averaged with ``nanmean``, other columns take the first row's
+    value.
+
+    Parameters
+    ----------
+    input_table : astropy.table.Table
+        Table to average.
+
+    Returns
+    -------
+    astropy.table.Table
+        One row, with the NaN-aware mean for numeric columns and the first row value for
+        other columns.
+    """
     mean_values = {}
     for col in input_table.colnames:
         if np.issubdtype(input_table[col].dtype, np.number):
@@ -1613,6 +2341,22 @@ def Table_mean_rows(input_table):
 
 def read_tab_EL(el_file='_legacy/emission_lines_long_list.LVM'):
     # Use a wide string column: S2 silently truncates e.g. Halpha -> Ha.
+    """Read emission-line wavelengths and identifiers.
+
+    Called by ``dap.py`` to read the emission-line lists given in the YAML (``emission_lines_file``,
+    ``emission_lines_file_long``, sky lists). Each line of the file holds a wavelength in Å followed
+    by the line identifier.
+
+    Parameters
+    ----------
+    el_file : str or pathlib.Path
+        Path of the line-list file. Defaults to ``'_legacy/emission_lines_long_list.LVM'``.
+
+    Returns
+    -------
+    tab_el : astropy.table.Table
+        Columns ``id`` (str) and ``wl`` (float32, Å), in file order.
+    """
     tab_el=Table(names=('id','wl'), dtype=('U64', 'f4'))
     with open(el_file) as my_file:
         for line in my_file:
@@ -1624,6 +2368,30 @@ def read_tab_EL(el_file='_legacy/emission_lines_long_list.LVM'):
 
     
 def read_file(file_ID, mjd, whichone = 'ha', wl_shift_vel = 0., nobad=False):
+    """Read an LVM exposure and extract a selected science-line map.
+
+    Old diagnostic helper that reads ``lvmCFrame-<file_ID>.fits`` from the module-level
+    ``DIR_redux`` directory and returns fiber coordinates and a ``make_line`` quick-look quantity.
+    Not called within lvmdap.
+
+    Parameters
+    ----------
+    file_ID : str
+        Exposure number as written in the file name.
+    mjd : str
+        MJD sub-directory of ``DIR_redux``.
+    whichone : str
+        Quantity passed to ``make_line``. Defaults to ``'ha'``.
+    wl_shift_vel : float
+        Velocity in km/s used to shift the ``make_line`` windows. Defaults to ``0.0``.
+    nobad : bool
+        If True, keep only good science fibers. Defaults to ``False``.
+
+    Returns
+    -------
+    tuple
+        ``(ra_fib, dec_fib, line_flux)`` arrays for the selected fibers.
+    """
     pref = DIR_redux + (mjd) + '/'
     
     # read in the rss file
@@ -1682,6 +2450,29 @@ def read_file(file_ID, mjd, whichone = 'ha', wl_shift_vel = 0., nobad=False):
 def plotty(line_dict, vmin, vmax, title, filename, size=30):
 #    size = 30
 
+    """Plot a selected line map in sky coordinates.
+
+    Old diagnostic scatter plot of a ``read_file`` result. Not called within lvmdap.
+
+    Parameters
+    ----------
+    line_dict : dict
+        Arrays under ``'ra_fib'``, ``'dec_fib'`` and ``'line'``.
+    vmin : float
+        Lower colour limit.
+    vmax : float
+        Upper colour limit.
+    title : str
+        Plot title.
+    filename : str
+        File name without extension; written to ``figs/<filename>.png``.
+    size : float
+        Marker area in points squared. Defaults to ``30``.
+
+    Notes
+    -----
+    Writes ``figs/<filename>.png``.
+    """
     fig = plt.figure(figsize=(8,8))
 #    for dd in line_dict:
 #        d = line_dict[dd]
@@ -1706,6 +2497,28 @@ def plotty(line_dict, vmin, vmax, title, filename, size=30):
     plt.close()
 
 def read_RSS_PT(fitsfile, nobad=False, ny_range=None, exposure=666):
+    """Read pointing metadata associated with RSS rows.
+
+    Called by ``load_input_data`` for generic RSS input with a ``PT`` extension: reads it and adds
+    ``id`` (from ``fiberid`` or ``<exposure>.<row>``), ``mask`` (all True), ``fiberid`` and
+    ``exposure`` columns.
+
+    Parameters
+    ----------
+    fitsfile : str or pathlib.Path
+        RSS FITS file containing a ``PT`` extension.
+    nobad : bool
+        Unused. Defaults to ``False``.
+    ny_range : pair of int or None
+        Lower and upper spectrum-row indices for slicing the input. Defaults to ``None``.
+    exposure : int
+        Exposure number written into the ``id`` and ``exposure`` columns. Defaults to ``666``.
+
+    Returns
+    -------
+    tab : astropy.table.Table
+        Pointing table, one row per RSS row (after ``ny_range``).
+    """
     rsshdu = fits.open(fitsfile)
     hdr = rsshdu[0].header
     hdr['exposure']=exposure
@@ -1728,6 +2541,29 @@ def read_RSS_PT(fitsfile, nobad=False, ny_range=None, exposure=666):
 
 
 def read_MaStar_PT(fitsfile, agcam_coadd, nobad=False, ny_range=None, exposure=666):
+    """Build pointing metadata for MaStar-format input.
+
+    Called by ``load_input_data`` for MaStar-format input: builds the pointing table from the
+    ``CATALOGUE`` extension.
+
+    Parameters
+    ----------
+    fitsfile : str or pathlib.Path
+        Input FITS file containing a ``CATALOGUE`` extension.
+    agcam_coadd : str
+        Unused (callers pass ``'none'``).
+    nobad : bool
+        Unused. Defaults to ``False``.
+    ny_range : pair of int or None
+        Lower and upper spectrum-row indices for slicing the input. Defaults to ``None``.
+    exposure : int
+        Exposure number written into the ``id`` and ``exposure`` columns. Defaults to ``666``.
+
+    Returns
+    -------
+    tab : astropy.table.Table
+        Pointing table with ``id``, ``ra``, ``dec``, ``mask``, ``fiberid`` and ``exposure``.
+    """
     rsshdu = fits.open(fitsfile)
 
     hdr = rsshdu[0].header
@@ -1750,6 +2586,29 @@ def read_MaStar_PT(fitsfile, agcam_coadd, nobad=False, ny_range=None, exposure=6
     
 
 def read_LVMSIM_PT(fitsfile, agcam_coadd, nobad=False, ny_range=None, exposure=666):
+    """Build the pointing table for simulated LVM spectra.
+
+    Called by ``load_input_data`` for LVM simulator files: builds the pointing table from the
+    ``FIBERID`` extension and the RA/DEC of the primary header.
+
+    Parameters
+    ----------
+    fitsfile : str or pathlib.Path
+        Simulator FITS file.
+    agcam_coadd : str
+        Unused (callers pass ``'none'``).
+    nobad : bool
+        Unused. Defaults to ``False``.
+    ny_range : pair of int or None
+        Lower and upper spectrum-row indices for slicing the input. Defaults to ``None``.
+    exposure : int
+        Exposure number written into the ``id`` and ``exposure`` columns. Defaults to ``666``.
+
+    Returns
+    -------
+    tab : astropy.table.Table
+        Pointing table with ``id``, ``ra``, ``dec``, ``mask``, ``fiberid`` and ``exposure``.
+    """
     rsshdu = fits.open(fitsfile)
 
     hdr = rsshdu[0].header
@@ -1780,6 +2639,32 @@ def read_LVMSIM_PT(fitsfile, agcam_coadd, nobad=False, ny_range=None, exposure=6
     
 
 def read_PT(fitsfile, agcam_coadd, nobad=False, ny_range=None):
+    """Read science-fiber pointing metadata from a native exposure.
+
+    Called by ``load_input_data`` for LVM SFrame/CFrame files. Builds the pointing table (PT) from
+    SLITMAP: fiber RA/Dec from its ``ra``/``dec`` or ``fib_ra``/``fib_dec`` columns or, failing
+    that, from ``xpmm``/``ypmm`` with ``make_radec`` and the pointing centre (guide-camera coadd WCS
+    if given, else ``POSCIRA``/``POSCIDE``/``POSCIPA``).
+
+    Parameters
+    ----------
+    fitsfile : str or pathlib.Path
+        LVM frame with a ``SLITMAP`` extension.
+    agcam_coadd : str
+        Path of a guide-camera coadd whose WCS gives the pointing centre and PA; a non-existing
+        path (callers pass ``'none'``) uses the header keywords.
+    nobad : bool
+        If True, only good science fibers (``targettype == 'science'`` and ``fibstatus == 0``)
+        are kept. Defaults to ``False``.
+    ny_range : pair of int or None
+        Lower and upper spectrum-row indices for slicing the input. Defaults to ``None``.
+
+    Returns
+    -------
+    tab : astropy.table.Table
+        Columns ``id`` (``'<exposure>.<fiberid>'``), ``ra``, ``dec`` (degrees), ``mask`` (True
+        for good science fibers), ``fiberid`` and ``exposure``, after ``ny_range``.
+    """
     rsshdu = fits.open(fitsfile)
 
     hdr = rsshdu[0].header
@@ -1842,14 +2727,27 @@ def read_PT(fitsfile, agcam_coadd, nobad=False, ny_range=None):
 
 
 def rsp_print_header(filename,wavenorm=None):
+    """Writes the main output file header.
+
+    Legacy writer of the commented column list of the RSP text output (minimum chi-square,
+    luminosity- and mass-weighted ages and metallicities, Av, redshift, dispersion, ...). Not called
+    within lvmdap.
+
+    Parameters
+    ----------
+    filename : str
+        Output filename.
+
+    wavenorm : float or None
+        Normalization wavelength in Å written in the ``# WAVE_NORM`` line (written as ``None``
+        when not given). Defaults to ``None``.
+
+    Notes
+    -----
+    Copied from a ``StellarSynthesis`` method: it refers to ``self.filename`` and
+    ``self.filename_nl_fit``, which do not exist in this module-level function, so a call raises
+    ``NameError``. Not called within lvmdap.
     """
-        Writes the main output file header.
-    
-        Parameters
-        ----------
-        filename : str
-            Output filename.
-        """
     if isinstance(filename, io.TextIOWrapper):
         f_outfile = filename
     else:
@@ -1893,6 +2791,54 @@ def plot_spec_simple(dir='output/',file='output.m_lvmSCFrame-00006109.fits.gz',\
               x_min=3600,x_max=9400,y_min=-0.2,y_max=2,text='',\
               file_ssp = 'output/m_lvmSCFrame-00006109',no_st=False,no_model=False,log=False,\
              id_lines=None,output='junk.pdf',figsize=(22,12)):
+    """Plot integrated observed and model spectra.
+
+    The diagnostic uses the configured model planes, wavelength range and output path.
+
+    Parameters
+    ----------
+    dir : str
+        Directory prepended to ``file``. Defaults to ``'output/'``.
+    file : str
+        MODEL FITS file (planes: observed, stellar, joint model, ...) inside ``dir``. Defaults
+        to ``'output.m_lvmSCFrame-00006109.fits.gz'``.
+    name : str
+        Unused. Defaults to ``'none'``.
+    cmap : matplotlib colormap or None
+        Colour map; ``None`` builds ``vel_map_CLC()``. Not used by the plotted curves. Defaults
+        to ``None``.
+    x_min : float
+        Lower wavelength limit of the plot in Å. Defaults to ``3600``.
+    x_max : float
+        Upper wavelength limit of the plot in Å. Defaults to ``9400``.
+    y_min : float
+        Lower flux limit (flux normalized to the median of the central 10 percent of pixels).
+        Defaults to ``-0.2``.
+    y_max : float
+        Upper flux limit in the same normalized units. Defaults to ``2``.
+    text : str
+        Label written in the upper left of the main panel. Defaults to ``''``.
+    file_ssp : str
+        Legacy RSP text output read with ``read_rsp``. Defaults to
+        ``'output/m_lvmSCFrame-00006109'``.
+    no_st : bool
+        If True, do not draw the observed spectrum. Defaults to ``False``.
+    no_model : bool
+        If True, do not draw the model curves. Defaults to ``False``.
+    log : bool
+        If True, use a logarithmic flux axis. Defaults to ``False``.
+    id_lines : astropy.table.Table or None
+        Lines (``wl`` in Å, ``id``) to label inside the plotted range. Defaults to ``None``.
+    output : str
+        Output figure path (format from its extension). Defaults to ``'junk.pdf'``.
+    figsize : tuple of float
+        Figure size in inches. Defaults to ``(22, 12)``.
+
+    Notes
+    -----
+    Writes the figure to ``output``. Legacy plotting helper: not called by the current DAP (only by
+    archival ``_cmdline`` scripts or interactively).
+    """
     tab_SSP=read_rsp(file_ssp)
     
     if (cmap==None):
@@ -2009,6 +2955,54 @@ def plot_spectra_simple(dir='output/',file='output.m_lvmSCFrame-00006109.fits.gz
               x_min=3600,x_max=9400,y_min=-0.2,y_max=2,text='',\
               file_ssp = 'output/m_lvmSCFrame-00006109',no_st=False,no_model=False,log=False,\
              id_lines=None,output='junk.pdf'):
+    """Plot a selected RSS spectrum and its model.
+
+    The diagnostic selects the requested fiber row and writes a figure.
+
+    Parameters
+    ----------
+    dir : str
+        Directory prepended to ``file``. Defaults to ``'output/'``.
+    file : str
+        MODEL FITS file (planes: observed, stellar, joint model, ...) inside ``dir``. Defaults
+        to ``'output.m_lvmSCFrame-00006109.fits.gz'``.
+    n_sp : int
+        Row (fiber) of the RSS MODEL file and of the RSP table to plot. Defaults to ``0``.
+    name : str
+        Unused. Defaults to ``'none'``.
+    cmap : matplotlib colormap or None
+        Colour map; ``None`` builds ``vel_map_CLC()``. Not used by the plotted curves. Defaults
+        to ``None``.
+    x_min : float
+        Lower wavelength limit of the plot in Å. Defaults to ``3600``.
+    x_max : float
+        Upper wavelength limit of the plot in Å. Defaults to ``9400``.
+    y_min : float
+        Lower flux limit (flux normalized to the median of the central 10 percent of pixels).
+        Defaults to ``-0.2``.
+    y_max : float
+        Upper flux limit in the same normalized units. Defaults to ``2``.
+    text : str
+        Label written in the upper left of the main panel. Defaults to ``''``.
+    file_ssp : str
+        Legacy RSP text output read with ``read_rsp``. Defaults to
+        ``'output/m_lvmSCFrame-00006109'``.
+    no_st : bool
+        If True, do not draw the observed spectrum. Defaults to ``False``.
+    no_model : bool
+        If True, do not draw the model curves. Defaults to ``False``.
+    log : bool
+        If True, use a logarithmic flux axis. Defaults to ``False``.
+    id_lines : astropy.table.Table or None
+        Lines (``wl`` in Å, ``id``) to label inside the plotted range. Defaults to ``None``.
+    output : str
+        Output figure path (format from its extension). Defaults to ``'junk.pdf'``.
+
+    Notes
+    -----
+    Writes the figure to ``output``. Legacy plotting helper: not called by the current DAP (only by
+    archival ``_cmdline`` scripts or interactively).
+    """
     tab_SSP_RSS=read_rsp(file_ssp)
     tab_SSP=tab_SSP_RSS[n_sp]
     if (cmap==None):
@@ -2118,6 +3112,21 @@ def plot_spectra_simple(dir='output/',file='output.m_lvmSCFrame-00006109.fits.gz
     plt.close(fig)
 
 def read_rsp(file_ssp = 'output/m_lvmSCFrame-00006109'):
+    """Read the stellar population fit summary.
+
+    Used by the legacy plotting helpers to read the comma-separated RSP text output, taking the
+    column names from its commented header (``header_columns_space``).
+
+    Parameters
+    ----------
+    file_ssp : str
+        Path of the RSP text output. Defaults to ``'output/m_lvmSCFrame-00006109'``.
+
+    Returns
+    -------
+    tab_SSP : astropy.table.Table
+        One row per fitted spectrum; ``BAD`` entries become NaN.
+    """
     col_SSP=header_columns_space(file_ssp,2)
     tab_SSP=ascii.read(file_ssp, delimiter=',', guess=True, comment='\s*#', names=col_SSP,\
                        fill_values=[('BAD', np.nan)])
@@ -2127,6 +3136,22 @@ def read_rsp(file_ssp = 'output/m_lvmSCFrame-00006109'):
 #list_columns(tab_SSP.columns)
 
 def header_columns_space(filename,column):
+    """Extract a column token from comment-header lines.
+
+    The returned strings provide labels for legacy text products.
+
+    Parameters
+    ----------
+    filename : str
+        Text file with ``# (n) NAME ...`` comment lines.
+    column : int
+        Index of the whitespace-separated token in each comment line used as the column name.
+
+    Returns
+    -------
+    col_NAME_NEW : list of str
+        Column names in header order.
+    """
     COMMENT_CHAR = '#'
     col_NAME = []
     with open(filename, 'r') as td:
@@ -2153,6 +3178,22 @@ def header_columns_space(filename,column):
 
 
 def read_coeffs_RSP(coeffs_file='output_dap/dap-4-00006109.coeffs.txt'):
+    """Read template coefficients from the legacy RSP text product.
+
+    Used by archival ``_cmdline`` scripts and ``sim_spec_rsp`` to read the legacy ``.coeffs.txt``
+    output of the RSP fit into a table.
+
+    Parameters
+    ----------
+    coeffs_file : str
+        Path of the coefficients text file. Defaults to
+        ``'output_dap/dap-4-00006109.coeffs.txt'``.
+
+    Returns
+    -------
+    tab : astropy.table.Table
+        Template coefficients, one row per template and fiber, with an ``id_fib`` column.
+    """
     COMMENT_CHAR = '#'
     tab=Table()
     nfb=0
@@ -2187,6 +3228,22 @@ def read_coeffs_RSP(coeffs_file='output_dap/dap-4-00006109.coeffs.txt'):
     return(tab)
 
 def read_elines_RSP(elines_file='output_dap/dap-4-00006109.elines.txt'):
+    """Read emission-line results from the legacy RSP text product.
+
+    Used by archival ``_cmdline`` scripts and ``sim_spec_rsp`` to read the legacy ``.elines.txt``
+    FIT3D emission-line output into a table.
+
+    Parameters
+    ----------
+    elines_file : str
+        Path of the emission-line text file. Defaults to
+        ``'output_dap/dap-4-00006109.elines.txt'``.
+
+    Returns
+    -------
+    tab : astropy.table.Table
+        One row per fitted line component, with an ``id_fib`` column.
+    """
     COMMENT_CHAR = '#'
     tab=Table()
     nfb=0
@@ -2231,6 +3288,82 @@ def plot_spec(dir='output/',file='output.m_lvmSCFrame-00006109.fits.gz',\
               id_lines=None,output='junk.pdf',c_map='carlos',do_legend=True, insets=None,y0_d=0.5,y1_d=2.5,plot_el=False,tab_el=None,
               colors_in=['black','red','deepskyblue','blue','gold','forestgreen'],plot_res=False,show_scale=True,n_ord=11,figsize=(19,6)):
 
+    """Plot the integrated observed spectrum and fit components.
+
+    The diagnostic can show residuals and line-identification insets on the fitted wavelength grid.
+
+    Parameters
+    ----------
+    dir : str
+        Directory prepended to ``file``. Defaults to ``'output/'``.
+    file : str
+        MODEL FITS file (planes: observed, stellar, joint model, ...) inside ``dir``. Defaults
+        to ``'output.m_lvmSCFrame-00006109.fits.gz'``.
+    name : str
+        Unused. Defaults to ``'none'``.
+    cmap : matplotlib colormap or None
+        Colour map; ``None`` builds ``vel_map_CLC()``. Not used by the plotted curves. Defaults
+        to ``None``.
+    x_min : float
+        Lower wavelength limit of the plot in Å. Defaults to ``3600``.
+    x_max : float
+        Upper wavelength limit of the plot in Å. Defaults to ``9600``.
+    y_min : float
+        Lower flux limit (flux normalized to the median of the central 10 percent of pixels).
+        Defaults to ``-0.2``.
+    y_max : float
+        Upper flux limit in the same normalized units. Defaults to ``2``.
+    text : str
+        Label written in the upper left of the main panel. Defaults to ``''``.
+    file_ssp : str
+        Legacy RSP text output read with ``read_rsp``. Defaults to
+        ``'output/m_lvmSCFrame-00006109'``.
+    no_st : bool
+        If True, do not draw the observed spectrum. Defaults to ``False``.
+    no_model : bool
+        If True, do not draw the model curves. Defaults to ``False``.
+    log : bool
+        If True, use a logarithmic flux axis. Defaults to ``False``.
+    id_lines : astropy.table.Table or None
+        Lines (``wl`` in Å, ``id``) to label inside the plotted range. Defaults to ``None``.
+    output : str
+        Output figure path (format from its extension). Defaults to ``'junk.pdf'``.
+    c_map : str
+        Unused. Defaults to ``'carlos'``.
+    do_legend : bool
+        If True, draw the legend. Defaults to ``True``.
+    insets : list of sequence or None
+        Zoom insets; each item is ``(x0, y0, width, height, xmin, xmax, ymin, ymax, label)``
+        with the inset position in axes fractions and its data limits. Defaults to ``None``.
+    y0_d : float
+        Lower limit of the lower panel. Defaults to ``0.5``.
+    y1_d : float
+        Upper limit of the lower panel. Defaults to ``2.5``.
+    plot_el : bool
+        If True, mark the lines of ``tab_el`` with ticks in the main panel and the insets.
+        Defaults to ``False``.
+    tab_el : astropy.table.Table
+        Emission-line catalogue with rest-frame wavelengths in Å. Defaults to ``None``.
+    colors_in : list of str
+        Colours of the observed spectrum, stellar model, joint model, gas model, residual and
+        extra curves, in this order. Defaults to ``['black', 'red', 'deepskyblue', 'blue',
+        'gold', 'forestgreen']``.
+    plot_res : bool
+        If True, also draw the residual plane. Defaults to ``False``.
+    show_scale : bool
+        If True, plot the unscaled stellar model plane; set to False internally when the
+        polynomial rescaling fails. Defaults to ``True``.
+    n_ord : int
+        Order of the polynomial fitted to the stellar-model/observed ratio to rescale both
+        before plotting; values of 2 or less disable it. Defaults to ``11``.
+    figsize : tuple of float
+        Figure size in inches. Defaults to ``(19, 6)``.
+
+    Notes
+    -----
+    Writes the figure to ``output``. Legacy plotting helper: not called by the current DAP (only by
+    archival ``_cmdline`` scripts or interactively).
+    """
     tab_SSP=read_rsp(file_ssp)
     
     if (cmap==None):
@@ -2395,6 +3528,81 @@ def plot_spec_no_sc(dir='output/',file='output.m_lvmSCFrame-00006109.fits.gz',\
               id_lines=None,output='junk.pdf',c_map='carlos',do_legend=True, insets=None,y0_d=0.5,y1_d=2.5,plot_el=False,tab_el=None,
               colors_in=['black','red','deepskyblue','blue','gold','forestgreen'],plot_res=False,show_scale=True,n_ord=11):
 
+    """Plot an integrated spectrum and its model components.
+
+    The routine builds the configured diagnostic figure from FITS planes and optional line
+    annotations.
+
+    Parameters
+    ----------
+    dir : str
+        Directory prepended to ``file``. Defaults to ``'output/'``.
+    file : str
+        MODEL FITS file (planes: observed, stellar, joint model, ...) inside ``dir``. Defaults
+        to ``'output.m_lvmSCFrame-00006109.fits.gz'``.
+    name : str
+        Unused. Defaults to ``'none'``.
+    cmap : matplotlib colormap or None
+        Colour map; ``None`` builds ``vel_map_CLC()``. Not used by the plotted curves. Defaults
+        to ``None``.
+    x_min : float
+        Lower wavelength limit of the plot in Å. Defaults to ``3600``.
+    x_max : float
+        Upper wavelength limit of the plot in Å. Defaults to ``9600``.
+    y_min : float
+        Lower flux limit (flux normalized to the median of the central 10 percent of pixels).
+        Defaults to ``-0.2``.
+    y_max : float
+        Upper flux limit in the same normalized units. Defaults to ``2``.
+    text : str
+        Label written in the upper left of the main panel. Defaults to ``''``.
+    file_ssp : str
+        Legacy RSP text output read with ``read_rsp``. Defaults to
+        ``'output/m_lvmSCFrame-00006109'``.
+    no_st : bool
+        If True, do not draw the observed spectrum. Defaults to ``False``.
+    no_model : bool
+        If True, do not draw the model curves. Defaults to ``False``.
+    log : bool
+        If True, use a logarithmic flux axis. Defaults to ``False``.
+    id_lines : astropy.table.Table or None
+        Lines (``wl`` in Å, ``id``) to label inside the plotted range. Defaults to ``None``.
+    output : str
+        Output figure path (format from its extension). Defaults to ``'junk.pdf'``.
+    c_map : str
+        Unused. Defaults to ``'carlos'``.
+    do_legend : bool
+        If True, draw the legend. Defaults to ``True``.
+    insets : list of sequence or None
+        Zoom insets; each item is ``(x0, y0, width, height, xmin, xmax, ymin, ymax, label)``
+        with the inset position in axes fractions and its data limits. Defaults to ``None``.
+    y0_d : float
+        Lower limit of the lower panel. Defaults to ``0.5``.
+    y1_d : float
+        Upper limit of the lower panel. Defaults to ``2.5``.
+    plot_el : bool
+        If True, mark the lines of ``tab_el`` with ticks in the main panel and the insets.
+        Defaults to ``False``.
+    tab_el : astropy.table.Table
+        Emission-line catalogue with rest-frame wavelengths in Å. Defaults to ``None``.
+    colors_in : list of str
+        Colours of the observed spectrum, stellar model, joint model, gas model, residual and
+        extra curves, in this order. Defaults to ``['black', 'red', 'deepskyblue', 'blue',
+        'gold', 'forestgreen']``.
+    plot_res : bool
+        If True, also draw the residual plane. Defaults to ``False``.
+    show_scale : bool
+        If True, plot the unscaled stellar model plane; set to False internally when the
+        polynomial rescaling fails. Defaults to ``True``.
+    n_ord : int
+        Order of the polynomial fitted to the stellar-model/observed ratio to rescale both
+        before plotting; values of 2 or less disable it. Defaults to ``11``.
+
+    Notes
+    -----
+    Writes the figure to ``output``. Legacy plotting helper: not called by the current DAP (only by
+    archival ``_cmdline`` scripts or interactively).
+    """
     tab_SSP=read_rsp(file_ssp)
     
     if (cmap==None):
@@ -2557,6 +3765,80 @@ def plot_spectra(dir='output/',file='output.m_lvmSCFrame-00006109.fits.gz',n_sp=
                  #colors_in=['black','#ffc09f','#79addc','#fb6f92','#adf7b6','#ffee93']):
 #    tab_SSP_RSS=read_rsp(file_ssp)
 #    tab_SSP=tab_SSP_RSS[n_sp]
+    """Plot an individual RSS spectrum and its fit components.
+
+    Selects the spectrum by row, then plots the observed and model data in the requested windows.
+
+    Parameters
+    ----------
+    dir : str
+        Directory prepended to ``file``. Defaults to ``'output/'``.
+    file : str
+        MODEL FITS file inside ``dir``. Defaults to ``'output.m_lvmSCFrame-00006109.fits.gz'``.
+    n_sp : int
+        Row (fiber) of the RSS MODEL file to plot. Defaults to ``0``.
+    name : str
+        Unused. Defaults to ``'none'``.
+    cmap : matplotlib colormap or None
+        Colour map; ``None`` builds ``vel_map_CLC()``. Not used by the plotted curves. Defaults
+        to ``None``.
+    x_min : float
+        Lower wavelength limit of the plot in Å. Defaults to ``3600``.
+    x_max : float
+        Upper wavelength limit in Å. Defaults to ``9400``.
+    y_min : float
+        Lower flux limit of the main panel. Defaults to ``-0.2``.
+    y_max : float
+        Upper flux limit of the main panel. Defaults to ``2``.
+    text : str
+        Label written in the upper left of the main panel. Defaults to ``''``.
+    file_ssp : str
+        Unused. Defaults to ``'output/m_lvmSCFrame-00006109'``.
+    no_st : bool
+        If True, do not draw the observed spectrum. Defaults to ``False``.
+    no_model : bool
+        If True, do not draw the model curves. Defaults to ``False``.
+    log : bool
+        If True, use a logarithmic flux axis. Defaults to ``False``.
+    id_lines : astropy.table.Table or None
+        Lines (``wl`` in Å, ``id``) to label inside the plotted range. Defaults to ``None``.
+    output : str
+        Output figure path (format from its extension). Defaults to ``'junk.pdf'``.
+    c_map : str
+        Unused. Defaults to ``'carlos'``.
+    do_legend : bool
+        If True, draw the legend. Defaults to ``True``.
+    insets : sequence of sequence or None
+        Zoom insets; each item is ``(x0, y0, width, height, xmin, xmax, ymin, ymax, label)``
+        with the inset position in axes fractions, its wavelength (Å) and flux limits, and its
+        label. Defaults to ``None``.
+    y0_d : float
+        Lower limit of the lower panel. Defaults to ``0.5``.
+    y1_d : float
+        Upper limit of the lower panel. Defaults to ``2.5``.
+    plot_el : bool
+        If True, mark the lines of ``tab_el`` with ticks in the main panel and the insets.
+        Defaults to ``False``.
+    tab_el : astropy.table.Table
+        Emission-line catalogue with rest-frame wavelengths in Å. Defaults to ``None``.
+    colors_in : list of str
+        Colours of the observed spectrum, stellar model, joint model, gas model, residual and
+        extra curves, in this order. Defaults to ``['black', 'red', 'deepskyblue', 'blue',
+        'gold', 'forestgreen']``.
+    plot_res : bool
+        If True, also draw the residual. Defaults to ``False``.
+    show_scale : bool
+        If True, plot the stellar model plane without the polynomial rescaling. Defaults to
+        ``True``.
+    n_ord : int
+        Order of the polynomial fitted to the stellar-model/observed ratio used to rescale both
+        before plotting; 2 or less disables it. Defaults to ``11``.
+
+    Notes
+    -----
+    Writes the figure to ``output``. Legacy plotting helper: not called by the current DAP (only by
+    archival ``_cmdline`` scripts or interactively).
+    """
     if (cmap==None):
         color_cm_now = vel_map_CLC()
         cmap=color_cm_now
@@ -2724,6 +4006,86 @@ def plot_spec_art_working(dir='output/',file='output.m_lvmSCFrame-00006109.fits.
               colors_in=['black','red','deepskyblue','blue','gold','forestgreen'],plot_res=False,\
                   show_scale=True,n_ord=11,gamma=0.3, props=dict(facecolor='lightgrey', alpha=0.5, edgecolor='darkgrey')):
 
+    """Produce a publication-layout integrated spectrum figure.
+
+    The routine uses the configured spectral panels and label options to build the diagnostic.
+
+    Parameters
+    ----------
+    dir : str
+        Directory prepended to ``file``. Defaults to ``'output/'``.
+    file : str
+        MODEL FITS file inside ``dir``. Defaults to ``'output.m_lvmSCFrame-00006109.fits.gz'``.
+    name : str
+        Unused. Defaults to ``'none'``.
+    cmap : matplotlib colormap or None
+        Colour map; ``None`` builds ``vel_map_CLC()``. Not used by the plotted curves. Defaults
+        to ``None``.
+    x_min : float
+        Lower wavelength limit of the plot in Å. Defaults to ``3600``.
+    x_max : float
+        Upper wavelength limit in Å. Defaults to ``9600``.
+    y_min : float
+        Lower flux limit before the power scaling (the axis lower limit is sign(y_min) ×
+        abs(y_min)**gamma). Defaults to ``-0.2``.
+    y_max : float
+        Upper flux limit before the power scaling (axis limit y_max**gamma). Defaults to ``2``.
+    text : str
+        Label written in the upper left of the main panel. Defaults to ``''``.
+    file_ssp : str
+        Legacy RSP text output read with ``read_rsp``. Defaults to
+        ``'output/m_lvmSCFrame-00006109'``.
+    no_st : bool
+        If True, do not draw the observed spectrum. Defaults to ``False``.
+    no_model : bool
+        If True, do not draw the model curves. Defaults to ``False``.
+    log : bool
+        If True, use a logarithmic flux axis. Defaults to ``False``.
+    id_lines : astropy.table.Table or None
+        Lines (``wl`` in Å, ``id``) to label inside the plotted range. Defaults to ``None``.
+    output : str
+        Output figure path (format from its extension). Defaults to ``'junk.pdf'``.
+    c_map : str
+        Unused. Defaults to ``'carlos'``.
+    do_legend : bool
+        If True, draw the legend. Defaults to ``True``.
+    insets : sequence of sequence or None
+        Zoom insets; each item is ``(x0, y0, width, height, xmin, xmax, ymin, ymax, label)``
+        with the inset position in axes fractions, its wavelength (Å) and flux limits, and its
+        label. Defaults to ``None``.
+    y0_d : float
+        Lower limit of the lower panel. Defaults to ``0.5``.
+    y1_d : float
+        Upper limit of the lower panel. Defaults to ``2.5``.
+    plot_el : bool
+        If True, mark the lines of ``tab_el`` with ticks in the main panel and the insets.
+        Defaults to ``False``.
+    tab_el : astropy.table.Table
+        Emission-line catalogue with rest-frame wavelengths in Å. Defaults to ``None``.
+    colors_in : list of str
+        Colours of the observed spectrum, stellar model, joint model, gas model, residual and
+        extra curves, in this order. Defaults to ``['black', 'red', 'deepskyblue', 'blue',
+        'gold', 'forestgreen']``.
+    plot_res : bool
+        If True, also draw the residual. Defaults to ``False``.
+    show_scale : bool
+        If True, plot the stellar model plane without the polynomial rescaling. Defaults to
+        ``True``.
+    n_ord : int
+        Order of the polynomial fitted to the stellar-model/observed ratio used to rescale both
+        before plotting; 2 or less disables it. Defaults to ``11``.
+    gamma : float
+        Exponent of the signed power scaling (``gamma_scale``) applied to the plotted fluxes and
+        to the flux limits, to show faint and bright features together. Defaults to ``0.3``.
+    props : dict
+        Matplotlib ``bbox`` properties of the inset labels. Defaults to
+        ``dict(facecolor='lightgrey', alpha=0.5, edgecolor='darkgrey')``.
+
+    Notes
+    -----
+    Writes the figure to ``output``. Legacy plotting helper: not called by the current DAP (only by
+    archival ``_cmdline`` scripts or interactively).
+    """
     tab_SSP=read_rsp(file_ssp)
     
     if (cmap==None):
@@ -2910,6 +4272,88 @@ def plot_spec_art(dir='output/',file='output.m_lvmSCFrame-00006109.fits.gz',\
 
 #    tab_SSP=read_rsp(file_ssp)
     
+    """Produce a publication-layout figure from an integrated MODEL file.
+
+    The output shows the selected components with the requested wavelength insets and figure
+    styling.
+
+    Parameters
+    ----------
+    dir : str
+        Directory prepended to ``file``. Defaults to ``'output/'``.
+    file : str
+        MODEL FITS file inside ``dir``. Defaults to ``'output.m_lvmSCFrame-00006109.fits.gz'``.
+    name : str
+        Unused. Defaults to ``'none'``.
+    cmap : matplotlib colormap or None
+        Colour map; ``None`` builds ``vel_map_CLC()``. Not used by the plotted curves. Defaults
+        to ``None``.
+    x_min : float
+        Lower wavelength limit of the plot in Å. Defaults to ``3600``.
+    x_max : float
+        Upper wavelength limit in Å. Defaults to ``9600``.
+    y_min : float
+        Lower flux limit before the power scaling (the axis lower limit is sign(y_min) ×
+        abs(y_min)**gamma). Defaults to ``-0.2``.
+    y_max : float
+        Upper flux limit before the power scaling (axis limit y_max**gamma). Defaults to ``2``.
+    text : str
+        Label written in the upper left of the main panel. Defaults to ``''``.
+    file_ssp : str
+        Unused. Defaults to ``'output/m_lvmSCFrame-00006109'``.
+    no_st : bool
+        If True, do not draw the observed spectrum. Defaults to ``False``.
+    no_model : bool
+        If True, do not draw the model curves. Defaults to ``False``.
+    log : bool
+        If True, use a logarithmic flux axis. Defaults to ``False``.
+    id_lines : astropy.table.Table or None
+        Lines (``wl`` in Å, ``id``) to label inside the plotted range. Defaults to ``None``.
+    output : str
+        Output figure path (format from its extension). Defaults to ``'junk.pdf'``.
+    c_map : str
+        Unused. Defaults to ``'carlos'``.
+    do_legend : bool
+        If True, draw the legend. Defaults to ``True``.
+    insets : sequence of sequence or None
+        Zoom insets; each item is ``(x0, y0, width, height, xmin, xmax, ymin, ymax, label)``
+        with the inset position in axes fractions, its wavelength (Å) and flux limits, and its
+        label. Defaults to ``None``.
+    y0_d : float
+        Lower limit of the lower panel. Defaults to ``0.5``.
+    y1_d : float
+        Upper limit of the lower panel. Defaults to ``2.5``.
+    plot_el : bool
+        If True, mark the lines of ``tab_el`` with ticks in the main panel and the insets.
+        Defaults to ``False``.
+    tab_el : astropy.table.Table
+        Emission-line catalogue with rest-frame wavelengths in Å. Defaults to ``None``.
+    colors_in : list of str
+        Colours of the observed spectrum, stellar model, joint model, gas model, residual and
+        extra curves, in this order. Defaults to ``['black', 'red', 'deepskyblue', 'blue',
+        'gold', 'forestgreen']``.
+    plot_res : bool
+        If True, also draw the residual. Defaults to ``False``.
+    show_scale : bool
+        If True, plot the stellar model plane without the polynomial rescaling. Defaults to
+        ``True``.
+    n_ord : int
+        Order of the polynomial fitted to the stellar-model/observed ratio used to rescale both
+        before plotting; 2 or less disables it. Defaults to ``11``.
+    gamma : float
+        Exponent of the signed power scaling (``gamma_scale``) applied to the plotted fluxes and
+        to the flux limits, to show faint and bright features together. Defaults to ``0.3``.
+    props : dict
+        Matplotlib ``bbox`` properties of the inset labels. Defaults to
+        ``dict(facecolor='lightgrey', alpha=0.5, edgecolor='darkgrey')``.
+    alpha : float
+        Opacity of the model and residual curves. Defaults to ``1.0``.
+
+    Notes
+    -----
+    Writes the figure to ``output``. Legacy plotting helper: not called by the current DAP (only by
+    archival ``_cmdline`` scripts or interactively).
+    """
     if (cmap==None):
         color_cm_now = vel_map_CLC()
         cmap=color_cm_now
@@ -3109,6 +4553,94 @@ def plot_spec_art_hdu(dir='output/', hdu = None,\
                   alpha=1.0):
 
     
+    """Produce a publication-layout spectrum figure from an HDU.
+
+    Called by ``dap.py`` to draw the integrated (``output_m.<label>``) and average
+    (``output_avg.<label>``) spectrum figures: the observed spectrum, stellar model, gas model and
+    residual on a signed power-law flux scale (``gamma``), with zoom insets on key lines. The
+    5600-5850 and 7400-7800 Å intervals are shaded grey.
+
+    Parameters
+    ----------
+    dir : str
+        Unused. Defaults to ``'output/'``.
+    hdu : astropy.io.fits.HDUList or None
+        MODEL product whose primary data hold the planes (observed, stellar, joint, ...) and
+        whose header gives the wavelength solution; ``None`` returns 0 without plotting.
+        Defaults to ``None``.
+    name : str
+        Unused. Defaults to ``'none'``.
+    cmap : matplotlib colormap or None
+        Colour map; ``None`` builds ``vel_map_CLC()``. Not used by the plotted curves. Defaults
+        to ``None``.
+    x_min : float
+        Lower wavelength limit of the plot in Å. Defaults to ``3600``.
+    x_max : float
+        Upper wavelength limit in Å. Defaults to ``9600``.
+    y_min : float
+        Lower flux limit before the power scaling (the axis lower limit is sign(y_min) ×
+        abs(y_min)**gamma). Defaults to ``-0.2``.
+    y_max : float
+        Upper flux limit before the power scaling (axis limit y_max**gamma). Defaults to ``2``.
+    text : str
+        Label written in the upper left of the main panel. Defaults to ``''``.
+    no_st : bool
+        If True, do not draw the observed spectrum. Defaults to ``False``.
+    no_model : bool
+        If True, do not draw the model curves. Defaults to ``False``.
+    log : bool
+        If True, use a logarithmic flux axis. Defaults to ``False``.
+    id_lines : astropy.table.Table or None
+        Lines (``wl`` in Å, ``id``) to label inside the plotted range. Defaults to ``None``.
+    output : str
+        Output figure path (format from its extension). Defaults to ``'junk.pdf'``.
+    c_map : str
+        Unused. Defaults to ``'carlos'``.
+    do_legend : bool
+        If True, draw the legend. Defaults to ``True``.
+    insets : sequence of sequence or None
+        Zoom insets; each item is ``(x0, y0, width, height, xmin, xmax, ymin, ymax, label)``
+        with the inset position in axes fractions, its wavelength (Å) and flux limits, and its
+        label. Defaults to ``None``.
+    y0_d : float
+        Lower limit of the lower panel. Defaults to ``0.5``.
+    y1_d : float
+        Upper limit of the lower panel. Defaults to ``2.5``.
+    plot_el : bool
+        If True, mark the lines of ``tab_el`` with ticks in the main panel and the insets.
+        Defaults to ``False``.
+    tab_el : astropy.table.Table
+        Emission-line catalogue with rest-frame wavelengths in Å. Defaults to ``None``.
+    colors_in : list of str
+        Colours of the observed spectrum, stellar model, joint model, gas model, residual and
+        extra curves, in this order. Defaults to ``['black', 'red', 'deepskyblue', 'blue',
+        'gold', 'forestgreen']``.
+    plot_res : bool
+        If True, also draw the residual. Defaults to ``False``.
+    show_scale : bool
+        If True, plot the stellar model plane without the polynomial rescaling. Defaults to
+        ``True``.
+    n_ord : int
+        Order of the polynomial fitted to the stellar-model/observed ratio used to rescale both
+        before plotting; 2 or less disables it. Defaults to ``11``.
+    gamma : float
+        Exponent of the signed power scaling (``gamma_scale``) applied to the plotted fluxes and
+        to the flux limits, to show faint and bright features together. Defaults to ``0.3``.
+    props : dict
+        Matplotlib ``bbox`` properties of the inset labels. Defaults to
+        ``dict(facecolor='lightgrey', alpha=0.5, edgecolor='darkgrey')``.
+    alpha : float
+        Opacity of the model and residual curves. Defaults to ``1.0``.
+
+    Returns
+    -------
+    int or None
+        0 when ``hdu`` is None (nothing drawn); otherwise None.
+
+    Notes
+    -----
+    Writes the figure to ``output``.
+    """
     if (cmap==None):
         color_cm_now = vel_map_CLC()
         cmap=color_cm_now
@@ -3300,16 +4832,27 @@ def plot_spec_art_hdu(dir='output/', hdu = None,\
 
 
 def adaptive_smooth(data, start_width, end_width):
-    """
-    Smooth an array with a filter that adapts in size from start_width to end_width.
-    
-    Parameters:
-    - data (np.array): The input array to be smoothed.
-    - start_width (int): The width of the smoothing kernel at the beginning of the array.
-    - end_width (int): The width of the smoothing kernel at the end of the array.
-    
+    """Smooth an array with a filter that adapts in size from start_width to end_width.
+
+    Running median whose window grows linearly from ``start_width`` to ``end_width`` pixels along
+    the array; used by ``find_continuum``.
+
     Returns:
     - np.array: The smoothed array.
+
+    Parameters
+    ----------
+    data : numpy.ndarray, shape (n,)
+        Spectrum to smooth.
+    start_width : int
+        Window width in pixels at the first element.
+    end_width : int
+        Window width in pixels at the last element.
+
+    Returns
+    -------
+    smoothed_data : numpy.ndarray, shape (n,)
+        Running median.
     """
     # Create an array of kernel sizes changing linearly from start_width to end_width
     n_points = len(data)
@@ -3334,19 +4877,35 @@ def adaptive_smooth(data, start_width, end_width):
 
     
 def find_continuum(spec_s,niter=15,thresh=0.8,median_box_max=100,median_box_min=1):
-    """
-    find the continuum from a spectrum by smoothing and masking the values above
-    the smoothed version in an iterative way.
-    
-    Parameters:
-    - data (np.array): The input array from which we would like to find the continuum.
-    - niter  (int): Maximum number of iterations
-    - thresh (float): Threshold to compare the smoothed an unsmoother version
-    - median_box_max (float): Maximum size of the smoothing box
-    - median_box_min (float): Minumum size of the smoothing box    
+    """find the continuum from a spectrum by smoothing and masking the values above the smoothed
+    version in an iterative way.
+
+    Legacy pseudo-continuum estimate used by archival ``_cmdline`` scripts before the automatic
+    redshift search: pixels lying above the smoothed curve by more than ``1/thresh`` are masked and
+    interpolated over, iteratively with a shrinking window. Not used by the current DAP.
 
     Returns:
     - np.array: continuum spectrum.
+
+    Parameters
+    ----------
+    spec_s : numpy.ndarray, shape (n_wave,)
+        Input spectrum.
+    niter : int
+        Maximum number of iterations. Defaults to ``15``.
+    thresh : float
+        A pixel is kept while (smoothed / observed) exceeds this value, i.e. emission peaks
+        above the smooth curve are removed. Defaults to ``0.8``.
+    median_box_max : int
+        Initial window width in pixels; halved at each iteration. Defaults to ``100``.
+    median_box_min : int
+        Minimum window width; above 3 a final median filter of this width is applied. Defaults
+        to ``1``.
+
+    Returns
+    -------
+    spec_s_out : numpy.ndarray, shape (n_wave,)
+        Estimated continuum.
     """
     median_box=median_box_max
     spec_s_org = spec_s.copy()
@@ -3386,6 +4945,37 @@ def find_continuum(spec_s,niter=15,thresh=0.8,median_box_max=100,median_box_min=
 def find_redshift(w_peak=np.array((6548.07,6562.84)),f_peak=np.array((1,1,1)),\
                   w_ref=(6548.05,6562.85,6583.45,6678.15,6716.44,6730.82),\
                   z_min=0,z_max=0.1,d_z=0.01,ds=0.5):
+    """Search candidate redshifts by matching observed wavelengths to a line list.
+
+    Grid search used by ``spatial_gas_seed`` for the per-fiber gas seed and by
+    ``find_redshift_spec``: for each trial redshift it sums Gaussian kernels exp(-0.5 ((w_peak −
+    w_ref(1+z))/ds)²) over all peak/reference pairs and returns the redshift with the largest sum.
+
+    Parameters
+    ----------
+    w_peak : numpy.ndarray
+        Observed peak wavelengths in Å. Defaults to ``np.array((6548.07, 6562.84))``.
+    f_peak : numpy.ndarray
+        Peak fluxes (unused by the score). Defaults to ``np.array((1, 1, 1))``.
+    w_ref : sequence of float
+        Rest wavelengths in Å of the reference lines. Defaults to ``(6548.05, 6562.85, 6583.45,
+        6678.15, 6716.44, 6730.82)``.
+    z_min : float
+        Lower dimensionless redshift bound. Defaults to ``0``.
+    z_max : float
+        Upper dimensionless redshift bound. Defaults to ``0.1``.
+    d_z : float
+        Step of the redshift grid between ``z_min`` and ``z_max`` (``spatial_gas_seed`` uses 5
+        km/s / c). Defaults to ``0.01``.
+    ds : float
+        Gaussian kernel width in Å for matching a peak to a shifted reference line. Defaults to
+        ``0.5``.
+
+    Returns
+    -------
+    z : float
+        Redshift of the grid point with the highest match score.
+    """
     W_z=[]
     for z in np.arange(z_min,z_max,d_z):
         W=0
@@ -3405,6 +4995,52 @@ def find_redshift_spec(wave,spec,w_min=6500,w_max=6800,\
                        w_ref=(6548.05,6562.85,6583.45,6678.15,6716.44,6730.82),do_plot=0,\
                        z_min=0,z_max=0.1,d_z=0.01,ds=0.5):
 
+    """Detect peaks and search redshift on a selected spectral interval.
+
+    Legacy automatic redshift of archival ``_cmdline`` scripts: peaks of the normalized spectrum
+    between ``w_min`` and ``w_max`` (threshold from the noise 30-60 Å blueward of ``w_min``) are
+    matched with ``find_redshift``; when fewer than 1.5 × len(w_ref) peaks are found but more than
+    one, all references are used, with one peak only Halpha is used, otherwise ``z_min`` is
+    returned.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    spec : numpy.ndarray, shape (n_wave,)
+        Continuum-subtracted spectrum.
+    w_min : float
+        Lower limit in Å of the peak search. Defaults to ``6500``.
+    w_max : float
+        Upper limit in Å of the peak search. Defaults to ``6800``.
+    w_min_ne : float
+        Unused (lower limit of a former noise window). Defaults to ``6350``.
+    w_max_ne : float
+        Unused. Defaults to ``6500``.
+    w_ref : sequence of float
+        Rest wavelengths in Å of the reference lines. Defaults to ``(6548.05, 6562.85, 6583.45,
+        6678.15, 6716.44, 6730.82)``.
+    do_plot : int
+        If non-zero, ``peak_finder`` plots the detected peaks. Defaults to ``0``.
+    z_min : float
+        Lower dimensionless redshift bound. Defaults to ``0``.
+    z_max : float
+        Upper dimensionless redshift bound. Defaults to ``0.1``.
+    d_z : float
+        Redshift grid step passed to ``find_redshift``. Defaults to ``0.01``.
+    ds : float
+        Unused. Defaults to ``0.5``.
+
+    Returns
+    -------
+    z : float
+        Estimated redshift.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
+    """
     mask_w = (wave>w_min) & (wave<w_max)
     mask_w_b = (wave>(w_min-60)) & (wave<(w_min-30))
     mask_ne = (wave>w_min_ne) & (wave<w_max_ne)
@@ -3454,6 +5090,29 @@ def find_redshift_spec(wave,spec,w_min=6500,w_max=6800,\
 
 
 def binArray(data, axis, binstep, binsize, func=np.nanmean):
+    """Apply a reduction over successive array windows.
+
+    Used by ``auto_rsp_tools`` to bin the template fluxes along the wavelength axis (``bin_AV``) for
+    the fast dust-attenuation fit.
+
+    Parameters
+    ----------
+    data : array-like
+        Array to bin.
+    axis : int
+        Axis along which to bin.
+    binstep : int
+        Step in samples between the starts of consecutive bins.
+    binsize : int
+        Number of samples per bin.
+    func : callable
+        Reducer applied to each bin along that axis. Defaults to ``np.nanmean``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Binned array; the binned axis has length ``n // binstep``.
+    """
     data = np.array(data)
     dims = np.array(data.shape)
     argdims = np.arange(data.ndim)
@@ -3464,21 +5123,39 @@ def binArray(data, axis, binstep, binsize, func=np.nanmean):
     return data
 
 def bin1D(data,width):
+   """Compute means for consecutive blocks of a one-dimensional array.
+
+   Used by ``auto_rsp_tools`` to bin the wavelength, flux, error and ratio arrays of the spectrum
+   by ``bin_AV`` pixels for the fast dust-attenuation fit; trailing samples that do not fill a
+   block are dropped.
+
+   Parameters
+   ----------
+   data : numpy.ndarray, shape (n,)
+       Array to bin.
+   width : int
+       Number of samples per block.
+
+   Returns
+   -------
+   bindata : numpy.ndarray, shape (n // width,)
+       Mean of each complete block.
+   """
    bindata = data[:(data.size // width) * width].reshape(-1, width).mean(axis=1)
    return bindata
 
 
 
 def read_DAP_file(dap_file, verbose=False):
-    """
-    Read an LVM-DAP FITS product and return the combined per-fiber table.
+    """Read an LVM-DAP FITS product and return the combined per-fiber table.
 
-    FITS primary-header DAP_VER determines the format:
-      < 2.0.0 : legacy PT, RSP, COEFFS, PM_ELINES, NP_ELINES_{B,R,I}
-      >=2.0.0 : wide PM_ELINES_{B,R,I}; the long PM_ELINES is optional
+    The reader aligns component-tagged emission columns to the pointing table and preserves
+    stored names. It uses this layout for compact products and when the primary-header
+    ``PRODVER`` is ``2.0`` or a dotted numeric version of at least ``2.1.3``.
 
-    Component-tagged products preserve stored emission column names and
-    align all available components to the pointing table.
+    The primary-header ``DAP_VER`` controls the requirements for older products. Versions
+    below ``2.0.0`` require the long ``PM_ELINES`` extension. In the 2.x format that
+    extension is optional and distinct from the wide-band PM measurements.
 
     Optional in either legacy format: PM_KEL and ELINES_SIGMA_CHI.
     Missing DAP_VER is treated as legacy, for backwards compatibility.
@@ -3490,37 +5167,119 @@ def read_DAP_file(dap_file, verbose=False):
       COEFFS: 'n_W_rsp_<rsp index>', etc.
       NP_ELINES bands: original wide column names, including optional
       vel_w_<line> and e_vel_w_<line> cluster diagnostics.
-      New PM_ELINES bands: original wide column names ('*_pm').
+      New PM_ELINES bands: original wide column names (``*_pm``).
       Global output diagnostics: X_sq/RMS (NP), X_sq_pm/RMS_pm (PM),
       X_sq_PEK/RMS_PEK (PEK), and optional X_sq_BEST/RMS_BEST.
-      Optional GAS_SPATIAL_SEED diagnostics use the 'gas_seed_' prefix.
+      Optional GAS_SPATIAL_SEED diagnostics use the ``gas_seed_`` prefix.
       Integrated gas redshift is available in result.meta['GASZINT'] when present.
       Optional BEST_ELINES_{B,R,I} include line-by-line method provenance.
       Older files with unsuffixed PM/PEK globals are also supported.
+
+    Parameters
+    ----------
+    dap_file : str or pathlib.Path
+        DAP FITS product to read.
+    verbose : bool
+        Enable additional diagnostic output. Defaults to ``False``.
 
     Returns
     -------
     astropy.table.Table
         One row per PT fiber, with the stellar properties, spectral-line
         measurements, and SSP-template coefficients merged on 'id'.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``f'Invalid DAP_VER in primary header: {version_string!r}'``, ``PT
+        already contains HVCOR; refusing to overwrite it``.
+    KeyError
+        Reported for ``Legacy DAP product missing required PM_ELINES``,
+        ``f'DAP_VER={version_string}: missing required extension {ext}'``, ``Incomplete
+        BEST_ELINES_B/R/I extensions``.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
     """
 
     from lvmdap.production_products import compact_extension_name
 
     def renamed(tab, mapping):
+        """Rename table columns according to an alias map.
+
+        Applies the mapping only when the old column exists and the new name is free.
+
+        Parameters
+        ----------
+        tab : astropy.table.Table
+            Table whose columns are renamed in place.
+        mapping : dict of str to str
+            Old to new column names.
+
+        Returns
+        -------
+        tab : astropy.table.Table
+            The same table.
+
+        Notes
+        -----
+        May modify ``tab`` in place.
+        """
         for before, after in mapping.items():
             if before in tab.colnames and after not in tab.colnames:
                 tab.rename_column(before, after)
         return tab
 
     def text_values(col):
+        """Decode and strip text values used for FITS row matching.
+
+        Produces comparable strings from FITS byte or Unicode columns.
+
+        Parameters
+        ----------
+        col : array-like
+            Column of bytes or str values.
+
+        Returns
+        -------
+        numpy.ndarray of str
+            UTF-8 decoded, whitespace-stripped strings.
+        """
         array = np.asarray(col)
         if array.dtype.kind == 'S':
             array = np.char.decode(array, encoding='utf-8')
         return np.char.strip(array.astype(str))
 
     def right_join(left, right, extension_name):
-        """Join on id without repeated id_fib or accidental column renaming."""
+        """Join on id without repeated id_fib or accidental column renaming.
+
+        Called within ``read_DAP_file``.
+
+        Parameters
+        ----------
+        left : astropy.table.Table
+            Combined per-fiber table built so far (starting from PT).
+        right : astropy.table.Table
+            Extension table to add; must have an ``id`` column with unique values. Its repeated
+            identity columns (``id_fib``, ``fiberid``, ``ID``) are dropped when already in ``left``.
+        extension_name : str
+            Name of the extension, used in error messages.
+
+        Returns
+        -------
+        astropy.table.Table
+            Left join on ``id``: every fiber of ``left`` is kept, with masked values where ``right``
+            has no row.
+
+        Raises
+        ------
+        KeyError
+            Reported for ``f"{extension_name}: missing 'id' column"``.
+        ValueError
+            Reported for ``f'{extension_name}: duplicate fiber IDs in input'``,
+            ``f'{extension_name}: conflicting columns: {sorted(duplicates)[:10]}'``.
+        """
         if 'id' not in right.colnames:
             raise KeyError(f"{extension_name}: missing 'id' column")
 
@@ -3541,11 +5300,33 @@ def read_DAP_file(dap_file, verbose=False):
         return join(left, right, keys='id', join_type='left')
 
     def normalize_line_identifiers(tab, suffix=''):
-        """Use exactly two decimal places in NP and PM wavelength identifiers.
+        r"""Use exactly two decimal places in NP and PM wavelength identifiers.
 
-        Examples: NP 6562.85009765625 -> 6562.85;
-                  PM 3758.9_pm -> 3758.90_pm.
-        Values are unchanged; collisions are rejected instead of overwritten.
+        Examples: NP 6562.85009765625 -> 6562.85; PM 3758.9_pm -> 3758.90_pm. Values are unchanged;
+        collisions are rejected instead of overwritten.
+
+        Parameters
+        ----------
+        tab : astropy.table.Table
+            Emission-line table whose column names end in a wavelength (and suffix); renamed in
+            place.
+        suffix : str
+            Method suffix after the wavelength (``''`` for NP, ``'_pm'`` for PM). Defaults to
+            ``''``.
+
+        Returns
+        -------
+        tab : astropy.table.Table
+            The same table with wavelengths in the names written with two decimals.
+
+        Raises
+        ------
+        ValueError
+            Reported for ``f'Line wavelength-name collision: {col} -> {new}'``.
+
+        Notes
+        -----
+        May modify ``tab`` in place.
         """
         import re
         pattern = r'_(\d+(?:\.\d+)?)' + re.escape(suffix) + r'$'
@@ -3562,6 +5343,23 @@ def read_DAP_file(dap_file, verbose=False):
         return tab
 
     def emission_extension(hdus, stem):
+        """Resolve the first extension name for an emission band.
+
+        The primary name depends on the compact-product convention and available extensions.
+
+        Parameters
+        ----------
+        hdus : astropy.io.fits.HDUList
+            Open DAP product.
+        stem : str
+            Base extension name, e.g. ``'NP_ELINES_B'``.
+
+        Returns
+        -------
+        str
+            ``stem`` for non-compact products; otherwise the compact name of the first chunk of
+            component 1 (or ``<stem>_C01``).
+        """
         if not compact:
             return stem
         name = compact_extension_name(stem, 1, 1)
@@ -3570,8 +5368,37 @@ def read_DAP_file(dap_file, verbose=False):
     def read_wide_emission_band(hdus, stem, suffix='', component=1):
         """Reassemble FITS-safe chunks of an emission-line band table.
 
-        A single-extension (legacy) band is read unchanged. For a chunked
-        table, every identity column must match in the same row order.
+        A single-extension (legacy) band is read unchanged. For a chunked table, every identity column
+        must match in the same row order.
+
+        Parameters
+        ----------
+        hdus : astropy.io.fits.HDUList
+            Open DAP product.
+        stem : str
+            Base extension name of the band, e.g. ``'NP_ELINES_B'``.
+        suffix : str
+            Method suffix used to normalize the wavelength in the column names (untagged products
+            only). Defaults to ``''``.
+        component : int
+            Gas component (1 = primary) for component-tagged products. Defaults to ``1``.
+
+        Returns
+        -------
+        astropy.table.Table
+            The band table with all chunks joined column-wise (``KeyError`` when the extension is
+            missing).
+
+        Raises
+        ------
+        KeyError
+            Reported for ``f'Missing emission table extension {ext_name}'``, ``f'{ext_name}:
+            missing chunk {chunk_name}'``.
+        ValueError
+            Reported for ``f'{ext_name}: invalid NCHUNKS={n_chunks}'``, ``f'{chunk_name}:
+            inconsistent NCHUNKS'``, ``f'{chunk_name}: inconsistent identity column {key}'``,
+            ``f'{chunk_name}: fiber order differs for {key}'``, ``f'{chunk_name}: duplicated
+            column {column}'``.
         """
         if tagged:
             ext_name = compact_extension_name(stem, 1, component)
@@ -3614,9 +5441,32 @@ def read_DAP_file(dap_file, verbose=False):
     def combine_band_global_metrics(tables, method):
         """Keep one global diagnostic per method when joining B/R/I.
 
-        New FITS products store NP X_sq/RMS, PM X_sq_pm/RMS_pm, and PEK
-        X_sq_PEK/RMS_PEK. Older products stored unsuffixed globals in all
-        three methods; normalize those to the new names on read.
+        New FITS products store NP X_sq/RMS, PM X_sq_pm/RMS_pm, and PEK X_sq_PEK/RMS_PEK. Older products
+        stored unsuffixed globals in all three methods; normalize those to the new names on read.
+
+        Parameters
+        ----------
+        tables : dict of str to astropy.table.Table
+            Band tables keyed by ``'B'``, ``'R'``, ``'I'``; modified in place.
+        method : str
+            ``'np'``, ``'pm'``, ``'pek'`` or ``'best'``; selects the suffix of the global
+            ``X_sq``/``RMS`` columns.
+
+        Returns
+        -------
+        None
+            This routine returns no value.
+
+        Raises
+        ------
+        ValueError
+            Reported for ``f'Unknown emission-line method: {method}'``, ``f'{method}: ambiguous
+            global metric names {present}'``, ``f'{method}: inconsistent {metric} columns in
+            {band}'``, ``f'{method}: inconsistent global {metric} across bands'``.
+
+        Notes
+        -----
+        May modify ``tables`` in place.
         """
         if not tables:
             return
@@ -3652,7 +5502,37 @@ def read_DAP_file(dap_file, verbose=False):
                 tables['B'].rename_column(source, target)
 
     def wide_by_key(long_tab, group_col, values, group_fmt='{}'):
-        """Pivot long emission-line/template rows to one row per id."""
+        """Pivot long emission-line/template rows to one row per id.
+
+        Called within ``read_DAP_file``.
+
+        Parameters
+        ----------
+        long_tab : astropy.table.Table
+            Long table with one row per fiber and group (e.g. per line or per template); must have
+            ``id``.
+        group_col : str
+            Column defining the groups: ``'wl'`` (line wavelength, written with two decimals) or
+            ``'id_rsp'`` (template index).
+        values : list of str
+            Columns copied into the wide table as ``<col>_<group>``.
+        group_fmt : str
+            Format of the group label for non-wavelength groups. Defaults to ``'{}'``.
+
+        Returns
+        -------
+        astropy.table.Table or None
+            One row per ``id`` with the pivoted columns (masked where a fiber lacks the group); None
+            for an empty input or no columns.
+
+        Raises
+        ------
+        KeyError
+            Reported for ``Input long table lacks the 'id' column``.
+        ValueError
+            Reported for ``f'{group_col}={suffix}: duplicate fiber IDs in input'``,
+            ``f'{group_col}: output column collision: {name}'``.
+        """
         if len(long_tab) == 0:
             return None
         if 'id' not in long_tab.colnames:
@@ -3934,6 +5814,26 @@ def read_DAP_file(dap_file, verbose=False):
 
 
 def read_DAP_file_v120(dap_file,verbose=False):
+    """Read and combine legacy DAP version 1.2.0 tables.
+
+    This reader uses the historical FITS extension and measurement names.
+
+    Parameters
+    ----------
+    dap_file : str or pathlib.Path
+        DAP FITS product to read.
+    verbose : bool
+        Enable additional diagnostic output. Defaults to ``False``.
+
+    Returns
+    -------
+    astropy.table.Table
+        The joined per-fiber measurements in the legacy product layout.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
+    """
     dap_hdu=fits.open(dap_file)
     tab_PT=Table(dap_hdu['PT'].data)
     tab_RSP=Table(dap_hdu['RSP'].data)
@@ -4127,6 +6027,47 @@ def get_DAP_tab(tab_PT,tab_RSP,tab_COEFFS,tab_PE,tab_NPE_B,tab_NPE_R,tab_NPE_I,t
     #
      
 
+    """Combine legacy pointing, stellar and emission tables.
+
+    Legacy combiner of archival ``_cmdline`` scripts: renames the RSP, COEFFS and line-table columns
+    and joins them with the pointing table into one per-fiber table. The current DAP builds this
+    table through ``read_DAP_file``.
+
+    Parameters
+    ----------
+    tab_PT : astropy.table.Table
+        Pointing table aligned with the input data rows.
+    tab_RSP : astropy.table.Table
+        RSP results, one row per fiber.
+    tab_COEFFS : astropy.table.Table
+        Template coefficients, one row per fiber and template.
+    tab_PE : astropy.table.Table
+        FIT3D emission-line components (ELINES), one row per fiber and component.
+    tab_NPE_B : astropy.table.Table
+        NP line measurements of the blue band.
+    tab_NPE_R : astropy.table.Table
+        NP line measurements of the red band.
+    tab_NPE_I : astropy.table.Table
+        NP line measurements of the infrared band.
+    tab_KEL : astropy.table.Table or None
+        Additional emission-line component table. Defaults to ``None``.
+    kel_ext : int
+        If 1, ``tab_KEL`` is included with its columns renamed with the ``_pek`` suffix.
+        Defaults to ``0``.
+    verbose : bool
+        Enable additional diagnostic output. Defaults to ``False``.
+
+    Returns
+    -------
+    tab_DAP : astropy.table.Table
+        Combined per-fiber table.
+
+    Notes
+    -----
+    May modify ``tab_COEFFS``, ``tab_KEL``, ``tab_PE``, ``tab_RSP`` in place.
+
+    May print progress, diagnostics, or the result to the terminal.
+    """
     tab_RSP.rename_column('Av','Av_st')
     tab_RSP.rename_column('e_Av','e_Av_st')
     tab_RSP.rename_column('z','z_st')
@@ -4280,17 +6221,27 @@ def get_DAP_tab(tab_PT,tab_RSP,tab_COEFFS,tab_PE,tab_NPE_B,tab_NPE_R,tab_NPE_I,t
     
 
 def fit_legendre_polynomial(x, y, degree):
-    """
-    Fits a Legendre polynomial to the given data points.
+    """Fits a Legendre polynomial to the given data points.
 
-    Parameters:
-    - x (array-like): The x-coordinates of the data points.
-    - y (array-like): The y-coordinates of the data points.
-    - degree (int): The degree of the Legendre polynomial to fit.
+    Used by archival ``_cmdline`` scripts to smooth a continuum-correction curve.
 
     Returns:
     - Legendre: The fitted Legendre polynomial object.
     - callable: A callable function representing the fitted polynomial.
+
+    Parameters
+    ----------
+    x : numpy.ndarray
+        Abscissa (e.g. wavelength in Å); mapped to [-1, 1] before fitting.
+    y : numpy.ndarray
+        Values to fit.
+    degree : int
+        Polynomial degree.
+
+    Returns
+    -------
+    vals : numpy.ndarray
+        Fitted polynomial evaluated at ``x``.
     """
     # Normalize x to the interval [-1, 1] for Legendre polynomial fitting
     x_min, x_max = np.min(x), np.max(x)
@@ -4304,14 +6255,16 @@ def fit_legendre_polynomial(x, y, degree):
 
 
 def sort_table_by_id(table_to_sort,reference_table):
-    """
-    Sorts `table_to_sort` based on the order of 'id' values in `reference_table`.
+    """Sorts `table_to_sort` based on the order of 'id' values in `reference_table`.
+
+    Used by archival ``_cmdline`` scripts to put a table in the fiber order of the pointing table;
+    rows whose ``id`` is not in the reference are dropped.
 
     Parameters
     ----------
     table_to_sort : astropy.table.Table
         The table you want to reorder.
-    
+
     reference_table : astropy.table.Table
         The reference table containing 'id' values in the desired order.
 
@@ -4319,6 +6272,10 @@ def sort_table_by_id(table_to_sort,reference_table):
     -------
     sorted_table : astropy.table.Table
         A new table with the content of `table_to_sort` sorted to match the order in `reference_table`.
+
+    Notes
+    -----
+    May modify ``table_to_sort`` in place.
     """
     # Build a dictionary of {id: index} from the reference table
     order_dict = {id_val: i for i, id_val in enumerate(reference_table['id'])}
@@ -4340,8 +6297,22 @@ def sort_table_by_id(table_to_sort,reference_table):
 
 
 def find_closest_indices(array, target_value):
-    """
-    Returns the indices of the elements in 'array' that are closest to 'target_value'.
+    """Returns the indices of the elements in 'array' that are closest to 'target_value'.
+
+    Used by ``dap.py`` to find the wavelength pixel closest to each catalogue line (to read the LSF
+    there).
+
+    Parameters
+    ----------
+    array : array-like
+        Values to search (e.g. the wavelength grid in Å).
+    target_value : float
+        Value to match.
+
+    Returns
+    -------
+    indices : numpy.ndarray of int
+        Indices of all elements at the minimum distance.
     """
     array = np.asarray(array)
     diff = np.abs(array - target_value)
@@ -4350,9 +6321,24 @@ def find_closest_indices(array, target_value):
     return indices
 
 def find_closest_indices_different(array, target_value):
-    """
-    Returns indices of elements in 'array' that are closest to 'target_value'
-    but not equal to 'target_value'.
+    """Returns indices of elements in 'array' that are closest to 'target_value' but not equal to
+    'target_value'.
+
+    Used by ``dap.py`` to find the nearest other catalogue line of each line; lines closer than 4 ×
+    ``sigma_gas`` are flagged as blended.
+
+    Parameters
+    ----------
+    array : array-like
+        Values to search (e.g. catalogue wavelengths in Å).
+    target_value : float
+        Value to match; elements equal to it are ignored.
+
+    Returns
+    -------
+    numpy.ndarray of int
+        Indices of the closest elements different from ``target_value``; empty when there are
+        none.
     """
     array = np.asarray(array)
 
@@ -4375,10 +6361,24 @@ def find_closest_indices_different(array, target_value):
 
 
 def DAP_extract_coeffs(tab_C_ord): 
-    '''
-    This routine extract the original coeffs table from a DAP table.
-    To be used for plotting the PDFs of the stellar population parameters.
-    '''
+    """This routine extract the original coeffs table from a DAP table. To be used for plotting the
+    PDFs of the stellar population parameters.
+
+    Inverse of the COEFFS pivot made by ``read_DAP_file``: rebuilds the long per-template table for
+    plotting the stellar-population PDFs (``PDF_plot``). Not called within lvmdap.
+
+    Parameters
+    ----------
+    tab_C_ord : astropy.table.Table
+        Wide per-fiber table with ``<quantity>_rsp_<n>`` columns per template (from
+        ``read_DAP_file``).
+
+    Returns
+    -------
+    tab_COEFFS : astropy.table.Table
+        Long table with one row per fiber and template, using the original COEFFS column names
+        (TEFF, LOGG, META, ALPHAM, COEFF, ...), sorted by template.
+    """
     # Extract unique RSP IDs from column names
     rsp_ids = [col.split('_')[-1] for col in tab_C_ord.colnames if col.startswith('Teff_rsp_')]
     rsp_ids = list(set(rsp_ids))  # Get unique RSP IDs
@@ -4427,6 +6427,26 @@ def DAP_extract_coeffs(tab_C_ord):
 
 
 def get_den_levels(den_map=None,conts=[0.99,0.65,0.40,0.0]):    
+    """Find contour thresholds for a normalized density map.
+
+    Used by the PDF plotting helpers. The density map is normalized to its maximum, and for each
+    value c of ``conts`` the fraction of the total density in pixels above c is returned
+    (interpolated on a 0.01 grid of c); these values are used as contour levels.
+
+    Parameters
+    ----------
+    den_map : numpy.ndarray, shape (ny, nx)
+        Two-dimensional density (PDF) map. Defaults to ``None``.
+    conts : list of float
+        Normalized density thresholds between 0 and 1. Defaults to ``[0.99, 0.65, 0.4, 0.0]``.
+
+    Returns
+    -------
+    levels_cont : numpy.ndarray
+        Contour level for each entry of ``conts``.
+    den_map_p : numpy.ndarray, shape (ny, nx)
+        Density map normalized to its maximum.
+    """
     vals=[]
     levels=[]
     den_map_p = den_map/np.max(den_map)
@@ -4443,6 +6463,42 @@ def PDF_plot(ax=None,hdu_now=None,xlabel=None,ylabel=None,\
              n_fib=None,tab_coeffs=None,\
              conts=[0.99,0.65,0.40,0.0],color_PDF='tomato',\
              pXhist = False, pYhist = False):
+    """Draw PDF contours for the selected stellar fit.
+
+    Legacy plot of the stellar-population PDF of one fiber in a two-parameter plane (e.g.
+    age-metallicity): grey image and black contours of the average over all templates, plus coloured
+    contours of the average weighted by the fiber's template coefficients. Not called within lvmdap.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes to draw on. Defaults to ``None``.
+    hdu_now : astropy.io.fits.ImageHDU
+        Cube (n_template, ny, nx) of per-template 2D PDFs, with CRVAL/CDELT for both axes.
+        Defaults to ``None``.
+    xlabel : str
+        X-axis label. Defaults to ``None``.
+    ylabel : str
+        Y-axis label. Defaults to ``None``.
+    n_fib : int
+        Fiber (``id_fib``) whose coefficients weight the PDF. Defaults to ``None``.
+    tab_coeffs : astropy.table.Table
+        Template coefficient table from stellar fitting. Defaults to ``None``.
+    conts : list of float
+        Unused; the default thresholds of ``get_den_levels`` are used. Defaults to ``[0.99,
+        0.65, 0.4, 0.0]``.
+    color_PDF : str
+        Colour of the fiber's contours and marginal histograms. Defaults to ``'tomato'``.
+    pXhist : bool
+        If True, add the marginal distribution along x above the panel. Defaults to ``False``.
+    pYhist : bool
+        If True, add the marginal distribution along y to the right. Defaults to ``False``.
+
+    Returns
+    -------
+    den_map_few : numpy.ndarray, shape (ny, nx)
+        Coefficient-weighted PDF of the fiber.
+    """
     (nz,ny,nx)=hdu_now.data.shape
     xLims=(hdu_now.header['CRVAL1']-0.5*hdu_now.header['CDELT1'],\
            hdu_now.header['CRVAL1']-0.5*hdu_now.header['CDELT1']+nx*hdu_now.header['CDELT1'])
@@ -4488,6 +6544,34 @@ def PDF_plot(ax=None,hdu_now=None,xlabel=None,ylabel=None,\
 def PDF_get(ax=None,hdu_now=None,xlabel=None,ylabel=None,\
              n_fib=None,tab_coeffs=None,\
              conts=[0.99,0.65,0.40,0.0],color_PDF='tomato'):
+    """Return the coefficient-weighted density for a fiber.
+
+    Same computation as ``PDF_plot`` without drawing. Not called within lvmdap.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes or None
+        Unused. Defaults to ``None``.
+    hdu_now : astropy.io.fits.ImageHDU
+        Cube (n_template, ny, nx) of per-template 2D PDFs. Defaults to ``None``.
+    xlabel : str or None
+        Unused. Defaults to ``None``.
+    ylabel : str or None
+        Unused. Defaults to ``None``.
+    n_fib : int
+        Fiber (``id_fib``) whose coefficients weight the PDF. Defaults to ``None``.
+    tab_coeffs : astropy.table.Table
+        Template coefficient table from stellar fitting. Defaults to ``None``.
+    conts : list of float
+        Unused. Defaults to ``[0.99, 0.65, 0.4, 0.0]``.
+    color_PDF : str
+        Unused. Defaults to ``'tomato'``.
+
+    Returns
+    -------
+    den_map_few : numpy.ndarray, shape (ny, nx)
+        Coefficient-weighted PDF of the fiber.
+    """
     (nz,ny,nx)=hdu_now.data.shape
     xLims=(hdu_now.header['CRVAL1'],hdu_now.header['CRVAL1']+nx*hdu_now.header['CDELT1'])
     yLims=(hdu_now.header['CRVAL2'],hdu_now.header['CRVAL2']+ny*hdu_now.header['CDELT2'])
@@ -4503,6 +6587,31 @@ def PDF_get(ax=None,hdu_now=None,xlabel=None,ylabel=None,\
 def PDF_plot_cl(ax=None,hdu_now=None,xlabel=None,ylabel=None,\
              n_fibs=None,\
              conts=[0.99,0.65,0.40,0.0],cmap='Spectral',c_cut=0.8):
+    """Draw probability contours for a set of fibers.
+
+    Legacy plot of the PDF contours of several fibers over the template-averaged PDF, each fiber in
+    a colour of ``cmap``. Not called within lvmdap.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes to draw on. Defaults to ``None``.
+    hdu_now : astropy.io.fits.ImageHDU
+        Cube (n_template, ny, nx) of per-template 2D PDFs. Defaults to ``None``.
+    xlabel : str
+        X-axis label. Defaults to ``None``.
+    ylabel : str
+        Y-axis label. Defaults to ``None``.
+    n_fibs : sequence of int
+        Fibers (``id_fib``) to draw. Defaults to ``None``.
+    conts : list of float
+        Unused. Defaults to ``[0.99, 0.65, 0.4, 0.0]``.
+    cmap : str
+        Colour map for the fibers' contours (the background image is grey). Defaults to
+        ``'Spectral'``.
+    c_cut : float
+        Upper end of the colour-map interval used for the fibers. Defaults to ``0.8``.
+    """
     (nz,ny,nx)=hdu_now.data.shape
     xLims=(hdu_now.header['CRVAL1'],hdu_now.header['CRVAL1']+nx*hdu_now.header['CDELT1'])
     yLims=(hdu_now.header['CRVAL2'],hdu_now.header['CRVAL2']+ny*hdu_now.header['CDELT2'])
@@ -4531,6 +6640,29 @@ def PDF_plot_cl(ax=None,hdu_now=None,xlabel=None,ylabel=None,\
 
 
 def get_X_sq_out_mod(wave,data,wmin,wmax):
+    """Compute three nominal fit statistics over a wavelength interval.
+
+    Legacy fit-quality numbers of ``dap_v120.py`` for an average MODEL spectrum in a wavelength
+    interval: sum(r²/abs(observed))/(N − 4) for r = observed (plane 0), observed − plane 8, and
+    observed − (NP gas + stellar). Not used by the current DAP.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    data : numpy.ndarray, shape (n_plane, n_wave)
+        MODEL planes of one spectrum.
+    wmin : float
+        Lower wavelength limit in Å.
+    wmax : float
+        Upper wavelength limit in Å.
+
+    Returns
+    -------
+    numpy.ndarray, shape (3,)
+        The three statistics in the order above.
+    """
     wave_mask = (wave>wmin) & (wave<wmax)
     n_p = len(data[4,:][wave_mask])
     chi_sq_org = np.sum(((data[0,:])[wave_mask])**2/np.abs((data[0,:])[wave_mask]))/(n_p-3-1)
@@ -4541,12 +6673,47 @@ def get_X_sq_out_mod(wave,data,wmin,wmax):
 
 
 def median_fit_spectrum(wave, spec, dw, method="legendre", degree=11, spline_k=3, spline_s=0.0, min_points_bin=1, return_nodes=False):
-    """
-    Median-bin a spectrum in wavelength intervals of width `dw`, then fit:
-      - method='legendre' -> Legendre polynomial
-      - method='spline'   -> spline (UnivariateSpline)
+    """Median-bin a spectrum in wavelength intervals of width `dw`, then fit: - method='legendre' ->
+    Legendre polynomial - method='spline' -> spline (UnivariateSpline)
 
-    Returns the fitted trend evaluated on the original `wave`.
+    Used by the residual-continuum correction (``_residual_continuum``,
+    ``fit_masked_residual_continuum``), the spectral decompositions and the noise estimates of this
+    module. Non-finite pixels are ignored, so masked pixels can be passed as NaN.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    spec : numpy.ndarray, shape (n_wave,)
+        Spectrum to fit; NaN pixels are excluded from the bins.
+    dw : float
+        Wavelength interval or sampling step in Å.
+    method : str
+        ``'legendre'`` (polynomial on the bin medians) or ``'spline'`` (``UnivariateSpline``).
+        Defaults to ``'legendre'``.
+    degree : int
+        Legendre degree, reduced to (number of nodes − 1) when needed. Defaults to ``11``.
+    spline_k : int
+        Spline order, reduced to (number of nodes − 1) and at least 1. Defaults to ``3``.
+    spline_s : float
+        Spline smoothing factor; 0 interpolates the nodes. Defaults to ``0.0``.
+    min_points_bin : int
+        Minimum number of finite pixels for a bin to give a node. Defaults to ``1``.
+    return_nodes : bool
+        If True, also return the node positions and values. Defaults to ``False``.
+
+    Returns
+    -------
+    out : numpy.ndarray, shape (n_wave,)
+        Fitted trend on the full grid; all NaN when fewer than two finite pixels or nodes exist.
+        With ``return_nodes`` a tuple ``(out, x_nodes, y_nodes)``.
+
+    Raises
+    ------
+    ValueError
+        Reported for ```wave` and `spec` must be 1D arrays with the same length.``, ```dw`
+        must be > 0.``, ```method` must be 'legendre' or 'spline'.``.
     """
     wave = np.asarray(wave, dtype=float)
     spec = np.asarray(spec, dtype=float)
@@ -4611,12 +6778,44 @@ def median_fit_spectrum(wave, spec, dw, method="legendre", degree=11, spline_k=3
 
 
 def stddev_fit_spectrum(wave, spec, dw, method="legendre", degree=11, spline_k=3, spline_s=0.0, min_points_bin=1, return_nodes=False):
-    """
-    Median-bin a spectrum in wavelength intervals of width `dw`, then fit:
-      - method='legendre' -> Legendre polynomial
-      - method='spline'   -> spline (UnivariateSpline)
+    """Fit the per-bin standard deviation of a spectrum.
 
-    Returns the fitted trend evaluated on the original `wave`.
+    Copy of ``median_fit_spectrum`` that takes the standard deviation instead of the median in each
+    bin, also for the node wavelength (so the node positions are not bin centres). Not called within
+    lvmdap.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    spec : numpy.ndarray, shape (n_wave,)
+        Spectrum; NaN pixels are excluded.
+    dw : float
+        Wavelength interval or sampling step in Å.
+    method : str
+        ``'legendre'`` or ``'spline'``. Defaults to ``'legendre'``.
+    degree : int
+        Legendre degree. Defaults to ``11``.
+    spline_k : int
+        Spline order. Defaults to ``3``.
+    spline_s : float
+        Spline smoothing factor. Defaults to ``0.0``.
+    min_points_bin : int
+        Minimum number of finite pixels per bin. Defaults to ``1``.
+    return_nodes : bool
+        If True, also return the nodes. Defaults to ``False``.
+
+    Returns
+    -------
+    out : numpy.ndarray, shape (n_wave,)
+        Fitted curve, or ``(out, x_nodes, y_nodes)`` with ``return_nodes``.
+
+    Raises
+    ------
+    ValueError
+        Reported for ```wave` and `spec` must be 1D arrays with the same length.``, ```dw`
+        must be > 0.``, ```method` must be 'legendre' or 'spline'.``.
     """
     wave = np.asarray(wave, dtype=float)
     spec = np.asarray(spec, dtype=float)
@@ -4698,6 +6897,10 @@ def decompose_spectrum(
 ):
     """Split a spectrum into continuum, emission lines and background.
 
+    Used by ``estimate_integrated_redshift`` and ``fit_individual_rss_spectrum`` to obtain a
+    gas-only spectrum for the peak search and a line-free spectrum for the stellar fit, without any
+    line catalogue.
+
     Parameters
     ----------
     wl : array
@@ -4710,6 +6913,7 @@ def decompose_spectrum(
         lines, ``n_broad`` the upper envelope that caps the background,
         and ``n_narrow`` the scale of the iterative background erosion.
         Typical values: 3, 5, 11.
+        Defaults are ``n_narrow`` = ``3``, ``n_medium`` = ``5``, ``n_broad`` = ``11``.
     config : dict, optional
         Kept for drop-in compatibility with the original inline code,
         which called ``config.get("smooth_size", n_x)``.  **If this dict
@@ -4717,6 +6921,7 @@ def decompose_spectrum(
         scales** and n_narrow/n_medium/n_broad have no effect; a warning
         is issued when that happens.  Leave it as None to use the three
         scales as intended.
+        Defaults to ``None``.
     n_iter : int
         Number of erosion iterations for the background.  Defaults to 11,
         as in the original code.  This is unrelated to ``degree``, which
@@ -4727,6 +6932,8 @@ def decompose_spectrum(
         fitted spectrum arithmetically, so it is always False.
     fit_func : callable, optional
         Override for ``median_fit_spectrum``, mainly for testing.
+        Defaults to ``None``.
+
 
     Returns
     -------
@@ -4745,6 +6952,15 @@ def decompose_spectrum(
         component.
         ``bg_spec`` : the lower-envelope background.
         ``res_bg_spec`` : ``int_flux_cw - bg_spec``.
+
+    Raises
+    ------
+    ImportError
+        Reported for ``median_fit_spectrum could not be imported from lvmdap.dap_tools;
+        pass fit_func= explicitly.``.
+    ValueError
+        Reported for ``f'wl and int_flux_cw must have the same shape, got {wl.shape} and
+        {int_flux_cw.shape}.'``.
 
     Notes
     -----
@@ -4787,6 +7003,22 @@ def decompose_spectrum(
         s_narrow = s_medium = s_broad = s
 
     def _fit(y, smooth_size):
+        """Smooth one component on the requested scale.
+
+        Calls the configured fitting routine using the shared wavelength coordinates.
+
+        Parameters
+        ----------
+        y : numpy.ndarray, shape (n_wave,)
+            Spectrum to smooth.
+        smooth_size : float
+            Bin width passed to the fitting function.
+
+        Returns
+        -------
+        numpy.ndarray, shape (n_wave,)
+            Smoothed trend.
+        """
         return fit(
             wl, y, smooth_size,
             method=method, degree=degree,
@@ -4864,8 +7096,9 @@ def decompose_spectrum_masked_iterative(
 ):
     """Decompose a spectrum with LSF-masked trend fits and iterative line removal.
 
-    This is an alternative to ``decompose_spectrum``; the original function
-    and existing pipeline calls are intentionally unchanged.
+    Used by ``fit_individual_rss_spectrum_or_adopt_result`` (the main per-spectrum fit) and the
+    gas-velocity pre-pass: unlike ``decompose_spectrum`` it masks ±``mask_nsigma`` LSF sigma around
+    every catalogue line at the given redshift and the bad pixels before fitting the trends.
 
     Parameters
     ----------
@@ -4873,10 +7106,12 @@ def decompose_spectrum_masked_iterative(
         Wavelengths (Angstrom) and integrated spectral flux density.
     n_narrow, n_medium, n_broad : float
         The three median-fit bin widths, as in ``decompose_spectrum``.
+        Defaults are ``n_narrow`` = ``3``, ``n_medium`` = ``5``, ``n_broad`` = ``11``.
     tab_el : Astropy Table, optional
         Emission-line catalogue with rest-frame ``wl``. Every supplied line
         is masked whether detected or not. ``tab_el['lsf']`` is used only
         for backward compatibility when no individual ``lsf`` is supplied.
+        Defaults to ``None``.
     redshift : float, optional
         Shift reference line wavelengths into the observed frame using
         ``lambda_obs = lambda_rest * (1 + redshift)``. Default is zero.
@@ -4887,11 +7122,17 @@ def decompose_spectrum_masked_iterative(
     lsf : 1D array, optional
         Individual fiber's measured Gaussian instrumental LSF sigma in Angstrom,
         on ``wl``. Interpolated at each redshifted catalogue line wavelength.
+        Defaults to ``None``.
     bad_pixel_mask : 1D Boolean array, optional
         Invalid pixels excluded from trend fits and interpolation anchors.
     config, n_iter, method, degree, spline_k, spline_s, min_points_bin, fit_func
         As in ``decompose_spectrum``. Each erosion iteration now also updates
         the pseudo-continuum and therefore ``eline_only``.
+        Defaults to ``None``.
+
+    continuum_mask : array-like of bool or None
+        Exclusions for continuum fitting, aligned with the observed wavelength grid.
+        Defaults to ``None``.
 
     Returns
     -------
@@ -4903,6 +7144,22 @@ def decompose_spectrum_masked_iterative(
         interpolated), and ``eline_residual`` (signed observed minus that
         proxy). Their sum equals the original spectrum on valid pixels.
         Original inputs and the legacy decomposition outputs are unchanged.
+
+    Raises
+    ------
+    ImportError
+        Reported for ``median_fit_spectrum is unavailable; pass fit_func=``.
+    ValueError
+        Reported for ``wl and int_flux_cw must be 1D arrays of equal length``, ``wl must
+        contain finite wavelengths``, ``redshift must be finite and greater than -1``,
+        ``mask_nsigma must be finite and nonnegative``, ``bad_pixel_mask must have the same
+        shape as wl``, ``continuum_mask must match the wavelength grid``, ``tab_el must
+        contain the 'wl' column``, ``tab_el['wl'] must contain finite wavelengths``, ``lsf
+        and wl must have the same shape``, ``tab_el must contain 'lsf' when lsf is
+        omitted``, ``tab_el['lsf'] must match tab_el['wl']``.
+    InsufficientEmissionLineDataError
+        Reported for ``Fewer than two valid continuum samples outside emission-line
+        masks``.
 
     Notes
     -----
@@ -4991,6 +7248,29 @@ def decompose_spectrum_masked_iterative(
 
     def _fit(y, bin_width):
         # Fit to the continuum pixels, but interpolate over *all* wavelengths.
+        """Smooth the available continuum samples on the given bin width.
+
+        This is the fit evaluator used at each iteration of masked decomposition.
+
+        Parameters
+        ----------
+        y : numpy.ndarray, shape (n_wave,)
+            Spectrum to smooth; line-window and bad pixels are set to NaN before the fit.
+        bin_width : float
+            Bin width passed to the fitting function.
+
+        Returns
+        -------
+        out : numpy.ndarray, shape (n_wave,)
+            Trend evaluated on all wavelengths.
+
+        Raises
+        ------
+        ValueError
+            Reported for ``Masked median_fit_spectrum returned an invalid trend. Check whether
+            tab_el leaves sufficient unmasked continuum pixels for the requested smoothing
+            method.``.
+        """
         fit_y = np.where(line_mask | bad, np.nan, y)
         out = np.asarray(fit(
             wave, fit_y, bin_width,
@@ -5007,6 +7287,21 @@ def decompose_spectrum_masked_iterative(
         return out
 
     def _emission_from_trend(trend):
+        """Extract the positive emission candidate relative to a trend.
+
+        The decomposition uses this residual to update its emission estimate.
+
+        Parameters
+        ----------
+        trend : numpy.ndarray, shape (n_wave,)
+            Current pseudo-continuum.
+
+        Returns
+        -------
+        line : numpy.ndarray, shape (n_wave,)
+            Observed minus trend, with negative values replaced by the smallest positive value (0
+            when there is none).
+        """
         line = flux - trend
         neg = line < 0
         if np.any(neg):
@@ -5085,6 +7380,27 @@ C_KMS = 299792.458
 
 @dataclass
 class RedshiftSolution:
+    """Store a matched emission-line redshift solution.
+
+    Returned by ``find_redshift_weights`` and used by ``estimate_gas_redshift`` to choose and report
+    the gas redshift.
+
+    Attributes
+    ----------
+    z : float
+        Dimensionless redshift.
+    velocity_kms : float
+        Velocity c·z in km/s.
+    n_matches : int
+        Number of observed peaks matched to reference lines.
+    score : float
+        Matching score (higher is better), optionally weighted by line weights and peak S/N.
+    rms_velocity_kms : float
+        RMS in km/s of the velocity offsets ``dv_kms`` of the matched lines.
+    matches : list of dict
+        One dict per matched line with ``name``, ``rest_wave``, ``observed_wave``,
+        ``predicted_wave`` (Å), ``dv_kms`` (observed minus predicted velocity) and ``z_line``.
+    """
     z: float
     velocity_kms: float
     n_matches: int
@@ -5094,17 +7410,27 @@ class RedshiftSolution:
 
 
 def redshift_to_velocity(z, relativistic=True):
-    """
-    Convert redshift to radial velocity.
+    """Convert redshift to radial velocity.
 
-    For small z:
-        v = c*z
+    For small z: v = c*z
 
-    Relativistic Doppler interpretation:
-        beta = ((1+z)^2 - 1) / ((1+z)^2 + 1)
+    Relativistic Doppler interpretation: beta = ((1+z)^2 - 1) / ((1+z)^2 + 1)
 
-    Note: for cosmological redshifts this velocity should not generally be
-    interpreted as the recession velocity.
+    Note: for cosmological redshifts this velocity should not generally be interpreted as the
+    recession velocity.
+
+    Parameters
+    ----------
+    z : float
+        Dimensionless redshift.
+    relativistic : bool
+        If True, use the relativistic Doppler relation v = c((1+z)² − 1)/((1+z)² + 1); if False,
+        v = c·z. Defaults to ``True``.
+
+    Returns
+    -------
+    float or numpy.ndarray
+        Radial velocity in km/s.
     """
     if relativistic:
         x = (1.0 + z) ** 2
@@ -5115,9 +7441,22 @@ def redshift_to_velocity(z, relativistic=True):
 
 
 def velocity_residual(obs_wave, predicted_wave):
-    """
-    Velocity difference between an observed line and the predicted
-    wavelength at a given redshift.
+    """Velocity difference between an observed line and the predicted wavelength at a given redshift.
+
+    Used by ``match_lines`` to decide whether an observed peak matches a predicted line position
+    within ``velocity_tolerance``.
+
+    Parameters
+    ----------
+    obs_wave : float or numpy.ndarray
+        Observed wavelength in Å.
+    predicted_wave : float or numpy.ndarray
+        Rest wavelength × (1 + z) in Å.
+
+    Returns
+    -------
+    float or numpy.ndarray
+        c × (obs/predicted − 1) in km/s.
     """
     return C_KMS * (obs_wave / predicted_wave - 1.0)
 
@@ -5129,11 +7468,29 @@ def match_lines(
     rest_names=None,
     velocity_tolerance=200.0,
 ):
-    """
-    Find the optimal one-to-one matching between reference and observed
-    emission lines for a given redshift.
+    """Find the optimal one-to-one matching between reference and observed emission lines for a given
+    redshift.
 
     Missing reference lines and spurious observed lines are allowed.
+
+    Parameters
+    ----------
+    z : float
+        Dimensionless redshift.
+    rest_waves : array-like
+        Rest-frame line wavelengths in Å, one per line.
+    obs_waves : numpy.ndarray
+        Observed peak wavelengths in Å.
+    rest_names : sequence of str or None
+        Names of the reference lines, copied into the matches. Defaults to ``None``.
+    velocity_tolerance : float
+        Maximum allowed velocity difference in km/s. Defaults to ``200.0``.
+
+    Returns
+    -------
+    matches : list of dict
+        One dict per matched pair with ``name``, ``rest_wave``, ``observed_wave``,
+        ``predicted_wave``, ``dv_kms`` and ``z_line``.
     """
 
     rest_waves = np.asarray(rest_waves, dtype=float)
@@ -5217,9 +7574,33 @@ def refine_redshift(
     velocity_tolerance=200.0,
     max_iterations=10,
 ):
-    """
-    Iteratively refine a redshift solution using the median redshift
-    of matched lines.
+    """Iteratively refine a redshift solution using the median redshift of matched lines.
+
+    Used by the redshift finders of this module after the grid search: the redshift is replaced by
+    the median of the individual matched-line redshifts until it changes by less than 1e-10 or
+    ``max_iterations`` is reached, and the lines are matched again.
+
+    Parameters
+    ----------
+    z : float
+        Dimensionless redshift.
+    rest_waves : array-like
+        Rest-frame line wavelengths in Å, one per line.
+    obs_waves : numpy.ndarray
+        Observed peak wavelengths in Å.
+    rest_names : sequence of str or None
+        Names of the reference lines. Defaults to ``None``.
+    velocity_tolerance : float
+        Maximum allowed velocity difference in km/s. Defaults to ``200.0``.
+    max_iterations : int
+        Maximum number of refinement iterations. Defaults to ``10``.
+
+    Returns
+    -------
+    current_z : float
+        Refined redshift.
+    final_matches : list of dict
+        Line matches at that redshift (see ``match_lines``).
     """
 
     current_z = z
@@ -5271,8 +7652,11 @@ def find_redshift_elines(
     relativistic_velocity=True,
     merge_velocity=50.0,
 ):
-    """
-    Determine the most likely redshift(s).
+    """Determine the most likely redshift(s).
+
+    Unweighted predecessor of ``find_redshift_weights``: scans the redshift interval, matches peaks
+    to reference lines and ranks the solutions by number of matches and velocity scatter. Not called
+    within lvmdap.
 
     Parameters
     ----------
@@ -5285,18 +7669,27 @@ def find_redshift_elines(
 
     rest_names : list, optional
         Names of reference lines.
+        Defaults to ``None``.
 
     zmin, zmax : float
         Allowed redshift interval.
+        Defaults are ``zmin`` = ``-0.01``, ``zmax`` = ``2.0``.
 
     velocity_tolerance : float
         Maximum residual velocity for accepting a line match.
+        Defaults to ``200.0``.
 
     min_matches : int
         Minimum number of matched lines required.
+        Defaults to ``2``.
 
     merge_velocity : float
         Solutions closer than this velocity are considered duplicates.
+        Defaults to ``50.0``.
+
+    relativistic_velocity : bool
+        If True, report velocities with the relativistic Doppler relation
+        (``redshift_to_velocity``). Defaults to ``True``.
 
     Returns
     -------
@@ -5424,6 +7817,22 @@ def find_redshift_elines(
 
 def print_solution(solution, rank=1):
 
+    """Print redshift diagnostics for a ranked solution.
+
+    Called by ``estimate_integrated_redshift`` with ``verbose`` to print the five best gas-redshift
+    solutions.
+
+    Parameters
+    ----------
+    solution : RedshiftSolution
+        Solution to print.
+    rank : int
+        Rank shown in the heading. Defaults to ``1``.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
+    """
     print()
     print("=" * 75)
     print(f"SOLUTION {rank}")
@@ -5478,8 +7887,7 @@ def find_redshift_weights(
     residual_weight=0.5,
     obs_sn=None,
 ):
-    """
-    Determine the most likely redshift(s) from an incomplete and potentially
+    """Determine the most likely redshift(s) from an incomplete and potentially
     contaminated list of observed emission lines.
 
     This version includes:
@@ -5496,62 +7904,81 @@ def find_redshift_weights(
     Parameters
     ----------
     rest_waves : array-like
-        Rest-frame wavelengths of the bona-fide reference emission lines.
+        Reference-line rest wavelengths in Å, shape (n_reference,).
 
     obs_waves : array-like
-        Observed wavelengths of detected emission-line candidates. This
+        Observed wavelengths of detected peaks in Å, shape (n_peaks,). The
         list may be incomplete and may contain false detections.
 
     rest_names : list of str, optional
         Names corresponding to rest_waves.
+        Defaults to ``None``.
 
     line_weights : dict, optional
         Dictionary assigning a weight to each emission line.
-        Example:
+        Example::
+
             {"Halpha": 3.0, "[OIII]5007": 3.0}
 
         Lines absent from the dictionary receive weight=1.0.
+        Defaults to ``None``.
 
     line_groups : list, optional
-        List of physically meaningful line groups. Each element should be:
+        List of physically meaningful line groups. Each element is a tuple::
 
             (group_name, [member1, member2, ...], bonus)
 
-        Example:
+        Example::
+
             ("OIII_doublet",
              ["[OIII]4959", "[OIII]5007"],
              3.0)
 
+        Defaults to ``None``.
+
     zmin, zmax : float
         Allowed redshift interval.
+        Defaults are ``zmin`` = ``-0.01``, ``zmax`` = ``2.0``.
 
     velocity_tolerance : float
         Maximum allowed velocity residual, in km/s, for considering an
         observed/reference pair a valid match.
+        Defaults to ``200.0``.
 
     min_matches : int
         Minimum number of matched reference lines required for accepting
         a candidate solution.
+        Defaults to ``2``.
 
     relativistic_velocity : bool
         If True, convert z to velocity using the relativistic Doppler
         formula. Otherwise use v = c*z.
+        Defaults to ``True``.
 
     merge_velocity : float
         Solutions separated by less than this velocity, in km/s, are
         considered duplicates.
+        Defaults to ``50.0``.
 
     residual_weight : float
         Strength of the penalty associated with velocity residuals.
+        Defaults to ``0.5``.
     obs_sn : array-like or None
         Optional observed-peak significance, aligned with obs_waves. When
         provided, multiply each matched catalog-line weight by that peak's
         significance before ranking. None preserves the previous ranking.
+        Defaults to ``None``.
 
     Returns
     -------
     solutions : list of RedshiftSolution
         Solutions sorted from best to worst.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``obs_sn must be finite, nonnegative and aligned with obs_waves``,
+        ``rest_names and rest_waves must have the same length.``.
     """
 
     rest_waves = np.asarray(rest_waves, dtype=float)
@@ -5831,8 +8258,10 @@ def find_redshift_weights(
 
 
 def running_std_spec(wave, flux, width, mode="wavelength", ddof=1):
-    """
-    Calculate the running standard deviation of a spectrum.
+    """Calculate the running standard deviation of a spectrum.
+
+    Used by ``process_elines_spec`` and ``find_and_subtract_elines_spec`` to estimate the local
+    noise of the gas spectrum for peak significance.
 
     Parameters
     ----------
@@ -5854,16 +8283,24 @@ def running_std_spec(wave, flux, width, mode="wavelength", ddof=1):
 
     mode : {"wavelength", "pixels"}
         Defines how the running window is specified.
+        Defaults to ``'wavelength'``.
 
     ddof : int
         Delta degrees of freedom for np.nanstd.
         ddof=1 gives the sample standard deviation.
         ddof=0 gives the population standard deviation.
+        Defaults to ``1``.
 
     Returns
     -------
     std : ndarray
         Running standard deviation evaluated at each wavelength.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``wave and flux must have the same shape``, ``width must be >= 2
+        pixels``, ``mode must be 'wavelength' or 'pixels'``.
     """
 
     wave = np.asarray(wave, dtype=float)
@@ -5940,8 +8377,9 @@ def interp2d_scattered_linear(
     X_new, Y_new,
     method="linear"
 ):
-    """
-    Interpolate scattered values val(X,Y) onto new points (X_new,Y_new).
+    """Interpolate scattered values val(X,Y) onto new points (X_new,Y_new).
+
+    Simpler variant of ``interp2d_scattered`` (nearest or linear only). Not called within lvmdap.
 
     Parameters
     ----------
@@ -5955,19 +8393,20 @@ def interp2d_scattered_linear(
         Coordinates where the values are required.
 
     method : {"linear", "nearest"}
-        Interpolation method.
-
-        "linear":
-            Linear interpolation inside the convex hull.
-            Nearest-neighbour extrapolation outside the hull.
-
-        "nearest":
-            Nearest-neighbour interpolation/extrapolation everywhere.
+        Linear interpolation inside the convex hull and nearest-neighbour extrapolation,
+        or nearest-neighbour interpolation and extrapolation everywhere.
+        Defaults to ``'linear'``.
 
     Returns
     -------
     val_new : ndarray
         Interpolated values, with the same shape as X_new/Y_new.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``X, Y and val must have the same shape``, ``X_new and Y_new must have
+        the same shape``, ``method must be 'linear' or 'nearest'``.
     """
 
     X = np.asarray(X, dtype=float)
@@ -6045,8 +8484,9 @@ def interp2d_scattered_array(
     X_new, Y_new,
     method="linear"
 ):
-    """
-    Interpolate scalar or vector values defined at scattered (X,Y) points.
+    """Interpolate scalar or vector values defined at scattered (X,Y) points.
+
+    Variant of ``interp2d_scattered`` for vector values at each point. Not called within lvmdap.
 
     Parameters
     ----------
@@ -6060,6 +8500,7 @@ def interp2d_scattered_array(
         Coordinates of the target points.
 
     method : {"linear", "nearest"}
+        Defaults to ``'linear'``.
 
     Returns
     -------
@@ -6067,6 +8508,13 @@ def interp2d_scattered_array(
         If val.shape == (N,), result.shape == X_new.shape
 
         If val.shape == (N, M), result.shape == X_new.shape + (M,)
+
+    Raises
+    ------
+    ValueError
+        Reported for ``X and Y must have the same length``, ``The first dimension of val
+        must match len(X) and len(Y)``, ``X_new and Y_new must have the same shape``,
+        ``method must be 'linear' or 'nearest'``.
     """
 
     X = np.asarray(X, dtype=float).ravel()
@@ -6152,8 +8600,10 @@ def interp2d_scattered(
     method="linear",
     smoothing=0.0,
 ):
-    """
-    Interpolate/extrapolate scattered 2D data.
+    """Interpolate/extrapolate scattered 2D data.
+
+    Used by ``interpolate_stellar_field`` (thin-plate spline inside the hull of the stellar-fit
+    fibers) and by ``interpolate_rsp_coeffs`` to interpolate stellar quantities on the sky.
 
     Parameters
     ----------
@@ -6167,24 +8617,25 @@ def interp2d_scattered(
         Coordinates of target points.
 
     method : {"nearest", "linear", "spline", "rbf"}
-        nearest :
-            Nearest-neighbour interpolation/extrapolation.
-
-        linear :
-            Linear interpolation inside the convex hull and
-            nearest-neighbour extrapolation outside.
-
-        spline / rbf :
-            Smooth RBF interpolation with natural extrapolation.
+        Nearest-neighbour interpolation, linear interpolation inside the convex hull with
+        nearest-neighbour extrapolation, or smooth RBF interpolation with extrapolation.
+        Defaults to ``'linear'``.
 
     smoothing : float
         RBF smoothing parameter.
         0 gives exact interpolation.
+        Defaults to ``0.0``.
 
     Returns
     -------
     result : ndarray
         Interpolated/extrapolated values with shape X_new.shape.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``X, Y and val must have the same length``, ``X_new and Y_new must
+        have the same shape``, ``method must be 'nearest', 'linear', 'spline', or 'rbf'``.
     """
 
     X = np.asarray(X, dtype=float).ravel()
@@ -6297,10 +8748,50 @@ def interpolate_emission_line_regions(wl, spectrum, lsf, tab_el, redshift,
                                       continuum_mask=None):
     """Replace expected emission-line windows with local linear interpolation.
 
-    Every line in the rest-frame catalogue is masked, detected or not, within
-    +/- mask_nsigma times the *fiber-specific* instrumental Gaussian LSF sigma
-    measured at its redshifted wavelength. Only unmasked, valid samples anchor
-    the interpolation; the input spectrum is not modified.
+    Every line in the rest-frame catalogue is masked, detected or not, within +/- mask_nsigma times
+    the *fiber-specific* instrumental Gaussian LSF sigma measured at its redshifted wavelength. Only
+    unmasked, valid samples anchor the interpolation; the input spectrum is not modified.
+
+    Parameters
+    ----------
+    wl : array-like
+        Observed wavelength grid in Å, shape (n_wave,), shared by the spectra.
+    spectrum : numpy.ndarray, shape (n_wave,)
+        Spectrum to clean (e.g. observed flux before the stellar fit).
+    lsf : array-like
+        Instrumental Gaussian sigma in Å on the observed wavelength grid.
+    tab_el : astropy.table.Table
+        Emission-line catalogue with rest-frame wavelengths in Å.
+    redshift : float
+        Dimensionless redshift used to relate rest and observed wavelengths.
+    mask_nsigma : float
+        Half-width of each masked window in units of the local LSF sigma; must be finite and
+        non-negative. Defaults to ``3.0``.
+    bad_pixel_mask : array-like of bool or None
+        Mask aligned with the associated flux samples, with True for excluded pixels.
+        Defaults to ``None``.
+    continuum_mask : array-like of bool or None
+        Exclusions for continuum fitting, aligned with the observed wavelength grid.
+        Defaults to ``None``.
+
+    Returns
+    -------
+    cleaned : numpy.ndarray, shape (n_wave,)
+        Copy of ``spectrum`` with the line windows replaced by linear interpolation between
+        valid, unmasked pixels.
+    line_mask : numpy.ndarray of bool, shape (n_wave,)
+        True inside the masked line windows.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``wl, spectrum and lsf must have identical 1D shapes``, ``wl must be
+        finite and strictly increasing``, ``redshift must be finite and greater than -1``,
+        ``mask_nsigma must be finite and nonnegative``, ``continuum_mask must match the
+        wavelength grid``, ``bad_pixel_mask must have the same shape as wl``.
+    InsufficientEmissionLineDataError
+        Reported for ``Fewer than two valid continuum samples outside emission-line
+        masks``.
     """
     wave = np.asarray(wl, dtype=float)
     spec = np.asarray(spectrum, dtype=float)
@@ -6360,11 +8851,9 @@ def process_elines_spec(
     bad_pixel_mask=None,
     interpolate_stellar=True,
 ):
-    """
-    Identify, model, and subtract emission lines from one spectrum.
+    """Identify, model, and subtract emission lines from one spectrum.
 
-    Only peaks associated with the reference wavelengths in tab_el
-    are considered.
+    Only peaks associated with the reference wavelengths in tab_el are considered.
 
     Parameters
     ----------
@@ -6382,34 +8871,56 @@ def process_elines_spec(
         Reference emission-line table containing 'wl' and 'id'.
     z_guess : float
         Adopted redshift, used to shift reference wavelengths.
+        Defaults to ``0.0``.
     peak_threshold : float
         Detection threshold passed to peak_finder.
+        Defaults to ``1.0``.
     n_cut_peaks : float
         Minimum peak amplitude in units of local noise.
+        Defaults to ``2.0``.
     smooth_size : int
         Smoothing width for estimating the noise.
+        Defaults to ``5``.
     velocity_tolerance : float
         Maximum velocity separation (km/s) between a detected
         peak and the expected wavelength of a reference line.
+        Defaults to ``150.0``.
     do_plot : int
         Plotting mode.
+        Defaults to ``0``.
     verbose : int
         Verbosity level.
+        Defaults to ``False``.
+
+    bad_pixel_mask : array-like of bool or None
+        Mask aligned with the associated flux samples, with True for excluded pixels.
+        Defaults to ``None``.
+    interpolate_stellar : bool
+        If True, the returned ``stellar_spectrum`` has the catalogue line windows interpolated
+        over (``interpolate_emission_line_regions``); if False it is simply flux minus the
+        Gaussian peak model, with an empty line mask (the main DAP fits use False and take the
+        stellar spectrum from the decomposition). Defaults to ``True``.
 
     Returns
     -------
     dict
-        emission_model : modeled emission-line spectrum.
-        stellar_spectrum : observed spectrum minus emission model, with
-            all catalogue emission-line regions (+/-3 LSF sigmas)
-            linearly interpolated from neighboring continuum samples.
-        stellar_line_mask : Boolean mask of those interpolated regions when
-            interpolate_stellar=True, otherwise all False.
-        w_peaks : wavelengths of detected peaks.
-        f_peaks : amplitudes of detected peaks.
-        mask_good_peaks : significant positive peak mask.
-        mask_matched_peaks : peaks matched to tab_el.
-        noise : estimated local noise spectrum.
+        Keys include:
+
+        * ``emission_model``: modeled line spectrum, shape (n_wave,), in flux-density units.
+        * ``stellar_spectrum``: observed minus emission model, shape (n_wave,), in
+          flux-density units. If stellar interpolation is enabled, catalogue line regions
+          within three LSF sigmas are filled from neighboring continuum samples.
+        * ``stellar_line_mask``: Boolean mask of those regions, shape (n_wave,).
+          It is all False when stellar interpolation is disabled.
+        * ``w_peaks``: observed wavelengths of detected peaks in Å, shape (n_peaks,).
+        * ``f_peaks``: peak amplitudes in flux-density units, shape (n_peaks,).
+        * ``mask_good_peaks``: Boolean significance mask, shape (n_peaks,).
+        * ``mask_matched_peaks``: Boolean reference-match mask, shape (n_peaks,).
+        * ``noise``: estimated local noise, shape (n_wave,), in flux-density units.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
     """
 
     wl = np.asarray(wl, dtype=float)
@@ -6606,8 +9117,10 @@ def find_and_subtract_elines_spec(
     do_plot=0,
     verbose=0
 ):
-    """
-    Identify and subtract emission lines from one observed spectrum.
+    """Identify and subtract emission lines from one observed spectrum.
+
+    Earlier version of ``process_elines_spec`` that also searches for the redshift between ``z_min``
+    and ``z_max``. Not called within lvmdap.
 
     Parameters
     ----------
@@ -6634,29 +9147,48 @@ def find_and_subtract_elines_spec(
         Allowed redshift interval.
     peak_threshold : float
         Threshold passed to peak_finder.
+        Defaults to ``1.0``.
     n_cut_peaks : float
         Minimum peak amplitude relative to local noise.
+        Defaults to ``2.0``.
     smooth_size : int
         Smoothing width for the noise estimate.
+        Defaults to ``5``.
     velocity_tolerance : float
         Redshift matching tolerance in km/s.
+        Defaults to ``15.0``.
     min_matches : int
         Minimum number of matched emission lines.
+        Defaults to ``3``.
     line_groups : list, optional
         Groups and bonuses passed to find_redshift_weights.
+        Defaults to ``None``.
     subtract_mode : str
         'matched': subtract only peaks matching tab_el.
         'all'    : subtract all significant positive peaks.
+        Defaults to ``'matched'``.
     do_plot : int
         Plotting mode.
+        Defaults to ``0``.
     verbose : int
         Verbosity level.
+        Defaults to ``0``.
 
     Returns
     -------
     dict
         Dictionary containing the stellar spectrum, emission-line
         model, kinematic parameters and peak diagnostics.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``All spectral arrays must have the same shape``, ``subtract_mode must
+        be 'matched' or 'all'``.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
     """
 
     wl = np.asarray(wl, dtype=float)
@@ -6943,8 +9475,7 @@ def cluster_emission_lines(
     max_adjacent_distance=30.0,
     wl_col="wl",
 ):
-    """
-    Cluster emission lines by wavelength using two criteria:cluster_emission_lines
+    """Cluster emission lines by wavelength using two criteria:cluster_emission_lines
 
     1) Maximum total cluster span:
            wl_current - wl_first <= max_cluster_span
@@ -6961,13 +9492,16 @@ def cluster_emission_lines(
 
     max_cluster_span : float
         Maximum wavelength span of a cluster [Angstrom].
+        Defaults to ``100.0``.
 
     max_adjacent_distance : float
         Maximum wavelength separation between adjacent lines in
         the same cluster [Angstrom].
+        Defaults to ``30.0``.
 
     wl_col : str
         Name of wavelength column.
+        Defaults to ``'wl'``.
 
     Returns
     -------
@@ -7039,14 +9573,11 @@ def plot_rss_spectrum_colored(
         line_list=None,
         gamma = 0.5
     ):
-    """
-    Plot an RSS spectrum with wavelength encoded as colour.
+    r"""Plot an RSS spectrum with wavelength encoded as colour.
 
-    Upper panel:
-        RSS image. Hue is determined by wavelength and brightness by flux.
+    Upper panel: RSS image. Hue is determined by wavelength and brightness by flux.
 
-    Lower panel:
-        Representative spectrum plotted as
+    Lower panel: Representative spectrum plotted as
 
             sign(F) * sqrt(abs(F))
 
@@ -7064,39 +9595,63 @@ def plot_rss_spectrum_colored(
 
     cmap : str
         Matplotlib colour map.
+        Defaults to ``'turbo'``.
 
     percentile : tuple
         Percentiles used to normalize the RSS image.
+        Defaults to ``(2, 99.5)``.
 
     figsize : tuple
         Figure size.
+        Defaults to ``(14, 7)``.
 
     mean_method : {'mean', 'median'}
         How to combine RSS spectra.
+        Defaults to ``'median'``.
 
     log_image : bool
         Apply an arcsinh stretch to the RSS intensity.
+        Defaults to ``False``.
 
     z : float
         Redshift used for line positions.
+        Defaults to ``0.0``.
 
     n_lines : int
         Maximum number of lines to label.
+        Defaults to ``12``.
 
     line_window : float
         Half-width [Angstrom] around each expected line used
         to estimate its observed strength.
+        Defaults to ``5.0``.
 
     label_lines : bool
         Label emission lines.
+        Defaults to ``True``.
 
     line_list : dict or None
         Dictionary {label: wavelength}.
         If None, a default optical list is used.
 
+    ylabel : str
+        Label of the image y axis. Defaults to ``'Spectrum #'``.
+    flux_label : str
+        Label of the lower panel's flux axis. Defaults to ``'$\mathrm{sign}(F)\sqrt{|F|}$'``.
+    gamma : float
+        Exponent of the signed power scaling sign(F)·abs(F)**gamma of the plotted mean spectrum.
+        Defaults to ``0.5``.
+
     Returns
     -------
     fig, (ax_img, ax_spec)
+
+    Raises
+    ------
+    ValueError
+        Reported for ``rss must have shape (n_spec, n_wave)``,
+        ``f'rss.shape[1]={rss.shape[1]}, wave.size={wave.size}'``, ``mean_method must be
+        'mean' or 'median'``.
     """
 
     wave = np.asarray(wave, dtype=float)

@@ -1,4 +1,8 @@
-"""Post-process an LV DAP observation and refit the cleaned RSS."""
+"""Post-process an LV DAP observation and refit the cleaned RSS.
+
+The refit archives the subtracted component and maintains its provenance in the
+official FITS products.
+"""
 
 import argparse
 import csv
@@ -25,6 +29,34 @@ C_KMS = 299792.458
 
 
 def galaxy_redshift(target, cache, seed_catalog):
+    """Resolve and cache the Local Volume galaxy redshift.
+
+    The Local Volume refit uses the target redshift to place the galaxy search window after
+    foreground subtraction.
+
+    Checks the supplied table and uses available SIMBAD or NED information for an uncached
+    name.
+
+    Parameters
+    ----------
+    target : str
+        Target designation from the exposure header.
+    cache : str or pathlib.Path
+        Location of the catalogue cache or cached file.
+    seed_catalog : str or pathlib.Path
+        Local Volume catalogue used before querying remote services.
+
+    Returns
+    -------
+    float
+        Dimensionless galaxy redshift or None for a non-LV target.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``f'No finite cached redshift for {target}'``, ``f'No SIMBAD or NED
+        redshift for {target}'``.
+    """
     from astroquery.ipac.ned import Ned
     from astroquery.simbad import Simbad
 
@@ -73,6 +105,15 @@ def galaxy_redshift(target, cache, seed_catalog):
         rows.append(dict(target=target, name=name, redshift=z, is_lv=str(is_lv).lower()))
 
         def write(path):
+            """Write the updated Local Volume catalogue rows.
+
+            Called with a temporary path by the cache's atomic writer.
+
+            Parameters
+            ----------
+            path : str or pathlib.Path
+                File path read or written by this routine.
+            """
             with path.open('w', newline='') as stream:
                 writer = csv.DictWriter(stream, fieldnames=fields)
                 writer.writeheader()
@@ -83,6 +124,32 @@ def galaxy_redshift(target, cache, seed_catalog):
 
 
 def mw_component(header, hdus, pt, measurements):
+    """Identify the Milky Way component of the first-pass product.
+
+    Uses the recorded Cloud marker or the relative Hα velocities for the Local Volume case.
+
+    Parameters
+    ----------
+    header : astropy.io.fits.Header
+        FITS header to read or update as stated below.
+    hdus : sequence
+        FITS extensions to assemble in the product.
+    pt : astropy.table.Table
+        Pointing table in the same row order as the spectra.
+    measurements : astropy.table.Table
+        BEST line measurements from the first pass.
+
+    Returns
+    -------
+    int
+        Component number selected for Milky Way subtraction.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``Cloud product has no unique MW component marker``, ``Cannot identify
+        the MW component from the two BEST Hα velocities``.
+    """
     if header.get('MWRULE') in ('LMC', 'SMC', 'MagBridge'):
         component = int(header.get('MWRESULT', 0))
         if component not in (1, 2):
@@ -110,6 +177,35 @@ def mw_component(header, hdus, pt, measurements):
 
 
 def add_line_uncertainty(wave, variance, measurements, component, scale, model_rows):
+    """Add variance from the subtracted line flux uncertainties.
+
+    Evaluates each available BEST error profile on the observed wavelength grid.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    variance : array-like
+        Per-pixel flux-density variance updated with line-model uncertainty.
+    measurements : astropy.table.Table
+        BEST line measurements from the first pass.
+    component : int
+        Gas component number identifying the associated measurements.
+    scale : float
+        Conversion between fitted and frame flux units.
+    model_rows : array-like
+        Mapping of pointing rows to spectral model rows.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``f'Missing BEST flux uncertainty for subtracted line {line}'``.
+
+    Notes
+    -----
+    May modify ``variance`` in place.
+    """
     suffix = f'_best_C{component:02d}'
     for name in measurements.colnames:
         if not (name.startswith('flux_') and name.endswith(suffix)):
@@ -130,6 +226,36 @@ def add_line_uncertainty(wave, variance, measurements, component, scale, model_r
 
 
 def replace_star_fibers(flux, error, bad, pt, stars):
+    """Interpolate Gaia-star fibers from uncontaminated neighbors.
+
+    Before the Local Volume refit, replace selected stellar spectra using neighboring
+    measurements and record replacements in the pointing table.
+
+    Updates the spectra, errors and Gaia-star fields of the pointing table.
+
+    Parameters
+    ----------
+    flux : array-like
+        Sampled flux density on the input wavelength grid, in the input spectral units.
+    error : array-like
+        One-sigma uncertainties matching the spectrum or RSS in flux-density units.
+    bad : ndarray of bool
+        Invalid spectral samples, aligned with the flux array.
+    pt : astropy.table.Table
+        Pointing table in the same row order as the spectra.
+    stars : astropy.table.Table
+        Catalogue rows used to associate sources with science fibers.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``No usable non-star neighbors for LV cleaning``, ``f"No usable
+        wavelengths in the neighbors for fiber {pt['fiberid'][i]}"``.
+
+    Notes
+    -----
+    May modify ``error``, ``flux``, ``pt`` in place.
+    """
     ra, dec = (np.asarray(pt[key], dtype=float) for key in ('ra', 'dec'))
     star_ra, star_dec = (np.asarray(stars[key], dtype=float) for key in ('ra', 'dec'))
     star_id = np.zeros(len(pt), dtype=np.int64)
@@ -161,7 +287,44 @@ def replace_star_fibers(flux, error, bad, pt, stars):
 
 
 def write_clean_frame(original, destination, pt, flux, error, wave, nx_range, ny_range):
-    """Write cleaned samples into the original lvmSFrame layout."""
+    """Write cleaned samples into the original lvmSFrame layout.
+
+    The LV workflow feeds this cleaned frame to the second pass with the first-pass mask and
+    instrumental resolution.
+
+    Parameters
+    ----------
+    original : str or pathlib.Path
+        Original exposure or DAP product used in the refit.
+    destination : str or pathlib.Path
+        File path read or written by this routine.
+    pt : astropy.table.Table
+        Pointing table in the same row order as the spectra.
+    flux : array-like
+        Sampled flux density on the input wavelength grid, in the input spectral units.
+    error : array-like
+        One-sigma uncertainties matching the spectrum or RSS in flux-density units.
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    nx_range : pair of int or None
+        Lower and upper wavelength indices for slicing the input.
+    ny_range : pair of int or None
+        Lower and upper spectrum-row indices for slicing the input.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``Original FLUX and SLITMAP have different row counts``, ``Original
+        lvmSFrame exposure does not match the DAP pointing table``, ``Original lvmSFrame
+        fiber order does not match the DAP pointing table``, ``Original lvmSFrame
+        wavelength selection does not match the DAP MODEL``, ``Original lvmSFrame has no
+        IVAR or ERROR extension used by the DAP``.
+
+    Notes
+    -----
+    Writes the cleaned lvmSFrame to the destination FITS file.
+    """
     with fits.open(original, memmap=False) as hdus:
         slit = hdus['SLITMAP'].data
         image = hdus['FLUX'].data
@@ -207,7 +370,44 @@ def write_clean_frame(original, destination, pt, flux, error, wave, nx_range, ny
 
 def archive_mw_component(source, dap_path, model_path, component, pt, observed, mw_model,
                          model_rows, source_model_header):
-    """Append the subtracted first-pass MW data to the completed LV refit."""
+    """Append the subtracted first-pass MW data to the completed LV refit.
+
+    After the LV refit the official product retains the original spectrum and the subtracted
+    foreground model.
+
+    Parameters
+    ----------
+    source : str or pathlib.Path
+        Original exposure or DAP product used in the refit.
+    dap_path : str or pathlib.Path
+        Original exposure or DAP product used in the refit.
+    model_path : str or pathlib.Path
+        Companion MODEL FITS path.
+    component : int
+        Gas component number identifying the associated measurements.
+    pt : astropy.table.Table
+        Pointing table in the same row order as the spectra.
+    observed : array-like
+        Original or foreground model flux density by fiber and wavelength.
+    mw_model : array-like
+        Original or foreground model flux density by fiber and wavelength.
+    model_rows : array-like
+        Mapping of pointing rows to spectral model rows.
+    source_model_header : astropy.io.fits.Header
+        FITS metadata copied into the derived product.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``First-pass and LV refit PT must contain the same unique fiber IDs``,
+        ``f'{hdu.name} has duplicate or unmatched fiber IDs'``, ``f'LV refit already
+        contains {name}'``, ``First-pass and LV refit MODEL grids or units differ``, ``f'LV
+        refit MODEL already contains {model_name}'``.
+
+    Notes
+    -----
+    Stages the revised DAP and MODEL products with the archived foreground component.
+    """
     component_suffix = f'_C{component:02d}'
     emission_extension = re.compile(r'((?:NP|PM|PEK|BEST)_ELINES_[BRI])(?:_(\d+))?(_C\d{2})')
     model_name = MODEL_COMPONENT_NAMES['gas_model_second']
@@ -283,6 +483,23 @@ def archive_mw_component(source, dap_path, model_path, component, pt, observed, 
 
 
 def main(argv=None):
+    """The Local Volume command selects the foreground component, cleans the frame and starts the
+    galaxy refit.
+
+    Parameters
+    ----------
+    argv : sequence of str or None
+        Command-line tokens for this invocation. Defaults to ``None``.
+
+    Returns
+    -------
+    int
+        Command exit status, zero for success.
+
+    Notes
+    -----
+    May print progress, diagnostics, or the result to the terminal.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('dap_file', type=Path)
     parser.add_argument('config_yaml', type=Path)

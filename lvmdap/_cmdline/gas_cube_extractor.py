@@ -1,3 +1,8 @@
+"""Extract gas measurements from DAP cube products.
+
+The command selects line data and writes derived FITS maps or cubes.
+"""
+
 import sys
 import os
 import numpy as np
@@ -35,9 +40,41 @@ HALPHA_WL = 6562.85
 CUBE_PATTERN = ".cube.fits.gz"
 
 def _no_traceback(type, value, traceback):
+  """The command-line exception hook prints the exception message without expanding the Python
+  stack.
+
+  Parameters
+  ----------
+  type : type
+      Exception class supplied by the interpreter.
+  value : BaseException
+      Exception instance whose message is printed.
+  traceback : types.TracebackType
+      Interpreter traceback omitted from the concise diagnostic.
+
+  Notes
+  -----
+  May print progress, diagnostics, or the result to the terminal.
+  """
   print(value)
 
 def get_cs_map(filename, good_pix_mask):
+    """Read the spatial segmentation map used by cube extraction.
+
+    The supplied good-pixel mask selects the spatial samples.
+
+    Parameters
+    ----------
+    filename : str or pathlib.Path
+        File path read or written by this routine.
+    good_pix_mask : ndarray of bool
+        Spatial pixels eligible for segmentation.
+
+    Returns
+    -------
+    array-like
+        Segment identifier per spatial pixel.
+    """
     cs = fits.open(filename)
 
     yo, xo = np.where(cs[0].data>0)
@@ -50,6 +87,21 @@ def get_cs_map(filename, good_pix_mask):
     return seg_map__yx
 
 def read_fit_elines_rss(filename):
+    """Read the emission-line fit records for the RSS spectra.
+
+    The returned values are used to reconstruct gas output over the cube.
+
+    Parameters
+    ----------
+    filename : str or pathlib.Path
+        File path read or written by this routine.
+
+    Returns
+    -------
+    tuple
+        Rest wavelengths in Å and line-by-segment flux, velocity, width and corresponding
+        uncertainty arrays.
+    """
     iseg = 0
     wave__s, flux__s, eflux__s, vel__s, evel__s, sig__s, esig__s = [], [], [], [], [], [], []
     mtypes, wlc, flx, e_flx, sig, e_sig, vel, e_vel = [], [], {}, {}, {}, {}, {}, {}
@@ -104,6 +156,37 @@ def read_fit_elines_rss(filename):
     return wave__m, flux__ms, eflux__ms, vel__ms, evel__ms, sig__ms, esig__ms
 
 def get_gas_cube(org_cube__wyx, err_cube__wyx, org_wave__w, out_rss__tsw, wave_rss__w, seg_map__yx, label, slice_conf, spatial_psf):
+    """Project fitted RSS gas data into a spatial cube.
+
+    Uses the segment map and requested profile settings to write cube products.
+
+    Parameters
+    ----------
+    org_cube__wyx : array-like
+        Flux-density cube with axes wavelength, y and x.
+    err_cube__wyx : array-like
+        One-sigma flux-density errors matching the wavelength by y by x input cube.
+    org_wave__w : array-like
+        Wavelength of each spectral pixel in Å.
+    out_rss__tsw : array-like
+        Model planes indexed by plane, spatial segment and wavelength.
+    wave_rss__w : array-like
+        Wavelength of each spectral pixel in Å.
+    seg_map__yx : array-like
+        Segment number at each spatial pixel.
+    label : str
+        Identifier used in diagnostics and output names.
+    slice_conf : str or pathlib.Path
+        Spectral slice definition used to normalize the reconstruction.
+    spatial_psf : float
+        Smoothing width for the spatial reconstruction.
+
+    Returns
+    -------
+    tuple
+        Gas and stellar model cubes by wavelength and spatial position, plus a two-dimensional
+        normalization map.
+    """
     slice_prefix = f'img_{label}'
     slices = get_slice(copy(org_cube__wyx), org_wave__w, slice_prefix, slice_conf)
     V__yx = list(slices.values())[0]
@@ -195,6 +278,19 @@ def get_gas_cube(org_cube__wyx, err_cube__wyx, org_wave__w, out_rss__tsw, wave_r
     return gas_cube__wyx, rsp_mod_cube__wyx, scale_seg__yx
 
 def _main(cmd_args=sys.argv[1:]):
+    """The gas-cube command projects fitted segment spectra back onto the original spatial grid.
+
+    Parameters
+    ----------
+    cmd_args : sequence of str or None
+        Command-line tokens to parse, in argument order. Defaults to ``sys.argv[1:]``.
+
+    Notes
+    -----
+    Saves the RGB preview as a JPEG in the output directory.
+
+    May print progress, diagnostics, or the result to the terminal.
+    """
     parser = argparse.ArgumentParser(
         description="Run gas cube extraction from RSS analysis"
     )

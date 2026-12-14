@@ -21,6 +21,9 @@ def detect_lvm_artifacts(flux, error, wavelength, lsf, drp_mask=None, *,
                          median_window=11):
     """Return a boolean extra mask for strictly sub-LSF 1--2-pixel defects.
 
+    During input preparation these additional exclusions supplement the original detector
+    mask.
+
     Parameters
     ----------
     flux, error : ndarray (n_fiber, n_wave)
@@ -33,18 +36,38 @@ def detect_lvm_artifacts(flux, error, wavelength, lsf, drp_mask=None, *,
     drp_mask : ndarray, optional
         Existing DRP bit mask; never altered. Nonzero pixels are excluded
         from detection, including the two-pixel neighborhood.
+        Defaults to ``None``.
     spike_sigma : float
         Minimum absolute excursion relative to original error.
+        Defaults to ``8.0``.
     shape_sigma : float
         Minimum significance of the missing LSF-expected wing support.
+        Defaults to ``3.0``.
     support_fraction : float
         Conservative fraction of the minimum LSF-model wing strength that
         must be absent before the pixel(s) can be flagged.
+        Defaults to ``0.35``.
     min_lsf_pixels : float
         Minimum instrumental sigma / wavelength-pixel spacing required
         for shape discrimination (avoid misclassifying unresolved lines).
+        Defaults to ``1.1``.
     median_window : odd int
         Width of per-fiber local baseline estimate, in pixels.
+        Defaults to ``11``.
+
+    Returns
+    -------
+    ndarray of bool
+        Additional invalid pixels aligned with the RSS, excluding previously masked samples.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``flux/error must share RSS shape and wavelength match columns``,
+        ``wavelength must be strictly increasing and contain >=7 samples``, ``median_window
+        must be odd and >=7``, ``detection parameters must be finite and positive``,
+        ``support_fraction must be < 1``, ``DRP mask must match RSS shape``, ``LSF must be
+        (n_wave,) or (n_fiber, n_wave)``.
 
     Notes
     -----

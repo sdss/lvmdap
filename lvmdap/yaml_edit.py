@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-yaml_edit.py
-============
+"""Apply dictionary overrides to a YAML file.
 
 Programmatic version of the ``_yaml_edit`` CLI: edit a YAML file by
-applying a dictionary of overrides, instead of parsing ``sys.argv``.
+applying a dictionary of overrides, instead of parsing ``sys.argv``. For example::
 
     from yaml_edit import edit_yaml
 
@@ -53,11 +51,33 @@ _PATH_TOKEN_RE = re.compile(
 
 @dataclass(frozen=True)
 class _SetOptions:
+    """Store options for applying YAML path updates.
+
+    The editor uses this state to decide whether missing nested keys may be created.
+
+    Attributes
+    ----------
+    create_missing : bool
+        Permit creation of missing configuration paths. Defaults to ``False``.
+    """
     create_missing: bool = False
 
 
 def parse_value(raw: str) -> Any:
-    """Parse a string into Python types (YAML first, then literal for tuples)."""
+    """Parse a string into Python types (YAML first, then literal for tuples).
+
+    The YAML editor converts the supplied command-line spelling before replacing a setting.
+
+    Parameters
+    ----------
+    raw : str
+        Command-line text to interpret as a YAML value.
+
+    Returns
+    -------
+    Any
+        Decoded YAML scalar or container, with literal parsing for tuples.
+    """
     try:
         val = yaml.safe_load(raw)
     except Exception:
@@ -81,7 +101,25 @@ def parse_value(raw: str) -> Any:
 
 
 def split_path(key_path: str) -> List[Any]:
-    """Split dotted path with optional list indices: a.b[0].c -> ['a','b',0,'c']."""
+    """Split dotted path with optional list indices: a.b[0].c -> ['a','b',0,'c'].
+
+    The configuration updater needs separate mapping and list steps to reach a nested option.
+
+    Parameters
+    ----------
+    key_path : str
+        Dotted configuration key with optional bracketed list indices.
+
+    Returns
+    -------
+    sequence
+        Mapping keys and integer list indices in traversal order.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``f"Invalid key path segment: '{seg}' in '{key_path}'"``.
+    """
     parts: List[Any] = []
     for seg in key_path.split("."):
         m = _PATH_TOKEN_RE.fullmatch(seg)
@@ -96,7 +134,40 @@ def split_path(key_path: str) -> List[Any]:
 
 
 def set_by_path(obj: Any, key_path: str, value: Any, opts: _SetOptions) -> None:
-    """Set obj[key_path] = value, where key_path may contain dots and [idx]."""
+    """Set obj[key_path] = value, where key_path may contain dots and [idx].
+
+    The YAML editor applies a single parsed override to the loaded configuration tree.
+
+    Parameters
+    ----------
+    obj : dict or list
+        Configuration tree modified at the selected path.
+    key_path : str
+        Dotted configuration key with optional bracketed list indices.
+    value : Any
+        Replacement YAML scalar, sequence or mapping.
+    opts : _SetOptions
+        Policy controlling creation of absent keys.
+
+    Returns
+    -------
+    None
+        This routine returns no value.
+
+    Raises
+    ------
+    KeyError
+        Reported for ``f"Path '{key_path}': expected list, got {type(cur).__name__}"``,
+        ``f"Path '{key_path}': expected dict, got {type(cur).__name__}"``, ``f"Key '{t}'
+        not found while setting '{key_path}'."``, ``f"Path '{key_path}': expected list at
+        final parent, got {type(cur).__name__}"``, ``f"Path '{key_path}': expected dict at
+        final parent, got {type(cur).__name__}"``, ``f"Key '{last}' not found while setting
+        '{key_path}'."``.
+    IndexError
+        Reported for ``f"Path '{key_path}': list index {t} out of range
+        (len={len(cur)})"``, ``f"Path '{key_path}': list index {last} out of range
+        (len={len(cur)})"``.
+    """
     tokens = split_path(key_path)
     cur = obj
     for t in tokens[:-1]:
@@ -141,6 +212,9 @@ def edit_yaml(
 ) -> Dict[str, Any]:
     """Read a YAML file, apply ``overrides``, and write the result.
 
+    The prior-setting utility uses this writer to carry the exposure-specific redshift choices
+    into the run configuration.
+
     Parameters
     ----------
     input_path : str
@@ -159,16 +233,27 @@ def edit_yaml(
         Create intermediate mappings and new leaf keys instead of raising
         ``KeyError``.  Note this cannot create list elements: an index
         must already exist.
+        Defaults to ``False``.
     parse_values : bool
         Interpret string values with :func:`parse_value` (YAML scalar
         rules, plus tuple/list/dict literals).  Leave ``False`` when the
         values are already proper Python objects, otherwise a string like
         ``"1.0"`` silently becomes a float.
+        Defaults to ``False``.
 
     Returns
     -------
     dict
         The modified structure, whether or not it was written.
+
+    Raises
+    ------
+    TypeError
+        Reported for ``f'overrides must be a mapping, got {type(overrides).__name__}'``,
+        ``f'Override keys must be strings, got {type(k).__name__}: {k!r}'``.
+    ValueError
+        Reported for ``f"Top-level YAML in '{input_path}' must be a mapping (dict), got
+        {type(data).__name__}."``.
 
     Notes
     -----
@@ -216,7 +301,26 @@ def edit_yaml(
 
 
 def _parse_override_tokens(argv: List[str]) -> List[Tuple[str, str]]:
-    """Parse unknown argv tokens into (key, raw_value). Supports --k=v and --k v."""
+    """Parse unknown argv tokens into (key, raw_value). Supports --k=v and --k v.
+
+    The command-line editor gathers overrides before parsing their values as YAML.
+
+    Parameters
+    ----------
+    argv : List[str]
+        Command-line tokens for this invocation.
+
+    Returns
+    -------
+    sequence
+        Ordered pairs of override keys and unparsed argument text.
+
+    Raises
+    ------
+    SystemExit
+        Reported for ``f"Unexpected token '{tok}'. Overrides must start with '--'."``,
+        ``f"Missing value for '--{tok}'. Use --{tok}=VALUE or --{tok} VALUE."``.
+    """
     out: List[Tuple[str, str]] = []
     i = 0
     while i < len(argv):
@@ -237,6 +341,18 @@ def _parse_override_tokens(argv: List[str]) -> List[Tuple[str, str]]:
 
 
 def main(cmd_args: List[str] = None) -> int:
+    """Apply command-line overrides to a YAML file and save the edited configuration.
+
+    Parameters
+    ----------
+    cmd_args : List[str]
+        Command-line tokens to parse, in argument order. Defaults to ``None``.
+
+    Returns
+    -------
+    int
+        Zero on normal command completion.
+    """
     if cmd_args is None:
         cmd_args = sys.argv[1:]
     parser = argparse.ArgumentParser(

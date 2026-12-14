@@ -1,4 +1,8 @@
-"""Matched-filter component scan and line-confusion diagnostics."""
+"""Matched-filter component scan and line-confusion diagnostics.
+
+This stage compares strong-line templates over velocity grids and retains candidates
+separated at the local instrumental resolution.
+"""
 
 import numpy as np
 
@@ -9,7 +13,29 @@ HALPHA = 6562.85
 
 
 def residual_error_floor(gas, errors, bad, median_model):
-    """Use the detector error unless at least 20 valid rows support a MAD."""
+    """Use the detector error unless at least 20 valid rows support a MAD.
+
+    The component scan guards against underestimated pixel errors by measuring the scatter of
+    residuals across fibers.
+
+    Parameters
+    ----------
+    gas : array-like
+        Gas flux density on the observed wavelength grid. The leading axis indexes spectra
+        when the routine consumes an RSS.
+    errors : array-like
+        One-sigma uncertainties matching the spectrum or RSS in flux-density units.
+    bad : array-like
+        Boolean array aligned with the spectral samples. True excludes a pixel. The leading
+        axis indexes spectra when the routine consumes an RSS.
+    median_model : array-like
+        Median continuum estimate in spectral flux-density units.
+
+    Returns
+    -------
+    array-like
+        Effective one-sigma noise per sample after applying the residual floor.
+    """
     effective = np.array(errors, dtype=float, copy=True)
     for start in range(0, gas.shape[1], 256):
         columns = slice(start, start + 256)
@@ -25,7 +51,34 @@ def residual_error_floor(gas, errors, bad, median_model):
 
 
 def matched_line_grid(wave, signal, error, valid, lsf, rest, grid):
-    """Measure signed fluxes and uncertainties for each line and velocity."""
+    """Measure signed fluxes and uncertainties for each line and velocity.
+
+    The velocity scan compares candidate shifts using a matched profile for each strong
+    transition.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    signal : array-like
+        Sampled flux density on the input wavelength grid, in the input spectral units.
+    error : array-like
+        One-sigma error aligned with the flux samples, in the same flux-density units.
+    valid : array-like
+        Boolean array selecting usable spectral samples.
+    lsf : array-like
+        Instrumental Gaussian sigma in Å on the observed wavelength grid.
+    rest : array-like
+        Rest wavelength in Å for each fitted line.
+    grid : array-like
+        Trial radial velocities in km/s.
+
+    Returns
+    -------
+    tuple
+        Integrated line fluxes and one-sigma errors by transition and trial velocity.
+    """
     flux = np.full((len(rest), len(grid)), np.nan)
     uncertainty = flux.copy()
     for j, wavelength in enumerate(rest):
@@ -59,7 +112,24 @@ def matched_line_grid(wave, signal, error, valid, lsf, rest, grid):
 
 
 def doublet_consistency(rest, flux, error):
-    """Reject overbright weak doublet members when both fluxes are measurable."""
+    """Reject overbright weak doublet members when both fluxes are measurable.
+
+    The scanner screens candidate peaks against the strengths of related doublet members.
+
+    Parameters
+    ----------
+    rest : array-like
+        Rest wavelength in Å for each fitted line.
+    flux : array-like
+        Flux density in the working units of the fit.
+    error : array-like
+        One-sigma error aligned with the flux samples, in the same flux-density units.
+
+    Returns
+    -------
+    ndarray of bool
+        Candidate velocities passing the doublet checks.
+    """
     valid = np.ones(flux.shape[1], dtype=bool)
     for weak, strong, ratio in ((6548.05, 6583.45, 3.05), (4958.91, 5006.84, 2.98)):
         w = np.flatnonzero(np.abs(rest - weak) < 0.05)
@@ -73,7 +143,55 @@ def doublet_consistency(rest, flux, error):
 
 def scan_components(wave, gas, errors, bad, lsf, rest, prior, median_model, *,
                     half_range=400., halpha_sn=5., return_halpha_only=False, return_scores=False, windows=None):
-    """Return up to three strong-line velocities, optionally with separate Hα-only peaks."""
+    """Return up to three strong-line velocities, optionally with separate Hα-only peaks.
+
+    Before fitting the continuum, locate velocity systems whose emission could bias the
+    stellar fit.
+
+    Parameters
+    ----------
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    gas : array-like
+        Gas flux density on the observed wavelength grid.
+    errors : array-like
+        One-sigma uncertainties matching the spectrum or RSS in flux-density units.
+    bad : array-like
+        Boolean array aligned with the spectral samples. True excludes a pixel.
+    lsf : array-like
+        Instrumental Gaussian sigma in Å on the observed wavelength grid.
+    rest : array-like
+        Rest wavelength in Å for each fitted line.
+    prior : float
+        Center of the velocity scan in km/s.
+    median_model : array-like
+        Median continuum estimate in spectral flux-density units.
+    half_range : float
+        Search half-width in km/s. Defaults to ``400.0``.
+    halpha_sn : float
+        Minimum detection significance for Hα-only candidates. Defaults to ``5.0``.
+    return_halpha_only : bool
+        Include the requested candidate diagnostics with the scan result. Defaults to
+        ``False``.
+    return_scores : bool
+        Include the requested candidate diagnostics with the scan result. Defaults to
+        ``False``.
+    windows : sequence
+        Allowed velocity intervals in km/s. Defaults to ``None``.
+
+    Returns
+    -------
+    ndarray or tuple
+        Up to three velocities per fiber in km/s, shape (n_fiber, 3), padded with NaN.
+        Optional Hα-only and score arrays follow the same layout.
+
+    Raises
+    ------
+    ValueError
+        Reported for ``Invalid strong-line scan prior, range or Halpha threshold``,
+        ``Scored scan requires return_halpha_only``.
+    """
     if not (np.isfinite(half_range) and half_range >= 10 and np.isfinite(prior)
             and np.isfinite(halpha_sn) and halpha_sn > 0):
         raise ValueError('Invalid strong-line scan prior, range or Halpha threshold')
@@ -127,8 +245,52 @@ def scan_components(wave, gas, errors, bad, lsf, rest, prior, median_model, *,
 
 
 def _pick_components(grid, score, eligible, wave, lsf, output, *, exclude=(), scores=None, partitions=None):
-    """Use the same velocity separation for all candidates."""
+    """Use the same velocity separation for all candidates.
+
+    The scan suppresses nearby duplicate detections while selecting distinct velocity systems.
+
+    Parameters
+    ----------
+    grid : array-like
+        Trial radial velocities in km/s.
+    score : array-like
+        Candidate significance on the velocity grid.
+    eligible : ndarray of bool
+        Candidate locations admitted or excluded from peak selection.
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
+        associated spectrum.
+    lsf : array-like
+        Instrumental Gaussian sigma in Å on the observed wavelength grid.
+    output : str or pathlib.Path
+        Exposure configuration path or output directory.
+    exclude : sequence
+        Already selected velocities in km/s used to suppress nearby candidates. Defaults to
+        ``()``.
+    scores : array-like
+        Output score per accepted velocity peak. Defaults to ``None``.
+    partitions : sequence
+        Search regions treated separately when choosing peaks. Defaults to ``None``.
+
+    Notes
+    -----
+    May modify ``output``, ``scores`` in place.
+    """
     def outside(velocity):
+        """Test whether a trial velocity is separated from existing components.
+
+        Applies the candidate-separation rule using the shared wavelength and LSF inputs.
+
+        Parameters
+        ----------
+        velocity : float
+            Line-of-sight velocity in km/s.
+
+        Returns
+        -------
+        ndarray of bool
+            Trial velocities sufficiently separated from the accepted peak.
+        """
         center = HALPHA * (1 + velocity / C_KMS)
         width = np.hypot(np.interp(center, wave, lsf), center * 20 / C_KMS)
         return np.abs(grid - velocity) > 2.5 * width * C_KMS / center
