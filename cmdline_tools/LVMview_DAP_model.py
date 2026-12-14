@@ -51,6 +51,7 @@ from lvmdap.production_products import (
 )
 
 from astropy.table import Table
+from scipy.spatial import cKDTree
 
 import matplotlib as mpl
 import matplotlib.colors as mpl_colors
@@ -1215,6 +1216,13 @@ class DAPViewApp(tk.Tk):
             dec0 = float(np.nanmedian(self.dec[vis])) if vis.any() else 0.0
             cosd = max(np.cos(np.deg2rad(dec0)), 1e-3)
             d = FIBER_DIAM_ARCSEC / 3600.0
+            finite = np.isfinite(x) & np.isfinite(y)
+            if np.count_nonzero(finite) > 1:
+                positions = np.column_stack([x[finite] * cosd, y[finite]])
+                distances, _ = cKDTree(positions).query(positions, k=2)
+                spacing = np.median(distances[:, 1])
+                if spacing > 2 * d:
+                    d = spacing
             # units='xy': widths in RA degrees, heights in Dec degrees -> round fibers on sky
             self._coll = EllipseCollection(widths=np.full(len(x), d / cosd), heights=np.full(len(x), d),
                                            angles=0, units='xy', offsets=np.column_stack([x, y]),

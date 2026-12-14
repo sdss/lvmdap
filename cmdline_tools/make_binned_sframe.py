@@ -3,8 +3,9 @@
 
 Owner rules (2026-12-14, reviews/tasks/BINNED-SFRAME-EXAMPLES_2.1.5_CODEX_TASK.md): science fibers only;
 hexagons of 19 fibers tiling the IFU lattice; per pixel, sums over the good members only (MASK == 0, finite FLUX,
-finite IVAR > 0, fibstatus == 0): FLUX = sum, IVAR = 1/sum(1/ivar), SKY = sum, LSF = mean; pixel masked where no
-member is good. Output lvmSFrame-bin-EXPNUM.fits with PRIMARY, FLUX, IVAR, MASK, WAVE, LSF, SKY, SLITMAP.
+finite IVAR > 0, fibstatus == 0): FLUX = sum, IVAR = 1/sum(1/ivar), SKY = sum, LSF = mean. Mask the aperture
+pixel if any member with fibstatus == 0 has a bad pixel, or if no member is good.
+Output lvmSFrame-bin-EXPNUM.fits with PRIMARY, FLUX, IVAR, MASK, WAVE, LSF, SKY, SLITMAP.
 
 Usage: python make_binned_sframe.py lvmSFrame-EXPNUM.fits OUTPUT_DIR
 """
@@ -104,7 +105,7 @@ def main(argv):
                 bsky[k] = np.where(ok, np.where(gm, sky[m], 0).sum(0), 0)
                 blsf[k] = np.where(ok, np.where(gm, lsf[m], 0).sum(0) / np.maximum(ngood, 1),
                                    np.nanmean(lsf[m], axis=0))
-            bmask[k] = np.where(ok, 0, 1)
+            bmask[k] = np.where(ok & (ngood == np.count_nonzero(fiber_ok[m])), 0, 1)
             c = centres[g]
             centre = m[np.argmin(hexdist(qr[m, 0] - c[0], qr[m, 1] - c[1]))]
             row = {name: slit[name][science[centre]] for name in slit.colnames}
@@ -125,7 +126,7 @@ def main(argv):
         primary.header['BINNED'] = (19, 'fibers per hexagonal aperture')
         primary.header['BINSRC'] = (source.name, 'unbinned input frame')
         primary.header['NBIN'] = (n, 'number of apertures')
-        primary.header['BINRULE'] = ('good members only', 'pixel combination rule')
+        primary.header['BINRULE'] = ('mask if any member is bad', 'members with fibstatus == 0')
 
         def image(name, data):
             return fits.ImageHDU(data, header=h[name].header.copy(), name=name)
