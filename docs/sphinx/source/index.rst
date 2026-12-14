@@ -11,14 +11,36 @@ This is the Sphinx documentation for the SDSS Python product lvmdap
 
 .. toctree::
    :maxdepth: 1
-   :caption: Contents
+   :caption: Getting started
 
    intro
    Installation
+   Quickstart
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Pipeline workflow
+
+   PipelineWorkflow
+   SetZ
+   DapConf
+   LocalRunner
+   GaiaStarCleaning
+   LocalVolume
+   GenOutputModel
+   SimSpecRSP
+
+.. toctree::
+   :maxdepth: 1
+   :caption: Reference
+
+   YAMLConfig
+   InputFormat
+   Products
+   CLI
    DirectoryStructure
-   Overview
-   CHANGELOG
    api
+   CHANGELOG
 
 
 Indices and tables

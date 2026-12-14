@@ -1,71 +1,56 @@
-Directory Structure
+Directory structure
 ===================
 
-After a successful installation, the LVM-DAP directory should be structured as follows:
-
-Top-Level Structure
--------------------
+Repository layout (version 2.1.4). Only the directories and modules a user or
+developer needs are listed.
 
 .. code-block:: text
 
     lvmdap/
-    ├── dist/               # Distribution files
-    ├── lvmdap/             # Main package source code
-    ├── _examples/          # Example data and scripts
-    ├── _fitting_data/      # Stellar templates (download separately)
-    ├── _legacy/            # Configuration file examples
-    ├── notebooks/          # Jupyter notebooks for interactive use
-    ├── docs/               # Documentation
-    ├── poetry.lock         # Poetry dependency lock file
-    ├── pyproject.toml      # Project configuration
-    ├── README.md           # Project readme
-    └── setup.py            # Setup script
+    ├── lvmdap/                  Python package
+    │   ├── _cmdline/            entry points (see the CLI page)
+    │   ├── dap_core.py          main analysis flow, YAML defaults, product writing
+    │   ├── dap_tools.py         I/O (load_LVM_rss, read_DAP_file), plotting helpers
+    │   ├── cube_io.py           3DCubeGen cube input
+    │   ├── flux_elines_tools.py non-parametric (NP) line measurements
+    │   ├── pek_tools.py         linked Gaussian fits (PEK)
+    │   ├── linked_line_fitter.py
+    │   ├── spatial_gas_seed.py  spatial regularisation of the gas-velocity seed
+    │   ├── strong_priority.py   strong-line identification rules
+    │   ├── component_scan.py    scan of the residuals for a second component
+    │   ├── two_component.py     two-component analysis
+    │   ├── step3_refine.py      joint refinement of both components
+    │   ├── joint_uncertainty.py
+    │   ├── multicomp_continuum.py  multi-velocity continuum mask
+    │   ├── residual_continuum.py   residual continuum (wspline)
+    │   ├── dap_masking.py       general, sky and DRP masks
+    │   ├── gaia_live.py, gaia_stars.py, gaia_photometry.py,
+    │   │   gaia_velocity_lookup.py   Gaia priors and foreground annotation
+    │   ├── production_products.py   compact and full output profiles
+    │   ├── table_accumulator.py, memory_diagnostics.py, output_precision.py
+    │   ├── yaml_edit.py         YAML editing helpers
+    │   ├── config.py            configuration readers
+    │   ├── modelling/           RSP synthesis (auto_rsp_tools.py, synthesis.py)
+    │   └── pyFIT3D/             vendored pyFIT3D (common/, modelling/)
+    ├── _legacy/                 configuration files used by the YAML:
+    │                            auto-SSP and emission-line .config files,
+    │                            line catalogues (emission_lines_*.LVM),
+    │                            mask bands, example YAMLs, gaia_rv_map.fits,
+    │                            gas_regions.yaml (gas windows for set-z)
+    ├── _rsp/                    small RSP libraries (rsp-4, rsp-36)
+    ├── _fitting-data/           small MaStar bases (the production DESI RSP
+    │                            library is downloaded separately)
+    ├── _examples/               end-to-end example on exposure 6109
+    │                            (data/, lvm-dap_6109_end_to_end.yaml)
+    ├── cmdline_tools/           viewers and comparison tool
+    │                            (LVMview_DAP_model.py, LVMview_DAP_cube.py,
+    │                            LVMcompare_two_DAP_files.py)
+    ├── datamodel/               HTML data model of the DAP file
+    ├── notebooks/               example and development notebooks
+    ├── tests/                   pytest suite
+    ├── docs/sphinx/             this documentation
+    └── pyproject.toml           package metadata and entry points
 
-Source Code Structure
----------------------
-
-.. code-block:: text
-
-    lvmdap/
-    ├── _cmdline/              # CLI entry points
-    │   ├── dap.py             # Main DAP pipeline
-    │   ├── gen_output_model.py # Output model generation
-    │   ├── sim_spec_rsp.py    # Spectral simulation
-    │   ├── clean_outputs.py   # Cleanup utility
-    │   ├── cube2map.py        # Cube to map conversion
-    │   ├── coadd_cubes.py     # Cube coaddition
-    │   ├── preprocess_muse.py # MUSE preprocessing
-    │   ├── preprocess_manga.py # MaNGA preprocessing
-    │   ├── gas_cube_extractor.py # Gas cube extraction
-    │   └── mwm_dap.py         # MWM survey processing
-    ├── modelling/             # Core fitting/synthesis logic
-    │   ├── synthesis.py       # StellarSynthesis class
-    │   ├── auto_rsp_tools.py  # RSP fitting tools
-    │   └── ingredients.py     # StellarModels class
-    ├── analysis/              # Analysis utilities
-    │   ├── plotting.py        # Visualization functions
-    │   ├── stats.py           # Statistical utilities
-    │   └── img_scale.py       # Image scaling utilities
-    ├── pyFIT3D/               # Embedded pyFIT3D library
-    │   ├── common/            # Shared utilities
-    │   └── modelling/         # pyFIT3D modeling core
-    ├── dap_tools.py           # Main utility module
-    ├── flux_elines_tools.py   # Emission line flux tools
-    ├── config.py              # Configuration management
-    └── io.py                  # I/O utilities
-
-Configuration Files
--------------------
-
-The ``_legacy/`` directory contains example configuration files:
-
-* ``lvm-dap_fast.yaml`` - Fast configuration example
-* ``emission_lines_strong.LVM`` - Emission line lists
-* ``auto_ssp_LVM.config`` - SSP fitting configuration
-* ``mask_bands_LVM.txt`` - Wavelength masking bands
-
-Example Data
-------------
-
-The ``_examples/data/`` directory contains example FITS files for testing.
-Download additional example data from `<https://tinyurl.com/mudr6yw7>`_.
+Every ``..`` in a string value of the YAML file, and a leading ``../`` in the
+paths of the auto-SSP configuration file, are replaced by ``lvmdap_dir``, so the
+``_legacy/`` files are found wherever the code runs.

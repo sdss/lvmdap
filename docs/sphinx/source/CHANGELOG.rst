@@ -1,33 +1,191 @@
 Changelog
 =========
 
-Version 1.1.0
+The version is written in the ``DAP_VER`` keyword of the primary header of every
+product. Since 2.1.3 the product-format version ``PRODVER`` is the same.
+
+2.1.5 (2026-12-14)
+------------------
+
+* **NumPy 2 and recent matplotlib.** The DAP runs with NumPy 1.26.4 to 2.4.6 and
+  matplotlib 3.7.3 to 3.11.2, with the same dependency ranges for every Python
+  from 3.11 on; tested on Python 3.11 and 3.12 (:doc:`Installation`). The only
+  code change is the integration function (``numpy.trapezoid`` where available,
+  ``numpy.trapz`` otherwise). Results agree with 2.1.4 to the rounding level.
+* **Reproducible runs.** New optional YAML key ``random_seed``; the seed used is
+  written to ``INFO``. Each fitting step gets its own seed derived from it
+  (:doc:`DapConf`).
+* **Replay from INFO.** ``INFO`` gains the column ``value_yaml`` and the header
+  keyword ``REPLAY`` with the configuration of the run. New command
+  ``lvm-dap-info-yaml`` writes it as a YAML file, which reproduces the run
+  (:doc:`Products`, :doc:`CLI`).
+* **Removed commands.** ``lvm-dap-clean-outputs`` and ``lvm-dap-coadd-cubes``,
+  which did not work (:doc:`CLI`).
+* **Gas regions distributed.** ``_legacy/gas_regions.yaml``, the region file of
+  the survey runs, is part of the repository (:doc:`SetZ`).
+* **Gaia star cleaning in the Magellanic Clouds.** Optional YAML key
+  ``gaia_star_cleaning`` (default false), only for LMC, SMC and Magellanic Bridge
+  pointings: fibers containing a Milky Way Gaia star (parallax) are cleaned before
+  the per-fiber analysis, by subtracting a fitted star
+  (``gaia_star_cleaning_method: subtract``, default) or by the interpolation of the
+  two neighbour rings (``interpolate``). New ``PT`` columns ``gaia_mw_star``,
+  ``cleaned`` and ``gaia_clean_warning`` (:doc:`GaiaStarCleaning`).
+* **Local Volume galaxies.** The command ``lvm-dap-clean-st-mw`` now runs the new
+  Local Volume tool: it removes
+  the Milky Way emission lines and the foreground stars from the products of a
+  Local Volume exposure and refits the galaxy (``C01``), keeping the Milky Way
+  measurements as ``C02`` (:doc:`LocalVolume`).
+* **Sky lines.** New ``_legacy/emission_lines_sky.LVM`` (203 lines), selected from
+  the sky spectra of v1.4.0-alpha exposures (S/N > 5 in at least 4 of 7), without
+  lines within two resolution elements of a science line at z = 0. It adds the OH
+  line at 6553.59 Å.
+* **Parallel fibers.** ``--fiber-workers N`` (or YAML ``fiber_workers``; default
+  ``SLURM_CPUS_PER_TASK``, otherwise 1) analyses the fibers in N processes, each with
+  one numerical-library thread; results are returned in fiber order. Each fiber has
+  its own random seed, so the results do not depend on N (:doc:`CLI`). For 276
+  fibers of exposure 3489, eight processes reduced the time from 2309 to 780 s.
+* **NP Monte Carlo errors** are computed only for the delivered measurements, not
+  for intermediate fits; the errors change only within their statistics.
+* **Reader.** ``read_DAP_file`` and the viewer read the component products of every
+  version from 2.1.3 on (``PRODVER`` ≥ 2.1.3, compact or ``2.0``), so 2.1.5 reads
+  2.1.4 products.
+* **Gaia retry.** A failed Gaia query is retried as intended (an undefined
+  exception name stopped the run).
+* **Recorded version.** ``DAP_SHA`` and ``INFO`` ``dap_git_sha`` record the commit of
+  the installed code, also for non-editable installations, with ``-dirty`` when it
+  had uncommitted changes.
+* **Local runner and pointing types.** New commands ``lvm-dap-run`` (set-z and the
+  analysis of one exposure with the survey configuration) and
+  ``lvm-dap-pointing-type`` (Cloud, Local Volume or ordinary pointing). Generic
+  configuration ``_legacy/lvm-dap_SN5_general_2.1.5.yaml`` (the survey configuration,
+  ``gaia_star_cleaning: false``). Cloud pointings get ``gaia_star_cleaning: true``;
+  Local Volume pointings (galaxy within the field with \|z\| < 0.0129, from the
+  look-up table or SIMBAD/NED) are analysed twice, the first pass kept as
+  ``preliminar_*`` and the refit as the official product. If SIMBAD/NED are
+  unavailable and the table has no match, the pointing is analysed as ordinary
+  with the header note ``PNTNOTE`` (:doc:`LocalRunner`). NGC 6388 (a globular
+  cluster) was removed from the Local Volume table (812 exposures).
+* **Local Volume MODEL.** ``org_spec`` of the official Local Volume MODEL is the
+  observed spectrum and ``res_joint_spec`` its residual with respect to the galaxy
+  model plus ``gas_model_best_C02``; ``lvm-dap-clean-st-mw`` overwrites an existing
+  output directory (:doc:`LocalVolume`).
+
+2.1.4 (2026-12-12)
+------------------
+
+* **Gaia DR4 Cloud priors.** ``lvm-dap-yaml-set-z`` uses the merged Gaia DR4
+  velocity map (``_legacy/gaia_rv_map.fits``, with a ``prior_source`` column).
+  For pointings in the LMC, SMC or Magellanic Bridge footprints it writes two gas
+  windows: the Cloud component (C01), at the Gaia velocity ± clip(2σ, 40, 100)
+  km/s, and the Milky Way component (C02), from −60 to +80 km/s. Both are
+  converted to the observed frame with ``HVCOR``. The C01 prior is kept when the
+  scan finds only Milky Way gas.
+* **Gaia DR4 foreground annotation** (``gaia_foreground``). A cached query of the
+  Gaia stars (G < 16 by default) in each exposure is matched to the fibers. After
+  the fiber fits, each fiber gets:
+
+  * ``gaia_frac``, the fraction of its fitted stellar continuum predicted from
+    those stars;
+  * ``mw_weight_frac``, the Milky Way weight of that light;
+  * ``gaia_fg_dominated``, a flag.
+
+  The star spectra are matched to the fitted RSP templates and scaled with the
+  BP and RP photometry. Stars without Gaia Teff and log g use the field means of
+  the stars that have them. The annotation does not change the fit.
+* **Configuration paths.** A leading ``../`` in the paths inside the auto-SSP
+  configuration file (``config-file``) is resolved from ``lvmdap_dir``, as for
+  the paths in the YAML file.
+* **Sky mask.** Updated sky-mask ranges.
+* **Viewer.** ``LVMview_DAP_model.py`` opens the Hα BEST C01 map by default.
+
+2.1.3
+-----
+
+* **Overlapping lines of two components.** In the sequential fits each component
+  is fitted on the observed spectrum minus the BEST model of the other, with the
+  uncertainty of that model added to the errors. Coincident lines are refitted
+  jointly, with the [O II] and [S II] doublet ratios bounded to their physical
+  ranges (``rbound`` flags a ratio on a bound). The second component can
+  optionally be fitted once before the primary (``do_pilot_fit``, off by
+  default).
+* **Product names.** Both output profiles use the same names: tables
+  ``METHOD_ELINES_ARM_n_Cnn``, and columns and MODEL planes with the suffixes
+  ``_C01`` and ``_C02``. The full profile only adds extensions and planes.
+  ``read_DAP_file`` returns the new names and still reads earlier files.
+* **Maps.** Final Hα and [N II]/Hα/[O III] maps for each component, plus one
+  stellar map.
+* **Version.** ``lvm-dap-conf --version``. NumPy is pinned to 1.26.4 for
+  Python ≥ 3.10.
+
+2.1.0 – 2.1.2
 -------------
 
-Current release.
+* **Two kinematic components.** The gas window of the primary component depends
+  on the location: the Gaia prior, or the systemic velocity in the LMC, SMC and
+  Magellanic Bridge. The residuals can optionally be scanned for a second
+  component, which is measured with the same estimators. Both components are
+  refined jointly when they are closer than 250 km/s (Step 3). The second
+  component is force-fitted in all fibers (``FORCED_SEC``). The components are
+  stored separately, with a keyword identifying the Galactic one.
+* **Multi-velocity continuum mask** (``multicomp_continuum_mask``).
+* **Residual continuum.** An inverse-variance weighted smoothing spline (25 Å
+  when ``smooth_method`` is omitted; see :doc:`PipelineWorkflow`).
+* **Output profiles.** ``compact`` and ``full`` (``--output-profile``).
+* **Memory.** The memory of the two-component analysis no longer grows with the
+  number of fibers that have a second component.
+* 2.1.2 differs from 2.1.1 only in the console summary of the two-component
+  analysis and in the names shown by the MODEL viewer.
 
-Recent Changes
-~~~~~~~~~~~~~~
+2.0.1 and the changes leading to 2.1
+------------------------------------
 
-* Bug fixes in the ``get-mod`` script
-* New X-squared derivation for average spectrum
-* Corrected error in creating emission lines model (np.abs)
-* Changed model output to float32 for efficiency
-* RSP PDF plotting enhancements
+* **Velocity priors.** A stellar prior per pointing from the Gaia radial-velocity
+  map, converted to the observed frame with the DRP heliocentric correction
+  (``lvm-dap-yaml-set-z``).
+* **Integrated spectrum.** Ca II H&K is always fitted. The redshift search is
+  restricted to the configured strong lines, excluding He II 6560 (an alias of
+  Hα) and [O I] 6300 (a sky residual).
+* **Stellar continuum.** RSP libraries derived from DESI DR1 (342 and 36
+  templates). Individual fits above a S/N threshold, and spatial interpolation
+  for the remaining fibers.
+* **Gas velocity prepass.** An Hα-anchored seed weighted by the integrated line
+  ratios, spatial filtering and interpolation of unreliable seeds. Fixed-velocity
+  mode is off by default.
+* **Emission lines.** Revised PM and NP estimators. A new PEK estimator with a
+  common velocity and intrinsic dispersion per group, started from the
+  flux-weighted NP velocity. BEST selection per group by reduced χ².
+* **Masks.** DRP bad pixels, an LSF-scaled sky-line mask and the general masks
+  are applied to every fit and statistic. Unmeasurable quantities are NaN.
+* **Line catalogues.** Revised strong, long and sky lists.
+* **Products.** An ``INFO`` extension with the adopted configuration, plus
+  ``BADPIX``, ``GAS_SPATIAL_SEED`` and quality-assessment extensions. A MODEL file
+  with the gas planes. NP flux-weighted group velocities (``vel_w``).
+* **Input.** Reconstructed cubes (3DCubeGen) in addition to RSS frames.
+* **Tools.** Interactive viewers for RSS and cube products, a fiber-by-fiber
+  comparison of two DAP files, and the version 1.2 program
+  (``lvm-dap-conf-v120``).
+* **Performance.** Batched per-fiber tables and fewer array copies. The
+  processing time per exposure dropped from about three hours to about 30
+  minutes.
 
-Version 1.0.0
--------------
+1.2.0
+-----
 
-Initial release of LVM-DAP.
+The version used for the SDSS DR20 LVM DAP products (archive version
+``1.2.0.251218``).
 
-Features
-~~~~~~~~
+1.1.0
+-----
 
-* YAML-based configuration system
-* Support for LVM RSS format
-* Stellar population synthesis with RSP method
-* Emission line detection and fitting
-* Non-linear parameter optimization (redshift, velocity dispersion, AV)
-* Integration with pyPipe3D
-* Multiple output formats (DAP FITS, coefficient tables, emission line tables)
-* Diagnostic plotting capabilities
+* Bug fixes in the ``get-mod`` script.
+* New χ² derivation for the average spectrum.
+* Corrected the emission-line model (``np.abs``).
+* Model output in float32.
+* RSP PDF plotting enhancements.
+
+1.0.0
+-----
+
+Initial release: YAML configuration, LVM RSS input, RSP stellar decomposition,
+emission-line fitting, non-linear fitting of redshift, velocity dispersion and
+A\ :sub:`V`, DAP FITS and text outputs, and diagnostic plots.
