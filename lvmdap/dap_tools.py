@@ -2017,7 +2017,8 @@ def load_LVMSIM_rss(lvm_file, m2a=1, flux_scale=1e16, ny_range=None, nx_range=No
 #
 # Load an standard LVM RSS file
 #
-def load_in_rss(lvm_file, nHDU=0, m2a=1, flux_scale=1e16, ny_range=None, nx_range=None):
+def load_in_rss(lvm_file, nHDU=0, m2a=1, flux_scale=1e16, ny_range=None, nx_range=None,
+                get_lsf=False, get_mask=False):
     """Return the RSS from the given and LVM filename in the parsed command line arguments
 
     Called by ``load_input_data`` for generic RSS files (``--in_rss``): flux from extension ``nHDU``
@@ -2061,9 +2062,11 @@ def load_in_rss(lvm_file, nHDU=0, m2a=1, flux_scale=1e16, ny_range=None, nx_rang
     rss_0_hdr = hdu[0].header
     rss_f_spectra = hdu[nHDU].data
     rss_f_hdr = hdu[nHDU].header
-    try:
-        rss_e_spectra = hdu['ERR'].data#+np.abs(rss_f_spectra)
-    except:
+    if 'ERR' in hdu:
+        rss_e_spectra = hdu['ERR'].data
+    elif 'ERROR' in hdu:
+        rss_e_spectra = hdu['ERROR'].data
+    else:
         rss_e_spectra = np.ones(rss_f_spectra.shape)
         std_spectra = 0.1*np.nanstd(rss_f_spectra-median_filter(rss_f_spectra,size=(1,51)),axis=1)
         for I,std_now in enumerate(std_spectra):
@@ -2072,6 +2075,12 @@ def load_in_rss(lvm_file, nHDU=0, m2a=1, flux_scale=1e16, ny_range=None, nx_rang
 #        rss_e_spectra = 3*np.nanstd(np.abs(rss_f_spectra))*np.ones(rss_f_spectra.shape)
         #rss_e_spectra = np.nanstd(rss_f_spectra-median_filter(rss_f_spectra,size=(1,51)))*np.ones(rss_f_spectra.shape)
         #rss_e_spectra = 0.03*np.abs(median_filter(rss_f_spectra,size=(1,51)))  
+    lsf = hdu['LSF'].data if get_lsf and 'LSF' in hdu else None
+    mask = hdu['MASK'].data if get_mask and 'MASK' in hdu else None
+    hdu.close()
+    for name, array in (('LSF', lsf), ('MASK', mask)):
+        if array is not None and array.shape != rss_f_spectra.shape:
+            raise ValueError(f'{name} shape {array.shape} != FLUX shape {rss_f_spectra.shape}')
     wl__w = np.array([rss_f_hdr["CRVAL1"] + i*rss_f_hdr["CDELT1"] for i in range(rss_f_hdr["NAXIS1"])])
     wl__w = wl__w*m2a
     rss_f_spectra=rss_f_spectra*flux_scale
@@ -2095,7 +2104,15 @@ def load_in_rss(lvm_file, nHDU=0, m2a=1, flux_scale=1e16, ny_range=None, nx_rang
         rss_f_spectra=rss_f_spectra[ny_range[0]:ny_range[1],:]
         rss_e_spectra=rss_e_spectra[ny_range[0]:ny_range[1],:]
         rss_f_hdr['NAXIS2']=ny_range[1]-ny_range[0]+1
-    return wl__w, rss_f_spectra, rss_e_spectra, rss_f_hdr, rss_0_hdr
+    result = (wl__w, rss_f_spectra, rss_e_spectra, rss_f_hdr, rss_0_hdr)
+    rows = slice(*ny_range) if ny_range is not None else slice(None)
+    columns = slice(*nx_range) if nx_range is not None else slice(None)
+    if get_lsf:
+        result += (None if lsf is None else lsf[rows, columns] / 2.354,)
+    if get_mask:
+        result += (np.zeros(rss_f_spectra.shape, dtype=np.uint8) if mask is None
+                   else mask[rows, columns],)
+    return result
 
 
 

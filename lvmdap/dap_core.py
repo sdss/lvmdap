@@ -2119,14 +2119,12 @@ def load_input_data(args, ny_range=None, nx_range=None,
             print('# Reading data in a RSS format...')
 
             (wl__w, rss_flux_org, rss_eflux_org,
-             hdr_flux_org, hdr_0) = load_in_rss(
+             hdr_flux_org, hdr_0, LSF_rss_org, input_mask) = load_in_rss(
                 args.lvm_file,
                 ny_range=ny_range,
-                nx_range=nx_range, flux_scale = flux_scale
+                nx_range=nx_range, flux_scale=flux_scale,
+                get_lsf=True, get_mask=True
             )
-
-            LSF_rss_org = np.zeros_like(rss_flux_org)
-            input_mask = np.zeros(rss_flux_org.shape, dtype=np.uint8)
 
             try:
                 tab_PT_org = read_MaStar_PT(
@@ -2180,6 +2178,12 @@ def load_input_data(args, ny_range=None, nx_range=None,
         cube_sigma = getattr(args, 'cube_lsf_sigma', None)
         LSF_mean = np.full(rss_flux_org.shape[1],
                            float(args.sigma_gas if cube_sigma is None else cube_sigma))
+    elif args.in_rss and not args.lvmsim:
+        if LSF_rss_org is None:
+            LSF_rss_org = np.zeros_like(rss_flux_org)
+            LSF_mean = np.full(rss_flux_org.shape[1], args.sigma_gas, dtype=float)
+        else:
+            LSF_mean = np.nanmedian(LSF_rss_org, axis=0)
     else:
         try:
             with fits.open(args.lvm_file) as hdu_LSF:
