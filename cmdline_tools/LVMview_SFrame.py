@@ -17,6 +17,7 @@ Features (IFSview-like):
 Notes:
 - "Spaxel" maps to "fiber" here.
 - Bright/contrast adjusts map color scaling (not flux).
+- RA/Dec maps use an axes aspect of 1/cos(Dec) of the field centre, so the field keeps its shape on the sky.
 - Map markers are sized to the fiber (or aperture) spacing on screen, so single-fiber frames and binned frames
   (lvmSFrame-bin-EXPNUM, hexagonal apertures of BINNED fibers) both fill the field; sizes follow zoom and resize.
 
@@ -870,6 +871,12 @@ class IFSViewApp(tk.Tk):
 
         vis = self.visible
         vals = self.slice_vals
+
+        # RA/Dec: one degree of RA spans cos(Dec) degrees on the sky; scale the axes so the field keeps its shape.
+        aspect = 1.0
+        if xl.startswith("RA") and np.any(np.isfinite(y[vis])):
+            aspect = 1.0 / max(np.cos(np.radians(float(np.nanmedian(y[vis])))), 1e-3)
+        self.ax_map.set_aspect(aspect, adjustable="box")
 
         cmap = self._current_cmap()
         vmin, vmax = self._map_limits_from_bc(vals[vis])
