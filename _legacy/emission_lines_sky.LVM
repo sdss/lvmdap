@@ -1,161 +1,207 @@
-# Source: Hanuschik 2003, ESO UVES atlas (https://www.eso.org/observing/dfo/quality/UVES/txt/sky/)
-# Selection: 150 highest predicted LVM-resolution peak intensities, R=4000
-# UVES air wavelengths; physically blended only when very close
-# This is a candidate sky mask, NOT an LVM residual-based mask.
-# Science conflict removed within +/-300 km/s plus 1 LVM sigma
-# Science list: /home/sanchez/sda2/code/python/lvmdap/_legacy/emission_lines_long_list.LVM
-# Wavelengths: AIR Angstroms
-5915.3076 sky
-5932.8643 sky
-5953.4271 sky
-6235.8733 sky
-6257.9702 sky
-6287.4429 sky
-6329.8634 sky
-6356.3136 sky
-6498.7368 sky
-6533.0498 sky
-6829.5948 sky
-6834.3236 sky
-6863.9707 sky
-6889.3022 sky
-6900.8076 sky
-6912.6382 sky
-6923.1924 sky
-6939.5420 sky
-6949.0625 sky
-6978.4200 sky
-7244.9368 sky
-7253.1460 sky
-7276.3646 sky
-7284.4460 sky
-7303.7300 sky
-7316.2448 sky
-7329.4000 sky
-7340.9009 sky
-7358.6802 sky
-7369.3794 sky
-7401.8599 sky
-7429.7896 sky
-7438.4825 sky
-7473.6860 sky
-7483.4626 sky
-7524.0068 sky
-7530.7156 sky
-7557.5000 sky
-7571.7510 sky
-7586.0908 sky
-7598.3784 sky
-7618.0557 sky
-7628.6919 sky
-7662.3726 sky
-7712.4702 sky
-7715.0625 sky
-7715.8848 sky
-7716.9340 sky
-7718.0684 sky
-7723.6567 sky
-7726.0581 sky
-7760.0107 sky
-7794.1206 sky
-7808.4800 sky
-7821.5128 sky
-7841.2847 sky
-7849.5794 sky
-7853.4116 sky
-7858.0540 sky
-7860.6616 sky
-7867.7715 sky
-7870.7383 sky
-7878.7368 sky
-7881.6782 sky
-7912.2642 sky
-7913.7178 sky
-7921.1064 sky
-7931.2128 sky
-7949.2119 sky
-7964.6543 sky
-7968.1473 sky
-7979.7729 sky
-8014.0718 sky
-8025.8211 sky
-8052.0312 sky
-8062.1862 sky
-8102.5011 sky
-8278.4011 sky
-8281.0391 sky
-8281.6934 sky
-8286.4053 sky
-8288.6084 sky
-8415.2422 sky
-8430.1527 sky
-8627.9209 sky
-8629.4248 sky
-8631.4883 sky
-8632.9746 sky
-8635.2539 sky
-8649.7158 sky
-8651.2939 sky
-8674.6318 sky
-8676.0664 sky
-8680.1719 sky
-8681.5889 sky
-8760.2783 sky
-8761.4185 sky
-8766.4189 sky
-8767.9248 sky
-8776.2217 sky
-8778.3438 sky
-8791.1895 sky
-8825.4648 sky
-8827.1123 sky
-8833.0476 sky
-8836.4492 sky
-8849.8353 sky
-8903.1230 sky
-8919.6367 sky
-8943.4082 sky
-8958.0984 sky
-8988.3838 sky
-9001.3643 sky
-9092.5547 sky
-9102.4053 sky
-9103.1807 sky
-9151.9081 sky
-9306.0107 sky
-9307.3848 sky
-9309.0615 sky
-9310.7617 sky
-9313.2398 sky
-9317.8203 sky
-9322.4805 sky
-9323.7627 sky
-9330.9076 sky
-9337.8740 sky
-9349.7823 sky
-9374.2588 sky
-9375.9766 sky
-9382.9223 sky
-9386.7949 sky
-9419.7461 sky
-9422.7363 sky
-9439.6699 sky
-9458.5244 sky
-9502.8350 sky
-9519.3817 sky
-9567.3555 sky
-9607.7021 sky
-9620.9316 sky
-9662.6396 sky
-9668.7051 sky
-9699.3428 sky
-9711.7148 sky
-9719.8389 sky
-9735.0398 sky
-9738.0957 sky
-9745.2354 sky
-9746.3027 sky
-9789.4090 sky
-9791.1162 sky
-9796.5318 sky
-9799.6934 sky
+# PROPOSAL (Claude, 2026-12-13) from mean SKY extension of 7 v1.4.0-alpha lvmSFrames; S/N>5 in >=4/7 frames
+# AIR Angstroms. Not installed; owner review required.
+# v2: sky lines within 2 LSF FWHM (resolution elements) of any emission_lines_long_list.LVM line at z=0 removed
+# owner 2026-12-13: 6569.00 removed (too close to Halpha for MW/LV velocities)
+3914.42 sky # from sky_large
+5865.50 sky # unlisted peak S/N=39
+5867.50 sky # unlisted peak S/N=39
+5915.31 sky # production
+5924.50 sky # unlisted peak S/N=26
+5932.86 sky # production
+5946.00 sky # unlisted peak S/N=31
+5953.43 sky # production
+5970.50 sky # unlisted peak S/N=22
+5977.00 sky # unlisted peak S/N=48
+6004.00 sky # unlisted peak S/N=26
+6202.50 sky # unlisted peak S/N=27
+6235.87 sky # production
+6257.97 sky # production
+6287.44 sky # production
+6306.95 sky # from sky_large
+6321.50 sky # unlisted peak S/N=25
+6329.86 sky # production
+6348.50 sky # unlisted peak S/N=24
+6356.31 sky # production
+6386.50 sky # unlisted peak S/N=42
+6463.50 sky # unlisted peak S/N=21
+6465.99 sky # from sky_large
+6470.77 sky # from sky_large
+6498.74 sky # production
+6505.01 sky # from sky_large
+6522.50 sky # unlisted peak S/N=24
+6533.05 sky # production
+6544.07 sky # from sky_large CONFLICT<300km/s science line
+6553.59 sky # from sky_large CONFLICT<300km/s science line
+6577.32 sky # from sky_large CONFLICT<300km/s science line
+6596.50 sky # unlisted peak S/N=44
+6604.14 sky # from sky_large
+6627.50 sky # unlisted peak S/N=24
+6634.50 sky # unlisted peak S/N=42
+6829.59 sky # production
+6834.32 sky # production
+6863.97 sky # production
+6871.00 sky # unlisted peak S/N=22
+6889.30 sky # production
+6900.81 sky # production
+6912.64 sky # production
+6923.19 sky # production
+6939.54 sky # production
+6949.06 sky # production
+6951.50 sky # unlisted peak S/N=25
+6969.91 sky # from sky_large
+6978.42 sky # production
+7011.39 sky # from sky_large CONFLICT<300km/s science line
+7048.00 sky # unlisted peak S/N=53
+7050.50 sky # unlisted peak S/N=23
+7088.50 sky # unlisted peak S/N=25
+7244.94 sky # production
+7253.15 sky # production
+7276.36 sky # production
+7295.94 sky # from sky_large
+7303.73 sky # production
+7340.90 sky # production
+7358.68 sky # production
+7369.38 sky # production
+7392.21 sky # from sky_large
+7401.86 sky # production
+7429.79 sky # production
+7438.48 sky # production
+7466.54 sky # from sky_large
+7471.11 sky # from sky_large
+7473.69 sky # production
+7479.63 sky # from sky_large
+7483.46 sky # production
+7493.65 sky # from sky_large
+7524.01 sky # production
+7557.50 sky # production
+7571.75 sky # production
+7586.09 sky # production
+7598.38 sky # production
+7618.06 sky # production
+7628.69 sky # production
+7653.50 sky # unlisted peak S/N=21
+7662.37 sky # production
+7712.47 sky # production
+7715.06 sky # production
+7715.88 sky # production
+7716.93 sky # production
+7718.07 sky # production
+7723.66 sky # production
+7726.06 sky # production
+7760.01 sky # production
+7780.36 sky # from sky_large
+7794.12 sky # production
+7808.48 sky # production
+7821.51 sky # production
+7841.28 sky # production
+7853.41 sky # production
+7858.05 sky # production
+7860.66 sky # production
+7870.74 sky # production
+7881.68 sky # production
+7912.26 sky # production
+7913.72 sky # production
+7921.11 sky # production
+7931.21 sky # production
+7949.21 sky # production
+7964.65 sky # production
+7968.15 sky # production
+7977.50 sky # unlisted peak S/N=38
+7979.77 sky # production
+7993.33 sky # from sky_large
+8014.07 sky # production
+8025.82 sky # production
+8028.50 sky # unlisted peak S/N=40
+8052.03 sky # production
+8062.19 sky # production
+8093.72 sky # from sky_large
+8102.50 sky # production
+8139.00 sky # unlisted peak S/N=36
+8146.80 sky # from sky_large
+8278.40 sky # production
+8281.04 sky # production
+8281.69 sky # production
+8286.41 sky # production
+8288.61 sky # production
+8349.79 sky # from sky_large
+8352.89 sky # from sky_large
+8364.73 sky # from sky_large
+8382.39 sky # from sky_large
+8399.17 sky # from sky_large
+8415.24 sky # production
+8430.15 sky # production
+8452.27 sky # from sky_large
+8493.46 sky # from sky_large
+8588.26 sky # from sky_large
+8627.92 sky # production
+8628.47 sky # from sky_large
+8629.42 sky # production
+8760.28 sky # production
+8761.42 sky # production
+8766.42 sky # production
+8767.92 sky # production
+8776.22 sky # production
+8778.34 sky # production
+8791.19 sky # production
+8825.46 sky # production
+8833.05 sky # production
+8836.45 sky # production
+8849.84 sky # production
+8867.55 sky # from sky_large
+8885.82 sky # from sky_large
+8903.12 sky # production
+8919.64 sky # production
+8943.41 sky # production
+8958.10 sky # production
+8988.38 sky # production
+9001.36 sky # production
+9038.07 sky # from sky_large
+9092.55 sky # production
+9102.41 sky # production
+9102.77 sky # from sky_large
+9103.18 sky # production
+9151.91 sky # production
+9161.12 sky # from sky_large
+9216.54 sky # from sky_large
+9286.45 sky # from sky_large
+9306.01 sky # production
+9307.07 sky # from sky_large
+9307.38 sky # production
+9309.06 sky # production
+9310.76 sky # production
+9313.24 sky # production
+9322.48 sky # production
+9323.76 sky # production
+9337.87 sky # production
+9349.30 sky # from sky_large
+9349.78 sky # production
+9374.26 sky # production
+9375.98 sky # production
+9382.92 sky # production
+9417.00 sky # unlisted peak S/N=30
+9419.75 sky # production
+9422.74 sky # production
+9439.67 sky # production
+9447.91 sky # from sky_large
+9458.52 sky # production
+9476.87 sky # from sky_large
+9490.51 sky # from sky_large
+9502.83 sky # production
+9519.38 sky # production
+9537.08 sky # from sky_large CONFLICT<300km/s science line
+9552.51 sky # from sky_large
+9560.33 sky # from sky_large
+9567.36 sky # production
+9607.70 sky # production
+9620.93 sky # production
+9653.51 sky # from sky_large
+9668.71 sky # production
+9690.49 sky # from sky_large
+9699.34 sky # production
+9711.71 sky # production
+9719.84 sky # production
+9735.04 sky # production
+9738.10 sky # production
+9745.24 sky # production
+9745.81 sky # from sky_large
+9746.30 sky # production

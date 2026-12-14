@@ -8,6 +8,7 @@ build/
 dist/
 *.egg-info/
 *.egg
+lvmdap/_build_info.py
 
 # Sphinx documentation
 docs/sphinx/build/

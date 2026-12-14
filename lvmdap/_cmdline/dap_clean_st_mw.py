@@ -1,0 +1,385 @@
+"""Post-process an LV DAP observation and refit the cleaned RSS."""
+
+import argparse
+import csv
+from fcntl import LOCK_EX, flock
+from pathlib import Path
+import re
+import subprocess
+from tempfile import TemporaryDirectory
+
+from astropy.io import fits
+from astropy.table import Table
+import numpy as np
+import yaml
+
+from lvmdap import gaia_live
+from lvmdap.dap_core import str_to_bool
+from lvmdap.dap_tools import eline, read_DAP_file
+from lvmdap.foreground_cleaning import neighbor_statistics
+from lvmdap.production_products import MODEL_COMPONENT_NAMES, compact_extension_name
+
+
+CATALOG = Path(__file__).resolve().parents[2] / '_legacy' / 'lvm_LV_galaxies.csv'
+C_KMS = 299792.458
+
+
+def galaxy_redshift(target, cache, seed_catalog):
+    from astroquery.ipac.ned import Ned
+    from astroquery.simbad import Simbad
+
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    with cache.with_suffix(cache.suffix + '.lock').open('a') as lock:
+        flock(lock, LOCK_EX)
+        with (cache if cache.is_file() else seed_catalog).open(newline='') as stream:
+            reader = csv.DictReader(stream)
+            rows = list(reader)
+            fields = list(reader.fieldnames)
+        matching = [row for row in rows
+                    if target.casefold() in (row['target'].casefold(), row['name'].casefold())]
+        if matching:
+            row = matching[0]
+            if row.get('is_lv') == 'false':
+                return None
+            z = float(row['redshift'] or 'nan')
+            if not np.isfinite(z):
+                raise ValueError(f'No finite cached redshift for {target}')
+            return z
+        name_upper = target.upper()
+        if any(token in name_upper for token in ('MW', 'THORN', 'ORION', 'LMC', 'SMC')):
+            return None
+
+        name = (target.replace('Fornax1', 'Fornax').replace('Fornax2', 'Fornax')
+                .replace('low', '').replace('up', '').replace('SV_', '').replace('_dither', ''))
+        simbad = Simbad()
+        simbad.add_votable_fields('rvz_redshift')
+        ngc = 'NGC' in name.upper()
+        result = simbad.query_object(name, criteria="otype = 'Galaxy..'" if ngc else None)
+        is_lv = not ngc or (result is not None and len(result) > 0)
+        z = np.nan
+        if result is not None and len(result):
+            name = str(result['main_id'][0])
+            if not np.ma.is_masked(result['rvz_redshift'][0]):
+                z = float(result['rvz_redshift'][0])
+        if is_lv and not np.isfinite(z):
+            ned = Ned.query_object(name)
+            if len(ned) and not np.ma.is_masked(ned['Redshift'][0]):
+                z = float(ned['Redshift'][0])
+        if is_lv and not np.isfinite(z):
+            raise ValueError(f'No SIMBAD or NED redshift for {target}')
+
+        if 'is_lv' not in fields:
+            fields.append('is_lv')
+        rows.append(dict(target=target, name=name, redshift=z, is_lv=str(is_lv).lower()))
+
+        def write(path):
+            with path.open('w', newline='') as stream:
+                writer = csv.DictWriter(stream, fieldnames=fields)
+                writer.writeheader()
+                writer.writerows(rows)
+
+        gaia_live.atomic_write(cache, write)
+        return z if is_lv else None
+
+
+def mw_component(header, hdus, pt, measurements):
+    if header.get('MWRULE') in ('LMC', 'SMC', 'MagBridge'):
+        component = int(header.get('MWRESULT', 0))
+        if component not in (1, 2):
+            marked = {int(hdu.name[-2:]) for hdu in hdus
+                      if hdu.name.startswith('BEST_ELINES_') and hdu.header.get('MW', False)}
+            if len(marked) != 1:
+                raise ValueError('Cloud product has no unique MW component marker')
+            component = marked.pop()
+        return component
+
+    velocities = {}
+    for component in (1, 2):
+        suffix = f'_best_C{component:02d}'
+        name = f'vel_Halpha_6562.85{suffix}'
+        if name in measurements.colnames:
+            values = np.ma.asarray(measurements[name], dtype=float).filled(np.nan)
+            if component == 2 and 'second' in pt.colnames:
+                values = values[np.asarray(pt['second']) == 1]
+            finite = values[np.isfinite(values)]
+            if finite.size:
+                velocities[component] = abs(np.median(finite))
+    if len(velocities) != 2 or velocities[1] == velocities[2]:
+        raise ValueError('Cannot identify the MW component from the two BEST Hα velocities')
+    return min(velocities, key=velocities.get)
+
+
+def add_line_uncertainty(wave, variance, measurements, component, scale, model_rows):
+    suffix = f'_best_C{component:02d}'
+    for name in measurements.colnames:
+        if not (name.startswith('flux_') and name.endswith(suffix)):
+            continue
+        line = name[len('flux_'):-len(suffix)]
+        rest = float(line.rsplit('_', 1)[-1])
+        flux, velocity, dispersion, error = (
+            np.ma.asarray(measurements[f'{field}_{line}{suffix}'], dtype=float).filled(np.nan)
+            for field in ('flux', 'vel', 'disp', 'e_flux')
+        )
+        fitted = (model_rows & np.isfinite(flux) & np.isfinite(velocity) &
+                  (dispersion > 0) & np.isfinite(dispersion))
+        if np.any(fitted & (~np.isfinite(error) | (error < 0))):
+            raise ValueError(f'Missing BEST flux uncertainty for subtracted line {line}')
+        for i in np.flatnonzero(fitted):
+            variance[i] += eline(wave, rest, error[i] / scale, dispersion[i], velocity[i],
+                                 dap_fwhm=1.0)**2
+
+
+def replace_star_fibers(flux, error, bad, pt, stars):
+    ra, dec = (np.asarray(pt[key], dtype=float) for key in ('ra', 'dec'))
+    star_ra, star_dec = (np.asarray(stars[key], dtype=float) for key in ('ra', 'dec'))
+    star_id = np.zeros(len(pt), dtype=np.int64)
+    separation = np.full(len(pt), np.nan)
+    for i, (x, y) in enumerate(zip(ra, dec)):
+        distance = 3600 * np.hypot(
+            ((star_ra - x + 180) % 360 - 180) * np.cos(np.deg2rad(y)), star_dec - y)
+        nearby = np.flatnonzero(distance <= 20)
+        if nearby.size:
+            j = nearby[np.argmin(distance[nearby])]
+            star_id[i], separation[i] = stars['source_id'][j], distance[j]
+    matched = np.isfinite(separation)
+    valid = ~bad & np.isfinite(flux) & np.isfinite(error) & (error > 0)
+    pool = np.flatnonzero(~matched & valid.any(axis=1) & np.isfinite(ra) & np.isfinite(dec))
+    if matched.any() and not pool.size:
+        raise ValueError('No usable non-star neighbors for LV cleaning')
+    for i in np.flatnonzero(matched):
+        distance = np.hypot(((ra[pool] - ra[i] + 180) % 360 - 180) *
+                            np.cos(np.deg2rad(dec[i])), dec[pool] - dec[i])
+        neighbors = pool[np.argsort(distance)[:10]]
+        spectrum, uncertainty, count = neighbor_statistics(flux[neighbors], valid[neighbors])
+        usable = ~bad[i] & (count > 0)
+        if not usable.any():
+            raise ValueError(f'No usable wavelengths in the neighbors for fiber {pt["fiberid"][i]}')
+        flux[i] = np.where(usable, spectrum, np.nan)
+        error[i] = np.where(usable, uncertainty, np.nan)
+    pt['star_id'] = star_id
+    pt['star_sep_arcsec'] = separation
+
+
+def write_clean_frame(original, destination, pt, flux, error, wave, nx_range, ny_range):
+    """Write cleaned samples into the original lvmSFrame layout."""
+    with fits.open(original, memmap=False) as hdus:
+        slit = hdus['SLITMAP'].data
+        image = hdus['FLUX'].data
+        if len(slit) != image.shape[0]:
+            raise ValueError('Original FLUX and SLITMAP have different row counts')
+        exposure = hdus[0].header.get('EXPOSURE', hdus[0].header.get('EXPNUM'))
+        if exposure is None or not np.all(np.asarray(pt['exposure']) == int(exposure)):
+            raise ValueError('Original lvmSFrame exposure does not match the DAP pointing table')
+
+        candidates = np.arange(len(slit))
+        if ny_range is not None:
+            candidates = candidates[slice(*ny_range)]
+        science = (slit['targettype'][candidates] == 'science') & (slit['fibstatus'][candidates] == 0)
+        rows = candidates[science]
+        if not np.array_equal(slit['fiberid'][rows], np.asarray(pt['fiberid'])):
+            raise ValueError('Original lvmSFrame fiber order does not match the DAP pointing table')
+
+        columns = np.arange(image.shape[1])
+        if nx_range is not None:
+            columns = columns[slice(*nx_range)]
+        header = hdus['FLUX'].header if 'CRVAL1' in hdus['FLUX'].header else hdus[0].header
+        full_wave = header['CRVAL1'] + np.arange(image.shape[1]) * header['CDELT1']
+        if np.median(full_wave[columns]) < 1:
+            full_wave *= 10e9
+        if (len(columns) != len(wave) or
+                not np.allclose(full_wave[columns], wave, rtol=0,
+                                atol=abs(full_wave[1] - full_wave[0]) * 1e-4)):
+            raise ValueError('Original lvmSFrame wavelength selection does not match the DAP MODEL')
+        if 'IVAR' not in hdus and 'ERROR' not in hdus:
+            raise ValueError('Original lvmSFrame has no IVAR or ERROR extension used by the DAP')
+
+        selected = np.ix_(rows, columns)
+        image[selected] = flux
+        if 'IVAR' in hdus:
+            ivar = np.divide(1.0, error**2, out=np.zeros_like(error),
+                             where=np.isfinite(error) & (error > 0))
+            hdus['IVAR'].data[selected] = ivar
+        for name in ('ERROR', 'ERR'):
+            if name in hdus:
+                hdus[name].data[selected] = error
+        hdus.writeto(destination, overwrite=True)
+
+
+def archive_mw_component(source, dap_path, model_path, component, pt, mw_model,
+                         model_rows, source_model_header):
+    """Append the subtracted first-pass MW data to the completed LV refit."""
+    component_suffix = f'_C{component:02d}'
+    emission_extension = re.compile(r'((?:NP|PM|PEK|BEST)_ELINES_[BRI])(?:_(\d+))?(_C\d{2})')
+    model_name = MODEL_COMPONENT_NAMES['gas_model_second']
+    first_ids = np.asarray(pt['id'], dtype=str)
+    with (fits.open(source) as first, fits.open(dap_path) as dap,
+          fits.open(model_path, memmap=False) as model):
+        refit_pt = dap['PT']
+        refit_ids = np.asarray(refit_pt.data['id'], dtype=str)
+        first_index = {key: i for i, key in enumerate(first_ids)}
+        refit_index = {key: i for i, key in enumerate(refit_ids)}
+        if (len(first_index) != len(first_ids) or len(refit_index) != len(refit_ids)
+                or first_index.keys() != refit_index.keys()):
+            raise ValueError('First-pass and LV refit PT must contain the same unique fiber IDs')
+        order = np.array([first_index[key] for key in refit_ids], dtype=int)
+
+        for hdu in first:
+            match = emission_extension.fullmatch(hdu.name)
+            if not match or match[3] != component_suffix:
+                continue
+            name = compact_extension_name(match[1], int(match[2] or 1), 2)
+            ids = np.asarray(hdu.data['id'], dtype=str)
+            if len(set(ids)) != len(ids) or not set(ids).issubset(refit_index):
+                raise ValueError(f'{hdu.name} has duplicate or unmatched fiber IDs')
+            # Secondary tables can be sparse. Keep exactly their existing rows.
+            rows = np.argsort([refit_index[key] for key in ids])
+            if name in dap:
+                raise ValueError(f'LV refit already contains {name}')
+            copied = fits.BinTableHDU(data=hdu.data[rows], header=hdu.header.copy(), name=name)
+            if component != 2:
+                for column in tuple(copied.columns.names):
+                    if column.endswith(component_suffix):
+                        copied.columns.change_name(column, column.removesuffix(component_suffix) + '_C02')
+            copied.header['MW'] = True
+            dap.append(copied)
+
+        second = model_rows[order].astype(np.uint8)
+        if 'second' in refit_pt.columns.names:
+            refit_pt.data['second'] = second
+        else:
+            flag = fits.Column(name='second', format='B', array=second)
+            dap['PT'] = fits.BinTableHDU.from_columns(
+                refit_pt.columns + fits.ColDefs([flag]), header=refit_pt.header, name='PT')
+
+        image = model[0]
+        if (image.data.shape[1:] != mw_model.shape or
+                any(image.header.get(key) != source_model_header.get(key)
+                    for key in ('CRVAL1', 'CRPIX1', 'CDELT1', 'CTYPE1', 'CUNIT1', 'BUNIT'))):
+            raise ValueError('First-pass and LV refit MODEL grids or units differ')
+        nplanes = len(image.data)
+        if any(image.header.get(f'NAME{i}') == model_name for i in range(nplanes)):
+            raise ValueError(f'LV refit MODEL already contains {model_name}')
+        image.data = np.concatenate((image.data, mw_model[order][None]), axis=0)
+        image.header[f'NAME{nplanes}'] = model_name
+        image.header[f'CONTENT{nplanes}'] = (model_name, 'Contents of this MODEL plane')
+        for product in (dap, model):
+            product[0].header['MWRESULT'] = 2
+            product[0].header['MWSRC'] = source.name
+            product[0].header['MWCOMP'] = component
+
+        with TemporaryDirectory(dir=dap_path.parent) as tmp:
+            staged_dap = Path(tmp) / dap_path.name
+            staged_model = Path(tmp) / model_path.name
+            dap.writeto(staged_dap)
+            model.writeto(staged_model)
+            staged_dap.replace(dap_path)
+            staged_model.replace(model_path)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('dap_file', type=Path)
+    parser.add_argument('config_yaml', type=Path)
+    parser.add_argument('output_dir', type=Path)
+    parser.add_argument('--catalog-cache', type=Path, required=True)
+    args = parser.parse_args(argv)
+    yaml_config = yaml.safe_load(args.config_yaml.read_text())
+    with fits.open(args.dap_file) as hdus:
+        header = hdus[0].header
+        target = str(header.get('OBJECT', '')).strip()
+        if not target:
+            parser.error('Input DAP has no OBJECT name')
+        seed_catalog = CATALOG
+        if not seed_catalog.is_file() and yaml_config.get('lvmdap_dir'):
+            seed_catalog = Path(yaml_config['lvmdap_dir']) / '_legacy' / CATALOG.name
+        z = galaxy_redshift(target, args.catalog_cache, seed_catalog)
+        if z is None:
+            print(f'{target}: outside the Local Volume target selection')
+            return 0
+        pt = Table(hdus['PT'].data)
+        info = {str(row['param']): yaml.safe_load(row['value_yaml'])
+                if 'value_yaml' in hdus['INFO'].columns.names else str(row['value'])
+                for row in hdus['INFO'].data}
+        measurements = read_DAP_file(args.dap_file)
+        index = {str(key): i for i, key in enumerate(measurements['id'])}
+        measurements = measurements[[index[str(key)] for key in pt['id']]]
+        component = mw_component(header, hdus, pt, measurements)
+
+    label = re.sub(r'.dap.fits(?:.gz)?$', '', args.dap_file.name)
+    suffix = '.fits.gz' if args.dap_file.name.endswith('.gz') else '.fits'
+    model_path = args.dap_file.with_name(f'{label}.model{suffix}')
+    with fits.open(model_path) as hdus:
+        header = hdus[0].header.copy()
+        planes = {header[f'NAME{i}']: i for i in range(len(hdus[0].data))}
+        mw_plane = f'gas_model_best_C{component:02d}'
+        if mw_plane not in planes:
+            parser.error(f'Missing {mw_plane} in {model_path}')
+        observed = np.asarray(hdus[0].data[planes['org_spec']], dtype=float)
+        if observed.shape[0] != len(pt):
+            parser.error('DAP pointing table and MODEL have different row counts')
+        mw_model = hdus[0].data[planes[mw_plane]].copy()
+        flux = observed - mw_model
+        bad = np.asarray(hdus['MASK'].data, dtype=bool)
+        variance = np.asarray(hdus['ERROR'].data, dtype=float)**2
+        wave = header['CRVAL1'] + (np.arange(flux.shape[1]) + 1 - header['CRPIX1']) * header['CDELT1']
+    model_rows = (np.asarray(pt['second']) == 1 if component == 2 and 'second' in pt.colnames
+                  else np.ones(len(pt), dtype=bool))
+    model_rows &= (~bad).any(axis=1)
+    add_line_uncertainty(wave, variance, measurements, component,
+                         float(info.get('flux_scaling', 1e16)), model_rows)
+    error = np.sqrt(variance)
+    cache_name = info.get('gaia_catalog_cache')
+    cache_query = info.get('gaia_query')
+    if not cache_name or not cache_query:
+        parser.error('Input DAP has no recorded Gaia catalog')
+    cache_dir = info.get('gaia_cache_dir')
+    if cache_dir in (None, '', 'None'):
+        cache_dir = '~/.cache/lvmdap/gaia/gaiadr4'
+    cache_dir = Path(cache_dir).expanduser()
+    stars = gaia_live.cached(cache_dir / cache_name, cache_query)
+    if stars is None:
+        parser.error(f'No matching Gaia catalog in {cache_dir / cache_name}')
+    replace_star_fibers(flux, error, bad, pt, stars)
+    flux[bad] = error[bad] = np.nan
+
+    out = args.output_dir.resolve()
+    if out == args.dap_file.resolve().parent:
+        parser.error('Output directory must differ from the first-pass DAP directory')
+    out.mkdir(parents=True, exist_ok=True)
+    clean_rss = out / f'{label}.clean{suffix}'
+    run_yaml = out / f'{label}.yaml'
+    half_width = 500.0 / C_KMS
+    yaml_config['output_path'] = str(out)
+    yaml_config['in_rss'] = False
+    yaml_config.update(secondary=False, multicomp_refine=False, multicomp_forced=False)
+    yaml_config.update(gas_prior_source='LV', gas_prior_redshift=z,
+                       gas_map_velocity_half_range_kms=500.0,
+                       auto_z_min=z - half_width, auto_z_max=z + half_width)
+    yaml_config['redshift'] = [z, yaml_config['redshift'][1], z - half_width, z + half_width]
+    yaml_config['sigma'] = [yaml_config['sigma'][0], 10.0, yaml_config['sigma'][2], 300.0]
+    original = info.get('lvm_file')
+    if not original:
+        parser.error('Input DAP does not record its original lvmSFrame path')
+    for key in ('nx_range', 'ny_range'):
+        selected_range = info.get(key)
+        if isinstance(selected_range, str):
+            selected_range = None if selected_range == 'None' else yaml.safe_load(selected_range)
+        yaml_config[key] = selected_range
+    footprint = info.get('gaia_footprint')
+    yaml_config['gaia_footprint'] = original if footprint in (None, '', 'None') else footprint
+    write_clean_frame(original, clean_rss, pt, flux, error, wave,
+                      yaml_config['nx_range'], yaml_config['ny_range'])
+    with run_yaml.open('w') as stream:
+        yaml.safe_dump(yaml_config, stream, sort_keys=False)
+    returncode = subprocess.run(['lvm-dap-conf', str(clean_rss), label, str(run_yaml)]).returncode
+    if returncode:
+        return returncode
+    refit_suffix = '.fits.gz' if str_to_bool(yaml_config.get('gzip', False)) else '.fits'
+    archive_mw_component(args.dap_file, out / f'{label}.dap{refit_suffix}',
+                         out / f'{label}.model{refit_suffix}', component, pt,
+                         mw_model, model_rows, header)
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

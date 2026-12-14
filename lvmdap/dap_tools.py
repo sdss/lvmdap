@@ -3505,7 +3505,7 @@ def read_DAP_file(dap_file, verbose=False):
         measurements, and SSP-template coefficients merged on 'id'.
     """
 
-    from lvmdap.production_products import COMPONENT_PRODUCT_VERSIONS, compact_extension_name
+    from lvmdap.production_products import compact_extension_name
 
     def renamed(tab, mapping):
         for before, after in mapping.items():
@@ -3703,7 +3703,12 @@ def read_DAP_file(dap_file, verbose=False):
         # Propagate the original correction; do not alter any fitted velocity.
         header = dap_hdu[0].header
         compact = header.get('OUTPROF') == 'compact'
-        tagged = compact or header.get('PRODVER') in COMPONENT_PRODUCT_VERSIONS
+        product_version = header.get('PRODVER')
+        tagged = compact or product_version == '2.0'
+        if not tagged and isinstance(product_version, str):
+            parts = product_version.split('.')
+            if len(parts) > 1 and all(part.isascii() and part.isdecimal() for part in parts):
+                tagged = tuple(map(int, parts)) >= (2, 1, 3)
         helio = next((header[key] for key in
                       ('WAVE HELIORV_SCI', 'HELIORV_SCI', 'HVCOR')
                       if key in header), np.nan)

@@ -18,9 +18,9 @@ from astropy.io import fits
 from lvmdap.dap_tools import read_PT
 
 try:
-  from lvmdap.gaia_velocity_lookup import load_velocity_map
+  from lvmdap.gaia_velocity_lookup import CLOUD_FOOTPRINTS, cloud_map_region, load_velocity_map
 except ImportError:
-  from gaia_velocity_lookup import load_velocity_map
+  from gaia_velocity_lookup import CLOUD_FOOTPRINTS, cloud_map_region, load_velocity_map
 
 try:
   from lvmdap.yaml_edit import edit_yaml
@@ -64,26 +64,6 @@ def gas_region_prior(rules, ra, dec, gaia_velocity, gaia_sigma, correction):
     raise ValueError('Invalid default gas window settings')
   source = 'gaia-mixed' if gaia_sigma > mixed else 'gaia'
   return gaia_velocity + correction, float(np.clip(factor*gaia_sigma, lo, hi)), source
-
-
-# Cloud-map footprints, with the established first-match precedence.
-CLOUD_FOOTPRINTS = (
-  ('LMC', 1, 81.28, -69.78, 12.0),
-  ('SMC', 2, 13.19, -72.83, 6.0),
-  ('MagBridge', 5, 45.0, -73.5, 7.0),
-)
-
-
-def cloud_map_region(ra, dec):
-  """Return the Cloud label inside the approved map footprints."""
-  ra_rad, dec_rad = np.deg2rad([ra, dec])
-  for name, _, center_ra, center_dec, radius in CLOUD_FOOTPRINTS:
-    center_ra, center_dec = np.deg2rad([center_ra, center_dec])
-    hav = (np.sin((dec_rad-center_dec)/2)**2 +
-           np.cos(dec_rad)*np.cos(center_dec)*np.sin((ra_rad-center_ra)/2)**2)
-    if np.rad2deg(2*np.arcsin(np.sqrt(np.clip(hav, 0, 1)))) <= radius:
-      return name
-  return None
 
 
 def cloud_map_windows(gaia_velocity, gaia_sigma, correction):

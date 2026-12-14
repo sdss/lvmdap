@@ -112,8 +112,6 @@ def retry(func, timeout=300):
         for attempt in range(3):
             try:
                 return func()
-            except ReleaseUnavailable:
-                raise
             except Exception:
                 if attempt == 2:
                     raise

@@ -71,37 +71,45 @@ def set_ratio_flag(table, suffix, ratio):
     return limited
 
 
+def np_group_seed(strong, flags):
+    if (strong.any() and not strong.all()) or flags.any():
+        return (strong & ~flags) if strong.any() else ~flags
+    return np.zeros_like(strong)
+
+
 def measure_np(wave_header, gas, errors, stellar, bad, catalog, groups, strong,
-               flags, primary, halfwidth, args, row):
+               flags, primary, halfwidth, args, row, *, direct_names=True):
     """Refit only affected groups, retaining the NP moment definition."""
     from astropy.table import Table
     from lvmdap.flux_elines_tools import flux_elines_RSS_EW_cl
     from lvmdap.pek_tools import weighted_np_velocity
     from lvmdap.dap_core import create_elines_model_el
 
-    header = wave_header.copy()
-    header['NAXIS2'] = 1
+    header = wave_header
+    if not direct_names:
+        header = wave_header.copy()
+        header['NAXIS2'] = 1
     catalog_keys = line_keys(catalog)
     keys = {key: j for j, key in enumerate(catalog_keys)}
 
     def measure(lines, velocity, spectrum):
-        data, hdr = flux_elines_RSS_EW_cl(
+        data, metadata = flux_elines_RSS_EW_cl(
             spectrum[None], header, max(30, int(args.N_MC)), lines,
             np.array([velocity]), .8, eflux__wyx=errors[None],
             flux_ssp__wyx=stellar[None], w_range=args.w_range_FE, sigma_we=1.,
             template_velocity_range=min(60., halfwidth), bad_pixel_mask=bad[None],
-            fixed_velocity=False)
-        names = [f'{hdr[f"NAME{k}"]}_{hdr[f"WAVE{k}"]}'.replace(' ', '_')
-                 for k in range(data.shape[0])]
+            fixed_velocity=False, _direct_names=direct_names)
+        names = metadata if direct_names else [
+            f'{metadata[f"NAME{k}"]}_{metadata[f"WAVE{k}"]}'.replace(' ', '_')
+            for k in range(data.shape[0])
+        ]
         return Table(data.T, names=names)
 
     for group in groups:
         idx = np.array([keys[key] for key in line_keys(group)])
         s = strong[idx]
-        if not ((s.any() and not s.all()) or flags[idx].any()):
-            continue
         use = ~flags[idx]
-        seed = s & use if s.any() else use
+        seed = np_group_seed(s, flags[idx])
         if not seed.any():
             continue
         # NP of unblended strong members defines the weak-line aperture.
@@ -115,7 +123,7 @@ def measure_np(wave_header, gas, errors, stellar, bad, catalog, groups, strong,
                 clear_lines(row, line_keys(group[~s]), np.ones((1, np.count_nonzero(~s)),bool), '')
                 continue
             step1_model = create_elines_model_el(
-                header['CRVAL1'] + (np.arange(gas.size)+1-header.get('CRPIX1',1))*header['CDELT1'],
+                wave_header['CRVAL1'] + (np.arange(gas.size)+1-wave_header.get('CRPIX1',1))*wave_header['CDELT1'],
                 first, dap_fwhm=1.)[0]
             weak = measure(group[use & ~s], v[0], gas-step1_model)
             for name in weak.colnames:

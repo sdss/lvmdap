@@ -1196,7 +1196,7 @@ def add_average_xsq_statistics(tab_avg_stats, measurement_tables):
 
 
 
-def average_model_channels(model_cube):
+def average_model_channels(model_cube, include=None):
     """Masked mean of every MODEL plane, with no full-cube temporary arrays.
 
     Input: (n_plane, n_fiber, n_wave). Nonfinite entries do not contribute.
@@ -1210,6 +1210,8 @@ def average_model_channels(model_cube):
     sums = np.zeros((n_plane, n_wave), dtype=np.float64)
     counts = np.zeros((n_plane, n_wave), dtype=np.int32)
     for i in range(n_fiber):
+        if include is not None and not include[i]:
+            continue
         spec = planes[:, i, :]
         valid = np.isfinite(spec)
         sums += np.where(valid, spec, 0.0)
@@ -1848,6 +1850,9 @@ def parse_dap_arguments(cmd_args=None):
         help='Fit a secondary pilot before the primary in paired sequential fits (true/false)',
     )
 
+    parser.add_argument('--fiber-workers', '--fiber_workers', type=int,
+                        help='RSS fit workers (default: SLURM_CPUS_PER_TASK or 1)')
+
     # ---------------------------------------------------------
     # 2. First pass: obtain the YAML filename
     # ---------------------------------------------------------
@@ -1880,6 +1885,11 @@ def parse_dap_arguments(cmd_args=None):
                       ('gaia_radius', float), ('gaia_timeout', float)):
         parser.add_argument('--' + key, '--' + key.replace('_', '-'),
                             type=kind, default=argparse.SUPPRESS)
+
+    # Use subtraction when the gaia_star_cleaning_method YAML key is omitted.
+    parser.add_argument('--gaia-star-cleaning-method', '--gaia_star_cleaning_method',
+                        choices=('interpolate', 'subtract'), default='subtract',
+                        help='Method when gaia_star_cleaning is enabled (default: subtract)')
 
     existing_options = set(parser._option_string_actions)
 
@@ -1914,6 +1924,8 @@ def parse_dap_arguments(cmd_args=None):
 
     args = parser.parse_args(cmd_args)
     args.do_pilot_fit = resolve_pilot_fit(args.do_pilot_fit)
+    from lvmdap.fiber_parallel import worker_count
+    args.fiber_workers = worker_count(args.fiber_workers)
 
     print(cmd_args)
     print(args)
@@ -5679,6 +5691,8 @@ def fit_individual_rss_spectrum_or_adopt_result(
     stellar_redshift_only=False,
     fixed_stellar_redshift=False,
     spectrum_label=None,
+    np_direct_names=False,
+    np_monte_carlo=True,
 ):
     """Fit one RSS spectrum and return its DAP products.
 
@@ -6141,18 +6155,17 @@ def fit_individual_rss_spectrum_or_adopt_result(
     # 8. Nonparametric flux / equivalent-width measurements.
     #    flux_elines_RSS_EW_cl expects arrays of shape (n_fib,n_wave).
     # ------------------------------------------------------------
-    hdr_single = hdr_flux.copy()
-    hdr_single['NAXIS2'] = 1
+    if fit_NP and len(tab_el):
+        if np_direct_names:
+            np_header = hdr_flux
+        else:
+            np_header = hdr_flux.copy()
+            np_header['NAXIS2'] = 1
+        vel_yx = np.array([z * 299792.458], dtype=float)
 
-    ################################################################################
-    # Re-fine the redshift using th parametric fit weighted by the S/N of the lines
-    ################################################################################
-
-    vel_yx = np.array([z * 299792.458], dtype=float)
-    if (fit_NP == True) and (len(tab_el)>0):
-        fe_data, fe_hdr = flux_elines_RSS_EW_cl(
+        fe_data, metadata = flux_elines_RSS_EW_cl(
             gas_spec[np.newaxis, :],
-            hdr_single,
+            np_header,
             max(30, int(getattr(args, "N_MC", 30))),
             tab_el,
             vel_yx,
@@ -6166,23 +6179,25 @@ def fit_individual_rss_spectrum_or_adopt_result(
             template_velocity_range=(min(60., gas_fit_halfwidth)
                                      if gas_fit_halfwidth is not None else 60.),
             fixed_velocity=bool(gas_velocity_fixed and z_gas_input is not None),
-            bad_pixel_mask=bad_pixel_mask[np.newaxis, :] if bad_pixel_mask is not None else None,
+            bad_pixel_mask=bad_pixel_mask[np.newaxis, :],
+            _direct_names=np_direct_names, _mc_lines=np_monte_carlo,
         )
-
-        fe_colnames = [
-            (str(fe_hdr[f'NAME{k}']) + '_' + str(fe_hdr[f'WAVE{k}']))
-            .replace(' ', '_')
-            for k in range(fe_data.shape[0])
-        ]
-        tab_fe = Table(np.asarray(fe_data).T, names=fe_colnames)
+        if np_direct_names:
+            names = metadata
+        else:
+            names = [
+                (str(metadata[f'NAME{k}']) + '_' + str(metadata[f'WAVE{k}']))
+                .replace(' ', '_')
+                for k in range(fe_data.shape[0])
+            ]
+        tab_fe = Table(np.asarray(fe_data).T, names=names)
         if len(tab_fe) != 1:
             raise ValueError(f'Expected one flux/EW row, got {len(tab_fe)}')
         tab_fe.add_column(np.array([i_fib], dtype=np.int64), name='id_fib', index=0)
         if verbose:
-            print(f'# Fiber {i_fib}: {len(fe_colnames)} non-parametric flux/EW measurements *******')
+            print(f'# Fiber {i_fib}: {len(names)} non-parametric flux/EW measurements *******')
         SPS.spectra['gas_model_NP'] = create_elines_model_el(
-            wl, tab_fe, dap_fwhm=dap_fwhm, verbose=verbose
-        )[0]
+            wl, tab_fe, dap_fwhm=dap_fwhm, verbose=verbose)[0]
     else:
         tab_fe = Table()
         tab_fe.add_column(np.array([i_fib], dtype=np.int64), name='id_fib', index=0)

@@ -29,6 +29,25 @@ from astropy.table import Table
 
 __all__ = ["load_velocity_map"]
 
+# Cloud-map footprints, with the established first-match precedence.
+CLOUD_FOOTPRINTS = (
+    ('LMC', 1, 81.28, -69.78, 12.0),
+    ('SMC', 2, 13.19, -72.83, 6.0),
+    ('MagBridge', 5, 45.0, -73.5, 7.0),
+)
+
+
+def cloud_map_region(ra, dec):
+    """Return the Cloud label inside the approved map footprints."""
+    ra_rad, dec_rad = np.deg2rad([ra, dec])
+    for name, _, center_ra, center_dec, radius in CLOUD_FOOTPRINTS:
+        center_ra, center_dec = np.deg2rad([center_ra, center_dec])
+        hav = (np.sin((dec_rad-center_dec)/2)**2 +
+               np.cos(dec_rad)*np.cos(center_dec)*np.sin((ra_rad-center_ra)/2)**2)
+        if np.rad2deg(2*np.arcsin(np.sqrt(np.clip(hav, 0, 1)))) <= radius:
+            return name
+    return None
+
 
 def load_velocity_map(path, min_stars=1, value_col="avg_vel",
                       sigma_col="std_vel"):

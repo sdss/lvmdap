@@ -1,4 +1,5 @@
 import sys
+from functools import lru_cache
 import numpy as np
 from astropy.io import fits
 from os.path import basename
@@ -383,6 +384,25 @@ import numpy as np
 
 _C_KMS = 299792.458
 _SIGMA_TO_FWHM = 2.0 * np.sqrt(2.0 * np.log(2.0))
+_NP_LABELS = ('flux', 'vel', 'disp', 'EW', 'e_flux', 'e_vel', 'e_disp', 'e_EW')
+
+
+@lru_cache(maxsize=128)
+def _np_column_names(names, waves, strip_whitespace):
+    columns = []
+    for label in _NP_LABELS:
+        for name, wave in zip(names, waves):
+            field = f'{label} {name}'
+            if strip_whitespace:
+                field = field.rstrip()
+            columns.append(f'{field}_{wave}'.replace(' ', '_'))
+    return tuple(columns)
+
+
+def _gaussian_kinematic_error(width, flux, flux_error):
+    if not (np.isfinite(flux) and flux != 0.0):
+        return np.nan
+    return (2.0 / np.sqrt(3.0)) * width * flux_error / abs(flux)
 
 
 def momana_spec_wave_corrected(
@@ -402,6 +422,8 @@ def momana_spec_wave_corrected(
     dispersion_systematic_kms=0.0,
     ssp_continuum_fractional_error=0.0,
     random_state=None,
+    _analytic_errors=False,
+    _flux_error_only=False,
 ):
     """Measure line flux, velocity, and observed velocity dispersion by moments.
 
@@ -487,7 +509,7 @@ def momana_spec_wave_corrected(
             np.isfinite(crval) and np.isfinite(cdelt) and cdelt > 0 and
             np.isfinite(f_width) and f_width > 0):
         raise ValueError('Invalid wavelength grid, center, line sigma, or f_width')
-    if n_MC < 2:
+    if not _analytic_errors and n_MC < 2:
         raise ValueError('n_MC must be at least 2 for uncertainty estimation')
     if not 0 < min_valid_fraction <= 1:
         raise ValueError('min_valid_fraction must be in (0, 1]')
@@ -537,14 +559,22 @@ def momana_spec_wave_corrected(
 
     measured = valid_flux & np.isfinite(eflux) & (eflux > 0)
     line_valid = window & measured
-    if line_valid.sum() < 5 or line_valid.sum() / window.sum() < min_valid_fraction:
-        return nan_result
-    if reject_masked_core and np.any(window & ~measured & (np.abs(wl-centre) <= sigma)):
-        return nan_result
-
     # Constant residual gas baseline from clean external sidebands.
     side_valid = sides & measured
-    use_baseline = bool(subtract_gas_baseline and side_valid.sum() >= 5)
+    n_line = np.count_nonzero(line_valid)
+    n_side = np.count_nonzero(side_valid)
+    use_baseline = bool(subtract_gas_baseline and n_side >= 5)
+    e_F = np.nan
+    if _analytic_errors and n_line:
+        variance = np.sum(eflux[line_valid] ** 2)
+        if use_baseline:
+            variance += n_line**2 * (np.pi / 2) * np.mean(eflux[side_valid] ** 2) / n_side
+        e_F = cdelt * np.sqrt(variance)
+    if _flux_error_only or n_line < 5 or n_line / window.sum() < min_valid_fraction:
+        return (*nan_result[:4], e_F, *nan_result[5:])
+    if reject_masked_core and np.any(window & ~measured & (np.abs(wl-centre) <= sigma)):
+        return (*nan_result[:4], e_F, *nan_result[5:])
+
     baseline = float(np.median(gas[side_valid])) if use_baseline else 0.0
 
     lw = wl[line_valid]
@@ -576,36 +606,39 @@ def momana_spec_wave_corrected(
     F0, v0, sigv0 = _moments(y[None, :], np.array([baseline]))
     F, velocity, sigv = float(F0[0]), float(v0[0]), float(sigv0[0])
     if not np.isfinite(sigv):
-        return nan_result
+        return (*nan_result[:4], e_F, *nan_result[5:])
 
-    # Independent Gaussian pixel perturbations. Do NOT include the unperturbed
-    # spectrum among the MC realizations (avoids biasing the ensemble).
-    rng = (random_state if isinstance(random_state, np.random.Generator)
-           else np.random.default_rng(resolve_random_seed(random_state)))
-    draws = y[None, :] + rng.normal(size=(n_MC, len(y))) * ey[None, :]
-    if use_baseline:
-        bg_draws = gas[side_valid][None, :] + (
-            rng.normal(size=(n_MC, side_valid.sum())) * eflux[side_valid][None, :])
-        baseline_draws = np.median(bg_draws, axis=1)
+    if _analytic_errors:
+        e_v = e_sigv = _gaussian_kinematic_error(sigv, F, e_F)
     else:
-        baseline_draws = np.zeros(n_MC, dtype=float)
-    if continuum_systematic:
-        baseline_draws += rng.normal(0.0, continuum_systematic, size=n_MC)
+        # Independent Gaussian pixel perturbations. Do NOT include the unperturbed
+        # spectrum among the MC realizations (avoids biasing the ensemble).
+        rng = (random_state if isinstance(random_state, np.random.Generator)
+               else np.random.default_rng(resolve_random_seed(random_state)))
+        draws = y[None, :] + rng.normal(size=(n_MC, len(y))) * ey[None, :]
+        if use_baseline:
+            bg_draws = gas[side_valid][None, :] + (
+                rng.normal(size=(n_MC, side_valid.sum())) * eflux[side_valid][None, :])
+            baseline_draws = np.median(bg_draws, axis=1)
+        else:
+            baseline_draws = np.zeros(n_MC, dtype=float)
+        if continuum_systematic:
+            baseline_draws += rng.normal(0.0, continuum_systematic, size=n_MC)
 
-    F_mc, v_mc, sigv_mc = _moments(draws, baseline_draws)
-    e_F = float(np.std(F_mc[np.isfinite(F_mc)], ddof=1)) if np.isfinite(F_mc).sum() >= 2 else np.nan
-    # Discard pathological realizations with negative variances / F <= 0.
-    valid_kin = np.isfinite(v_mc) & np.isfinite(sigv_mc)
-    e_v = float(np.std(v_mc[valid_kin], ddof=1)) if valid_kin.sum() >= max(2, int(.5*n_MC)) else np.nan
-    e_sigv = float(np.std(sigv_mc[valid_kin], ddof=1)) if valid_kin.sum() >= max(2, int(.5*n_MC)) else np.nan
+        F_mc, v_mc, sigv_mc = _moments(draws, baseline_draws)
+        e_F = float(np.std(F_mc[np.isfinite(F_mc)], ddof=1)) if np.isfinite(F_mc).sum() >= 2 else np.nan
+        # Discard pathological realizations with negative variances / F <= 0.
+        valid_kin = np.isfinite(v_mc) & np.isfinite(sigv_mc)
+        e_v = float(np.std(v_mc[valid_kin], ddof=1)) if valid_kin.sum() >= max(2, int(.5*n_MC)) else np.nan
+        e_sigv = float(np.std(sigv_mc[valid_kin], ddof=1)) if valid_kin.sum() >= max(2, int(.5*n_MC)) else np.nan
 
-    # Calibration and instrument-related floors are separate from MC noise.
-    if np.isfinite(e_F):
-        e_F = float(np.hypot(e_F, abs(F)*flux_systematic_fraction))
-    if np.isfinite(e_v):
-        e_v = float(np.hypot(e_v, velocity_systematic_kms))
-    if np.isfinite(e_sigv):
-        e_sigv = float(np.hypot(e_sigv, dispersion_systematic_kms))
+        # Calibration and instrument-related floors are separate from MC noise.
+        if np.isfinite(e_F):
+            e_F = float(np.hypot(e_F, abs(F)*flux_systematic_fraction))
+        if np.isfinite(e_v):
+            e_v = float(np.hypot(e_v, velocity_systematic_kms))
+        if np.isfinite(e_sigv):
+            e_sigv = float(np.hypot(e_sigv, dispersion_systematic_kms))
 
     EW = e_EW = np.nan
     if flux_ssp__w is not None:
@@ -627,24 +660,25 @@ def momana_spec_wave_corrected(
             C = float(np.median(ssp[cont_valid]))
             if np.isfinite(C) and C != 0:
                 EW = -F / abs(C)
-                if essp is not None:
-                    sim_ssp = ssp[cont_valid][None, :] + (
-                        rng.normal(size=(n_MC, cont_valid.sum())) * essp[cont_valid][None, :])
-                    C_mc = np.median(sim_ssp, axis=1)
-                else:
-                    C_mc = np.full(n_MC, C, dtype=float)
-                if ssp_continuum_fractional_error:
-                    C_mc = C_mc * (1 + rng.normal(
-                        0.0, ssp_continuum_fractional_error, size=n_MC))
-                with np.errstate(divide='ignore', invalid='ignore'):
-                    EW_mc = -F_mc / np.abs(C_mc)
-                good_ew = np.isfinite(EW_mc)
-                if good_ew.sum() >= 2:
-                    e_EW = float(np.std(EW_mc[good_ew], ddof=1))
-                    if flux_systematic_fraction:
-                        # The flux-calibration systematic may cancel with a
-                        # consistent continuum calibration; conservative here.
-                        e_EW = float(np.hypot(e_EW, abs(EW)*flux_systematic_fraction))
+                if not _analytic_errors:
+                    if essp is not None:
+                        sim_ssp = ssp[cont_valid][None, :] + (
+                            rng.normal(size=(n_MC, cont_valid.sum())) * essp[cont_valid][None, :])
+                        C_mc = np.median(sim_ssp, axis=1)
+                    else:
+                        C_mc = np.full(n_MC, C, dtype=float)
+                    if ssp_continuum_fractional_error:
+                        C_mc = C_mc * (1 + rng.normal(
+                            0.0, ssp_continuum_fractional_error, size=n_MC))
+                    with np.errstate(divide='ignore', invalid='ignore'):
+                        EW_mc = -F_mc / np.abs(C_mc)
+                    good_ew = np.isfinite(EW_mc)
+                    if good_ew.sum() >= 2:
+                        e_EW = float(np.std(EW_mc[good_ew], ddof=1))
+                        if flux_systematic_fraction:
+                            # The flux-calibration systematic may cancel with a
+                            # consistent continuum calibration; conservative here.
+                            e_EW = float(np.hypot(e_EW, abs(EW)*flux_systematic_fraction))
 
     return F, velocity, sigv, EW, e_F, e_v, e_sigv, e_EW
 
@@ -657,6 +691,7 @@ def _fit_emission_components_mc(
     velocity_range=60.0, width_range=(0.6, 1.8),
     full_refit_mc=False,
     fixed_velocity=False,
+    _analytic_errors=False,
 ):
     """Joint Gaussian-template measurement, for blends or unstable moments.
 
@@ -673,7 +708,7 @@ def _fit_emission_components_mc(
     """
     from scipy.optimize import least_squares
 
-    rng = np.random.default_rng(resolve_random_seed(None)) if rng is None else rng
+    rng = np.random.default_rng(resolve_random_seed(None)) if not _analytic_errors and rng is None else rng
     centers_rest = np.asarray(centers_rest, dtype=float)
     nlines = len(centers_rest)
     result = np.full((8, nlines), np.nan, dtype=float)
@@ -733,49 +768,51 @@ def _fit_emission_components_mc(
         return result
     fit = best.x
 
-    # Formal flux errors are used only if too few MC fits succeed.
-    # No fitted component is discarded because of its flux S/N.
-    # min_snr is retained in the signature solely for call compatibility.
-    Xf = templates(fitted_v(fit), fit[-1])
-    cov = np.linalg.pinv((Xf/ey[:, None]).T @ (Xf/ey[:, None]))
-    formal_eF = np.sqrt(np.maximum(np.diag(cov), 0))
+    errs = np.full(len(fit), np.nan)
+    if not _analytic_errors:
+        # Formal flux errors are used only if too few MC fits succeed.
+        # No fitted component is discarded because of its flux S/N.
+        # min_snr is retained in the signature solely for call compatibility.
+        Xf = templates(fitted_v(fit), fit[-1])
+        cov = np.linalg.pinv((Xf/ey[:, None]).T @ (Xf/ey[:, None]))
+        formal_eF = np.sqrt(np.maximum(np.diag(cov), 0))
 
-    n_MC = max(2, int(n_MC))
-    params = np.full((n_MC, len(fit)), np.nan)
-    if full_refit_mc:
-        # Exact (more expensive) parametric Monte Carlo.
-        for m in range(n_MC):
-            noise_draw = rng.normal(size=len(y)) * ey
-            bg_draw = bg
+        n_MC = max(2, int(n_MC))
+        params = np.full((n_MC, len(fit)), np.nan)
+        if full_refit_mc:
+            # Exact (more expensive) parametric Monte Carlo.
+            for m in range(n_MC):
+                noise_draw = rng.normal(size=len(y)) * ey
+                bg_draw = bg
+                if side.sum() >= 8:
+                    bg_draw = float(np.median(
+                        flux[side] + rng.normal(size=side.sum())*eflux[side]))
+                ys = y + noise_draw - bg_draw
+                try:
+                    sol = least_squares(resid, fit, args=(ys,), bounds=(lower, upper),
+                                        x_scale='jac', max_nfev=65, ftol=1e-5,
+                                        xtol=1e-5, gtol=1e-5)
+                    params[m] = sol.x
+                except (ValueError, RuntimeError, FloatingPointError):
+                    continue
+        else:
+            # Linearized Gaussian MC: one nonlinear fit and an inexpensive
+            # Jacobian propagation for all MC noise realizations.  This is
+            # first-order exact under the local Gaussian model; near hard
+            # parameter bounds the full_refit_mc=True option is preferable.
+            J_pinv = np.linalg.pinv(best.jac)
+            epsilon = rng.normal(size=(n_MC, len(y)))
             if side.sum() >= 8:
-                bg_draw = float(np.median(
-                    flux[side] + rng.normal(size=side.sum())*eflux[side]))
-            ys = y + noise_draw - bg_draw
-            try:
-                sol = least_squares(resid, fit, args=(ys,), bounds=(lower, upper),
-                                    x_scale='jac', max_nfev=65, ftol=1e-5,
-                                    xtol=1e-5, gtol=1e-5)
-                params[m] = sol.x
-            except (ValueError, RuntimeError, FloatingPointError):
-                continue
-    else:
-        # Linearized Gaussian MC: one nonlinear fit and an inexpensive
-        # Jacobian propagation for all MC noise realizations.  This is
-        # first-order exact under the local Gaussian model; near hard
-        # parameter bounds the full_refit_mc=True option is preferable.
-        J_pinv = np.linalg.pinv(best.jac)
-        epsilon = rng.normal(size=(n_MC, len(y)))
-        if side.sum() >= 8:
-            side_eps = rng.normal(size=(n_MC, side.sum())) * eflux[side][None,:]
-            side_draws = np.median(flux[side][None,:] + side_eps, axis=1)
-            epsilon -= ((side_draws-bg)[:,None] / ey[None,:])
-        params[:] = fit[None,:] + epsilon @ J_pinv.T
-    good_mc = np.isfinite(params).all(axis=1)
-    if good_mc.sum() >= 2:
-        errs = np.std(params[good_mc], axis=0, ddof=1)
-    else:
-        errs = np.full(len(fit), np.nan)
-        errs[:nlines] = formal_eF
+                side_eps = rng.normal(size=(n_MC, side.sum())) * eflux[side][None,:]
+                side_draws = np.median(flux[side][None,:] + side_eps, axis=1)
+                epsilon -= ((side_draws-bg)[:,None] / ey[None,:])
+            params[:] = fit[None,:] + epsilon @ J_pinv.T
+        good_mc = np.isfinite(params).all(axis=1)
+        if good_mc.sum() >= 2:
+            errs = np.std(params[good_mc], axis=0, ddof=1)
+        else:
+            errs = np.full(len(fit), np.nan)
+            errs[:nlines] = formal_eF
 
     for j in range(nlines):
         F = float(fit[j])
@@ -793,7 +830,7 @@ def _fit_emission_components_mc(
                 C = float(np.median(ssp[csel]))
                 if np.isfinite(C) and C != 0:
                     result[3, j] = -F / abs(C)
-                    if good_mc.sum() >= 2:
+                    if not _analytic_errors and good_mc.sum() >= 2:
                         C_mc = np.full(good_mc.sum(), C)
                         if essp is not None and np.isfinite(essp[csel]).all():
                             C_mc = np.median(ssp[csel][None, :] +
@@ -817,6 +854,8 @@ def flux_elines_RSS_EW_tab(
     full_refit_mc=False,
     fixed_velocity=False,
     template_velocity_range=60.0,
+    _direct_names=False,
+    _mc_lines=True,
 ):
     """NP moment measurements, with MC Gaussian deblending and weak-line fallback.
 
@@ -869,18 +908,43 @@ def flux_elines_RSS_EW_tab(
     except (KeyError, IndexError):
         flags = np.zeros(ne, dtype=bool)
 
-    out = np.full((ne * 8, nx), np.nan)
-    labels = ('flux','vel','disp','EW','e_flux','e_vel','e_disp','e_EW')
-    units = ('10^-16 erg/s/cm^2','km/s','Angstrom','Angstrom',
-             '10^-16 erg/s/cm^2','km/s','Angstrom','Angstrom')
-    hdr = input_header.copy()
-    for k in range(ne):
-        for m,(label,unit) in enumerate(zip(labels,units)):
-            q = m*ne+k
-            hdr[f'NAME{q}'] = f'{label} {names[k]}'
-            hdr[f'WAVE{q}'] = f'{float(waves[k]):.2f}'
-            hdr[f'UNIT{q}'] = unit
-    rng = np.random.default_rng(resolve_random_seed(random_state))
+    out = np.full((ne * len(_NP_LABELS), nx), np.nan)
+    formatted_waves = [f'{wave:.2f}' for wave in waves]
+    if _direct_names:
+        metadata = _np_column_names(tuple(names), tuple(formatted_waves),
+                                    fits.conf.strip_header_whitespace)
+    else:
+        units = ('10^-16 erg/s/cm^2', 'km/s', 'Angstrom', 'Angstrom',
+                 '10^-16 erg/s/cm^2', 'km/s', 'Angstrom', 'Angstrom')
+        metadata = input_header.copy()
+        for k, (name, wave) in enumerate(zip(names, formatted_waves)):
+            for m, (label, unit) in enumerate(zip(_NP_LABELS, units)):
+                q = m * ne + k
+                metadata[f'NAME{q}'] = f'{label} {name}'
+                metadata[f'WAVE{q}'] = wave
+                metadata[f'UNIT{q}'] = unit
+    mc_lines = np.broadcast_to(np.asarray(_mc_lines, dtype=bool), (ne,))
+    rng = (np.random.default_rng(resolve_random_seed(random_state)) if mc_lines.any() or not _direct_names else None)
+
+    def moments(i, k, *, flux_error_only=False):
+        return momana_spec_wave_corrected(
+            flux[i], waves[k], vel[i], sig[i], crval, cdelt,
+            n_MC=int(n_MC), egas_flux__w=None if err is None else err[i],
+            flux_ssp__w=None if ssp is None else ssp[i],
+            eflux_ssp__w=None if essp is None else essp[i],
+            sigma_we=0, f_width=f_width, bad_pixel_mask=bad[i],
+            min_valid_fraction=min_valid_fraction,
+            reject_masked_core=reject_masked_core,
+            subtract_gas_baseline=subtract_gas_baseline,
+            random_state=rng, _analytic_errors=not mc_lines[k],
+            _flux_error_only=flux_error_only)
+
+    def set_analytic_template_errors(result, k, flux_error):
+        width_error = _gaussian_kinematic_error(result[2], result[0], flux_error)
+        result[4] = flux_error if np.isfinite(result[0]) else np.nan
+        result[5] = np.nan if fixed_velocity else width_error * _C_KMS / waves[k]
+        result[6] = width_error
+        result[7] = np.nan
 
     for i in range(nx):
         if not (np.isfinite(sig[i]) and sig[i] > 0 and np.isfinite(vel[i])):
@@ -919,7 +983,9 @@ def flux_elines_RSS_EW_tab(
                     ei = err[i]
                 estimated = _fit_emission_components_mc(
                     wl, flux[i], ei, bad[i], waves[indices],
-                    vel[i], sig[i], n_MC, ssp=None if ssp is None else ssp[i],
+                    vel[i], sig[i], n_MC,
+                    _analytic_errors=not mc_lines[indices].any(),
+                    ssp=None if ssp is None else ssp[i],
                     essp=None if essp is None else essp[i],
                     min_snr=min_template_snr, rng=rng,
                     full_refit_mc=full_refit_mc,
@@ -929,6 +995,9 @@ def flux_elines_RSS_EW_tab(
                     print(f'# NP blend: {[(names[k], waves[k]) for k in indices]} '
                           f'accepted={np.isfinite(estimated[0]).sum()}')
                 for j,k in enumerate(indices):
+                    if not mc_lines[k]:
+                        set_analytic_template_errors(
+                            estimated[:, j], k, moments(i, k, flux_error_only=True)[4])
                     out[[m*ne+k for m in range(8)], i] = estimated[:,j]
                 continue
 
@@ -938,16 +1007,7 @@ def flux_elines_RSS_EW_tab(
             half = f_width*_SIGMA_TO_FWHM*sig[i]
             if cen-half < wl[0] or cen+half > wl[-1]:
                 continue
-            F, vout, sv, EW, eF, ev, esv, eEW = momana_spec_wave_corrected(
-                flux[i], wave, vel[i], sig[i], crval, cdelt,
-                n_MC=int(n_MC), egas_flux__w=None if err is None else err[i],
-                flux_ssp__w=None if ssp is None else ssp[i],
-                eflux_ssp__w=None if essp is None else essp[i],
-                sigma_we=0, f_width=f_width, bad_pixel_mask=bad[i],
-                min_valid_fraction=min_valid_fraction,
-                reject_masked_core=reject_masked_core,
-                subtract_gas_baseline=subtract_gas_baseline,
-                random_state=rng)
+            F, vout, sv, EW, eF, ev, esv, eEW = moments(i, k)
             if fixed_velocity and np.isfinite(vout):
                 # The moment aperture is already centered at the supplied v.
                 # Retain its flux and width; do not advertise an independently
@@ -971,11 +1031,14 @@ def flux_elines_RSS_EW_tab(
                 estimated = _fit_emission_components_mc(
                     wl, flux[i], ei, bad[i], [wave], vel[i], sig[i],
                     n_MC, ssp=None if ssp is None else ssp[i],
+                    _analytic_errors=not mc_lines[k],
                     essp=None if essp is None else essp[i],
                     min_snr=min_template_snr, rng=rng,
                     full_refit_mc=full_refit_mc,
                     fixed_velocity=fixed_velocity,
                     velocity_range=template_velocity_range)
+                if not mc_lines[k]:
+                    set_analytic_template_errors(estimated[:, 0], k, eF)
                 out[[m*ne+k for m in range(8)], i] = estimated[:,0]
                 if verbose:
                     print(f'# NP template fallback: {names[k]} '
@@ -984,7 +1047,7 @@ def flux_elines_RSS_EW_tab(
                 fac = wave/_C_KMS
                 out[[m*ne+k for m in range(8)],i] = (
                     F,vout,sv*fac,EW,eF,ev,esv*fac,eEW)
-    return out, hdr
+    return out, metadata
 
 
 def flux_elines_RSS_EW_cl(
@@ -998,6 +1061,8 @@ def flux_elines_RSS_EW_cl(
     full_refit_mc=False,
     fixed_velocity=False,
     template_velocity_range=60.0,
+    _direct_names=False,
+    _mc_lines=True,
 ):
     """Wrapper retaining the LVM-DAP FE data/header return convention."""
     out, hdr = flux_elines_RSS_EW_tab(
@@ -1014,6 +1079,7 @@ def flux_elines_RSS_EW_cl(
         full_refit_mc=full_refit_mc,
         fixed_velocity=fixed_velocity,
         template_velocity_range=template_velocity_range,
+        _direct_names=_direct_names, _mc_lines=_mc_lines,
     )
     if plot == 1:
         import matplotlib.pyplot as plt

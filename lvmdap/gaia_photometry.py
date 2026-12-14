@@ -84,12 +84,17 @@ def nearest_templates(grid, temperature, gravity):
     return indices, distance[indices]
 
 
-def fit_rsp_spectrum(library, temperature, gravity, a0, observed):
+def rsp_template_shape(library, temperature, gravity):
     native, spectra, grid = library
     indices, distance = nearest_templates(grid, temperature, gravity)
     exact = distance == 0
     weights = exact if np.any(exact) else 1. / distance
     shape = np.average(spectra[indices], axis=0, weights=weights)
+    return native, shape, indices
+
+
+def fit_rsp_spectrum(library, temperature, gravity, a0, observed):
+    native, shape, _ = rsp_template_shape(library, temperature, gravity)
     wave, response = passbands()
     reddened = redden(wave, linear_extrapolate(wave, native, shape), a0)
     return native, shape, a0, match_bp_rp(wave, reddened, response, observed)

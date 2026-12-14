@@ -113,12 +113,20 @@ def channel_group(name):
     return '2c' if name in TWO_COMPONENT_COLORS else 'base'
 
 
+class ModelChannels(list):
+    def __init__(self, names, *, archived_mw):
+        super().__init__(names)
+        self.archived_mw = archived_mw
+
+
 def channel_data(cube, names, name, fibers=slice(None), wave=slice(None), *, cols=None):
     """Evaluate only the requested rows and wavelength interval."""
     if name in names and names.index(name) < cube.shape[0]:
         return cube[names.index(name), fibers, wave]
     if name in COMPACT_DERIVED:
         selected = cube[:, fibers, wave]
+        if getattr(names, 'archived_mw', False):
+            names = [None if channel == 'gas_model_second' else channel for channel in names]
         return compact_model_derived(selected, names)[COMPACT_DERIVED.index(name)]
     if name == 'gas_model_secondary_selected':
         direct = channel_data(cube, names, 'gas_model_second', fibers, wave)
@@ -485,6 +493,7 @@ def read_model(model_file: str, *, with_error=False):
     wave = hdr['CRVAL1'] + hdr['CDELT1'] * (np.arange(nwave) - (crpix - 1))
     names = [str(hdr.get(f'NAME{i}', f'chan{i}')) for i in range(nchan)]
     names = [MODEL_INTERNAL_NAMES.get(name, name) for name in names]
+    archived_mw = hdr.get('OUTPROF') == 'compact' and 'MWSRC' in hdr and 'MWCOMP' in hdr
 
     virtual = []
     if hdr.get('OUTPROF') == 'compact':
@@ -493,7 +502,8 @@ def read_model(model_file: str, *, with_error=False):
     if {'gas_model_second', 'gas_model_best', 'org_spec', 'model_spec'} <= set(names):
         virtual.extend(name for name in DERIVED if name not in names and name not in virtual)
     if pek is None or pek.shape != cube.shape[1:]:
-        return (wave, cube, names + virtual, 0) + optional_error
+        channels = ModelChannels(names + virtual, archived_mw=archived_mw)
+        return (wave, cube, channels, 0) + optional_error
     extra, extra_names = [pek], ['PEK_model']
     if 'model_spec' in names:
         mod_pek = cube[names.index('model_spec')] + pek
@@ -503,7 +513,8 @@ def read_model(model_file: str, *, with_error=False):
             extra.append(cube[names.index('org_spec')] - mod_pek)
             extra_names.append('res_pek_spec')
     cube = np.concatenate([cube, np.stack(extra)], axis=0)
-    return (wave, cube, names + extra_names + virtual, len(extra)) + optional_error
+    channels = ModelChannels(names + extra_names + virtual, archived_mw=archived_mw)
+    return (wave, cube, channels, len(extra)) + optional_error
 
 
 def dap_has_pek(dap_file: str) -> bool:
