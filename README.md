@@ -227,9 +227,30 @@ the selected estimator's measurements and its existing common-pixel scoring.
 - `m_LABEL.dap.fits` contains integrated products. `avg_LABEL.dap.fits` contains averaged-fiber products from full runs. Each can have a companion model product.
 - `lvm-dap-yaml-edit` edits configuration keys and can create missing keys with `--create-missing`. Example: `lvm-dap-yaml-edit --create-missing fit.yaml fit-gzip.yaml --gzip=true`.
 - `lvm-dap-gen-out-mod` writes `LABEL.output.fits.gz`. `lvm-dap-sim` generates simulated spectra.
-- For Gaia-assisted foreground cleaning, run `lvm-dap-conf` with `gzip: true`, then run `lvm-dap-gen-out-mod` with the same label. Place `LABEL.output.fits.gz` next to `LABEL.dap.fits.gz`. The cleaner infers the companion path from the DAP filename, including its compression suffix. Run `lvm-dap-clean-st-mw outputfile dap_file m_lim n_spec SN_spec`, where `SN_spec` is the minimum continuum S/N used to estimate the MW ISM contribution.
+- `lvm-dap-clean-st-mw DAP_FILE CONFIG_YAML OUTPUT_DIR --catalog-cache CSV` (since 2.1.5) is the Local Volume tool: it removes the Milky Way emission lines and foreground stars from a first-pass analysis and refits the galaxy (see below). `lvm-dap-run` calls it automatically.
+- `lvm-dap-info-yaml DAP_FILE OUT.yaml` writes the configuration recorded in `INFO`, which reproduces the run (with the optional YAML key `random_seed`).
 - The source checkout includes `cmdline_tools/LVMview_DAP_model.py` for model spectra and `cmdline_tools/LVMcompare_two_DAP_files.py` for product comparisons. Run each script with `--help` for usage.
-- `lvm-dap-conf-v120` and `lvm-dap-outdate` are legacy entry points. Auxiliary commands include `lvm-dap-cube2map`, `lvm-dap-coadd-cubes`, `lvm-dap-gas-cube-extractor`, `lvm-dap-preprocess-muse`, `lvm-dap-preprocess-manga`, `lvm-dap-mwm-dap`, and `lvm-dap-clean-outputs`. See their command-specific help.
+- `lvm-dap-conf-v120` and `lvm-dap-outdate` are legacy entry points. Auxiliary commands include `lvm-dap-cube2map`, `lvm-dap-gas-cube-extractor`, `lvm-dap-preprocess-muse`, `lvm-dap-preprocess-manga`, and `lvm-dap-mwm-dap`. `lvm-dap-coadd-cubes` and `lvm-dap-clean-outputs` were removed in 2.1.5. See their command-specific help.
+
+## Running one exposure with the survey configuration (2.1.5)
+
+`lvm-dap-run` runs one LVM exposure locally with the configuration and rules of the survey runs:
+
+```bash
+lvm-dap-run lvmSFrame-00003489.fits run-3489 \
+  --rsp-file desi-d48ts-obs-cl-342.fits --rsp-nl-file desi-d48ts-obs-cl-36.fits \
+  --output-path out/3489 --gaia-cache-dir gaia_cache --fiber-workers 4
+```
+
+It copies the survey configuration `_legacy/lvm-dap_SN5_general_2.1.5.yaml` (or `--yaml FILE`) with the local paths, runs `lvm-dap-yaml-set-z`, classifies the pointing with `lvm-dap-pointing-type`, and runs `lvm-dap-conf`:
+
+- **Magellanic Clouds** (LMC, SMC, Magellanic Bridge footprints): Gaia star cleaning is switched on (`gaia_star_cleaning: true`); fibers with a Milky Way Gaia star are cleaned before the fiber fits.
+- **Local Volume galaxies:** a galaxy with |z| < 0.0129 within the field, from the look-up table `_legacy/lvm_LV_galaxies.csv` or from SIMBAD/NED (lowest |z|; new galaxies are added to the table). The exposure is analysed twice: the first pass is kept as `preliminar_*`, and the official `LABEL.dap.fits.gz` is the refit of the galaxy (`C01`) with the Milky Way of the first pass as `C02` (`MWRESULT = 2`). In the official MODEL file the original spectrum is the observed one.
+- **Other pointings:** standard analysis. If SIMBAD/NED cannot be reached and the table has no match, the pointing is analysed as an ordinary one and the DAP header records `PNTNOTE`.
+
+`--fiber-workers N` (or YAML `fiber_workers`; default `SLURM_CPUS_PER_TASK`, otherwise 1) fits the fibers in N processes; the results do not depend on N. The Local Volume tools need `astroquery`.
+
+Other 2.1.5 changes: NumPy 2 support; NP Monte Carlo errors only for the delivered measurements (formula errors in the first pass); products of 2.1.3 and later read by `read_DAP_file`; the code commit recorded in `DAP_SHA`; a sky-line list derived from v1.4.0-alpha sky spectra (`_legacy/emission_lines_sky.LVM`); the region file `_legacy/gas_regions.yaml`.
 
 ## References
 
