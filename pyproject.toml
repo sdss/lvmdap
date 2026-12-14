@@ -99,7 +99,6 @@ lvm-dap-clean-st-mw="lvmdap._cmdline.dap_clean_st_mw:main"
 lvm-dap-yaml-set-z="lvmdap._cmdline.set_dap_redshift:_main"
 lvm-dap-run="lvmdap._cmdline.local_runner:main"
 lvm-dap-pointing-type="lvmdap._cmdline.pointing_type:main"
-lvm-dap-bin-frame = "lvmdap._cmdline.bin_frame:main"
 
 
 [tool.dephell.main]
