@@ -7,14 +7,15 @@ from lvmdap.pyFIT3D.common.stats import shift_convolve
 
 class StellarModels(object):
     def __init__(self, filename):
-        self.rsp = fits.open(filename)
-        self.params = self.rsp[1].data
-        self.n_wave = self.rsp[0].header["NAXIS1"]
-        self.n_models = self.rsp[0].header["NAXIS2"]
+        with fits.open(filename, memmap=False) as rsp:
+            self.header = rsp[0].header.copy()
+            self.flux_models = np.array(rsp[0].data)
+            self.params = rsp[1].data.copy()
 
+        self.n_wave = self.header["NAXIS1"]
+        self.n_models = self.header["NAXIS2"]
+        self.wavenorm = self.header["WAVENORM"]
         self.wavelength = self.get_wavelength()
-        self.flux_models = self.rsp[0].data
-        self.wavenorm = self.rsp[0].header["WAVENORM"]
 
         self.teff_models = self.params["TEFF"]
         self.logg_models = self.params["LOGG"]
@@ -41,9 +42,9 @@ class StellarModels(object):
         array_like
             Wavelenght array from FITS header.
         """
-        crval = self.rsp[0].header["CRVAL1"]
-        cdelt = self.rsp[0].header["CDELT1"]
-        crpix = self.rsp[0].header["CRPIX1"]
+        crval = self.header["CRVAL1"]
+        cdelt = self.header["CDELT1"]
+        crpix = self.header["CRPIX1"]
         pixels = np.arange(self.n_wave) + 1 - crpix
         w = crval + cdelt*pixels
         if mask is None:
