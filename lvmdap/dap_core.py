@@ -5627,7 +5627,7 @@ def _weighted_continuum_mask(args, wave, flux, line_mask, bad_pixels, stellar_se
     """Combine the current fit exclusions with invalid observed samples.
 
     Called by the per-fiber fits before the residual-continuum correction. Only used with the
-    error-weighted spline method (``smooth_method: wspline``); returns None otherwise.
+    masked continuum methods (``wspline`` and ``nspline``); returns None otherwise.
 
     Parameters
     ----------
@@ -5655,7 +5655,7 @@ def _weighted_continuum_mask(args, wave, flux, line_mask, bad_pixels, stellar_se
     """
     from lvmdap.residual_continuum import uses_weighted_spline
 
-    if not uses_weighted_spline(args):
+    if not uses_weighted_spline(args) and getattr(args, 'smooth_method', None) != 'nspline':
         return None
     excluded = np.asarray(line_mask, dtype=bool) | ~np.isfinite(flux) | (flux == 0)
     if bad_pixels is not None:
@@ -5676,7 +5676,8 @@ def _residual_continuum(args, wave, residual, mask, eflux, dw, *,
 
     Called by the integrated and per-fiber fits to compute the smooth correction added to the
     stellar model before the gas is measured. With ``smooth_method: wspline`` it uses the
-    error-weighted spline of ``residual_continuum``; otherwise the legacy median/spline fit
+    error-weighted spline of ``residual_continuum``. The ``nspline`` method fits a cubic spline
+    to masked bin medians without clipping. Other methods keep the legacy median/spline fit
     (``median_fit_spectrum`` directly when ``legacy_direct``, else
     ``fit_masked_residual_continuum``).
 
@@ -5710,11 +5711,26 @@ def _residual_continuum(args, wave, residual, mask, eflux, dw, *,
     trend : numpy.ndarray, shape (n_wave,)
         Smooth residual correction.
     scale : float
-        Spline scale in Å (NaN for the legacy methods).
+        Spline scale or median-bin width in Å (NaN for the legacy methods).
     n_clipped : int
         Number of pixels rejected by the weighted spline (0 for the legacy methods).
     """
-    from lvmdap.residual_continuum import scale_from_args, uses_weighted_spline, weighted_spline
+    from lvmdap.residual_continuum import (
+        nspline_width, scale_from_args, uses_weighted_spline, weighted_spline,
+    )
+
+    if getattr(args, 'smooth_method', None) == 'nspline':
+        width = nspline_width(args)
+        excluded = np.asarray(mask, dtype=bool)
+        if bad_pixels is not None:
+            excluded = excluded | bad_pixels
+        trend = median_fit_spectrum(
+            wave, np.where(excluded, np.nan, residual), width,
+            method='spline', spline_k=3, spline_s=0.0, min_points_bin=3,
+        )
+        if not np.all(np.isfinite(trend)):
+            return np.zeros_like(wave, dtype=float), np.nan, 0
+        return trend, width, 0
 
     if uses_weighted_spline(args):
 
@@ -5926,6 +5942,11 @@ def estimate_rss_gas_velocity_map(wl, rss_flux, rss_eflux, lsf_rss,
         diagnostic(f'prepass initialization: {exc}')
         return fallback('unusable gas-map inputs')
 
+    # Use the default prepass decomposition when the residual correction is nspline.
+    prepass_method = str(getattr(args, 'smooth_method', 'spline'))
+    if prepass_method == 'nspline':
+        prepass_method = 'spline'
+
     measured_z = np.full(nf, np.nan)
     sn = np.full(nf, np.nan)
     n_matched = np.zeros(nf, dtype=int)
@@ -6004,7 +6025,7 @@ def estimate_rss_gas_velocity_map(wl, rss_flux, rss_eflux, lsf_rss,
                 n_medium=int(getattr(args, 'n_medium', 5)),
                 n_broad=int(getattr(args, 'n_broad', 21)),
                 n_iter=int(getattr(args, 'n_iter', 5)),
-                method=str(getattr(args, 'smooth_method', 'spline')),
+                method=prepass_method,
                 degree=int(getattr(args, 'n_leg', 11)))
             gas = np.asarray(d['eline_residual'], float)
             if weighted_halpha:

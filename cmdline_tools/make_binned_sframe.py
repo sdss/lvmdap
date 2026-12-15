@@ -1,13 +1,14 @@
 #!/usr/bin/env python
-"""Bin the science fibers of an lvmSFrame into hexagonal apertures of 19 fibers.
+"""Bin the science fibers of an lvmSFrame into hexagonal apertures.
 
 Owner rules (2026-12-14, reviews/tasks/BINNED-SFRAME-EXAMPLES_2.1.5_CODEX_TASK.md): science fibers only;
-hexagons of 19 fibers tiling the IFU lattice; per pixel, sums over the good members only (MASK == 0, finite FLUX,
+hexagons tiling the IFU lattice; per pixel, sums over the good members only (MASK == 0, finite FLUX,
 finite IVAR > 0, fibstatus == 0): FLUX = sum, IVAR = 1/sum(1/ivar), SKY = sum, LSF = mean; pixel masked where no
 member is good. Output lvmSFrame-bin-EXPNUM.fits with PRIMARY, FLUX, IVAR, MASK, WAVE, LSF, SKY, SLITMAP.
 
-Usage: python make_binned_sframe.py lvmSFrame-EXPNUM.fits OUTPUT_DIR
+Usage: python make_binned_sframe.py lvmSFrame-EXPNUM.fits OUTPUT_DIR [--hex-radius RINGS]
 """
+import argparse
 import re
 import sys
 from pathlib import Path
@@ -16,8 +17,7 @@ import numpy as np
 from astropy.io import fits
 from astropy.table import Table
 
-# Super-lattice of radius-2 hexagons (19 fibers) in axial coordinates.
-G1, G2 = np.array([5, -2]), np.array([2, 3])
+DEFAULT_HEX_RADIUS = 2
 
 
 def axial(xy):
@@ -42,9 +42,13 @@ def hexdist(dq, dr):
     return (np.abs(dq) + np.abs(dr) + np.abs(dq + dr)) // 2
 
 
-def assign(qr):
-    """Index of the 19-fiber hexagon (super-lattice point) containing each lattice point."""
-    basis = np.column_stack([G1, G2]).astype(float)
+def assign(qr, radius=DEFAULT_HEX_RADIUS):
+    """Return each fiber's aperture index and the axial coordinates of the centres."""
+    if not isinstance(radius, (int, np.integer)) or radius < 1:
+        raise ValueError('hex radius must be a positive integer')
+    g1 = np.array([2 * radius + 1, -radius])
+    g2 = np.array([radius, radius + 1])
+    basis = np.column_stack([g1, g2]).astype(float)
     ab = np.linalg.solve(basis, qr.T.astype(float)).T
     best = np.full(len(qr), -1)
     centres = []
@@ -54,8 +58,8 @@ def assign(qr):
         for da in (-1, 0, 1, 2):
             for db in (-1, 0, 1, 2):
                 a, b = base[i, 0] + da, base[i, 1] + db
-                c = a * G1 + b * G2
-                if hexdist(q - c[0], r - c[1]) <= 2:
+                c = a * g1 + b * g2
+                if hexdist(q - c[0], r - c[1]) <= radius:
                     key = (a, b)
                     if key not in keys:
                         keys[key] = len(centres)
@@ -70,7 +74,18 @@ def assign(qr):
 
 
 def main(argv):
-    source, outdir = Path(argv[0]), Path(argv[1])
+    parser = argparse.ArgumentParser(description='Bin an LVM SFrame into hexagonal apertures.')
+    parser.add_argument('source', type=Path, metavar='lvmSFrame-EXPNUM.fits')
+    parser.add_argument('outdir', type=Path, metavar='OUTPUT_DIR')
+    parser.add_argument(
+        '--hex-radius', type=int, default=DEFAULT_HEX_RADIUS, metavar='RINGS',
+        help='Rings around each bin centre: 1 = 7 fibers, 2 = 19 (default), 3 = 37',
+    )
+    args = parser.parse_args(argv)
+    if args.hex_radius < 1:
+        parser.error('--hex-radius must be a positive integer')
+    source, outdir = args.source, args.outdir
+    aperture_size = 1 + 3 * args.hex_radius * (args.hex_radius + 1)
     expnum = re.search(r'(\d{8})', source.name).group(1)
     out = outdir / f'lvmSFrame-bin-{expnum}.fits'
     with fits.open(source, memmap=False) as h:
@@ -78,7 +93,7 @@ def main(argv):
         science = np.where(slit['targettype'] == 'science')[0]
         xy = np.column_stack([slit['xpmm'][science], slit['ypmm'][science]]).astype(float)
         qr, centred, a1, a2 = axial(xy)
-        group, centres = assign(qr)
+        group, centres = assign(qr, radius=args.hex_radius)
         flux, ivar = h['FLUX'].data[science], h['IVAR'].data[science]
         mask, lsf, sky = h['MASK'].data[science], h['LSF'].data[science], h['SKY'].data[science]
         fiber_ok = np.asarray(slit['fibstatus'][science]) == 0
@@ -122,7 +137,7 @@ def main(argv):
             table[name] = table[name].astype(slit[name].dtype)
 
         primary = fits.PrimaryHDU(header=h[0].header.copy())
-        primary.header['BINNED'] = (19, 'fibers per hexagonal aperture')
+        primary.header['BINNED'] = (aperture_size, 'fibers per complete hexagonal aperture')
         primary.header['BINSRC'] = (source.name, 'unbinned input frame')
         primary.header['NBIN'] = (n, 'number of apertures')
         primary.header['BINRULE'] = ('good members only', 'pixel combination rule')
@@ -137,7 +152,7 @@ def main(argv):
         hdus.writeto(out, overwrite=True)
     sizes = np.array([r['nmember'] for r in rows])
     print(f'{out}: {n} apertures (members per aperture: min {sizes.min()}, median {int(np.median(sizes))}, '
-          f'max {sizes.max()}; {np.sum(sizes == 19)} complete)')
+          f'max {sizes.max()}; {np.sum(sizes == aperture_size)} complete)')
 
 
 if __name__ == '__main__':

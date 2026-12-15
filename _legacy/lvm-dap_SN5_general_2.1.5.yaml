@@ -103,7 +103,8 @@ gzip: True
 # LVM-DAP 2.1.4
 # Omit smooth_method for the 25 Å residual spline. n_medium remains the
 # prepass width. Set smooth_method: spline for the legacy continuum.
-smooth_method: wspline
+smooth_method: nspline
+nsp_width: 51
 n_medium: 15
 retain_partial: true
 output_float_precision: 64

@@ -182,7 +182,8 @@ def _dap_yaml(cmd_args=sys.argv[1:]):
     """
     token = run_random_seed.set(None)
     try:
-        return _run_dap_yaml(cmd_args)
+        with warnings.catch_warnings():
+            return _run_dap_yaml(cmd_args)
     finally:
         run_random_seed.reset(token)
 
@@ -335,6 +336,11 @@ def _run_dap_yaml(cmd_args):
     # Keep runtime numerical warnings visible only in verbose runs.
     if not args.verbose:
         warnings.filterwarnings('ignore', category=RuntimeWarning)
+    if not (str_to_bool(args.verbose) or str_to_bool(args.full_verbose)):
+        warnings.filterwarnings(
+            'ignore', message=r"^'where' used without 'out'",
+            category=UserWarning, module=r'^lvmdap\.',
+        )
     flux_lower_nsigma = getattr(args, 'pek_flux_lower_nsigma', None)
     if flux_lower_nsigma is not None:
         from lvmdap.flux_lower_bound import DEFINITION

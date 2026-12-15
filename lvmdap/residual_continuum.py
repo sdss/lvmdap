@@ -59,6 +59,14 @@ def scale_from_args(args):
     return scale
 
 
+def nspline_width(args):
+    """Return the wavelength bin width in Å for the masked median-bin spline."""
+    width = float(getattr(args, 'nsp_width', 51.0))
+    if not np.isfinite(width) or width <= 0:
+        raise ValueError('nsp_width must be finite and positive for smooth_method: nspline')
+    return width
+
+
 def metadata(args):
     """The exposure writer records the residual smoothing parameters alongside the fit
     configuration.
@@ -73,6 +81,8 @@ def metadata(args):
     dict
         Smoothing settings to record in product metadata.
     """
+    if getattr(args, 'smooth_method', None) == 'nspline':
+        return {'res_smooth_scale': nspline_width(args)}
     if not uses_weighted_spline(args):
         return {}
     return {'res_smooth_scale': scale_from_args(args),
