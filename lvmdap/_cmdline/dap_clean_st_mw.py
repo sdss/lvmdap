@@ -22,6 +22,7 @@ from lvmdap.dap_core import str_to_bool
 from lvmdap.dap_tools import eline, read_DAP_file
 from lvmdap.foreground_cleaning import neighbor_statistics
 from lvmdap.production_products import MODEL_COMPONENT_NAMES, compact_extension_name
+from lvmdap.simbad_lookup import simbad_redshift_query
 
 
 CATALOG = Path(__file__).resolve().parents[2] / '_legacy' / 'lvm_LV_galaxies.csv'
@@ -58,7 +59,6 @@ def galaxy_redshift(target, cache, seed_catalog):
         redshift for {target}'``.
     """
     from astroquery.ipac.ned import Ned
-    from astroquery.simbad import Simbad
 
     cache.parent.mkdir(parents=True, exist_ok=True)
     with cache.with_suffix(cache.suffix + '.lock').open('a') as lock:
@@ -83,10 +83,10 @@ def galaxy_redshift(target, cache, seed_catalog):
 
         name = (target.replace('Fornax1', 'Fornax').replace('Fornax2', 'Fornax')
                 .replace('low', '').replace('up', '').replace('SV_', '').replace('_dither', ''))
-        simbad = Simbad()
-        simbad.add_votable_fields('rvz_redshift')
         ngc = 'NGC' in name.upper()
-        result = simbad.query_object(name, criteria="otype = 'Galaxy..'" if ngc else None)
+        result = simbad_redshift_query(
+            'query_object', name, criteria="otype = 'Galaxy..'" if ngc else None,
+        )
         is_lv = not ngc or (result is not None and len(result) > 0)
         z = np.nan
         if result is not None and len(result):

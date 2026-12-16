@@ -23,6 +23,7 @@ import yaml
 
 from lvmdap import gaia_live
 from lvmdap.gaia_velocity_lookup import cloud_map_region
+from lvmdap.simbad_lookup import simbad_redshift_query
 
 
 LEGACY = Path(__file__).resolve().parents[2] / '_legacy'
@@ -157,11 +158,10 @@ def in_services(pointing, radius, z_max):
         match.
     """
     from astroquery.ipac.ned import Ned
-    from astroquery.simbad import Simbad
 
-    simbad = Simbad()
-    simbad.add_votable_fields('rvz_redshift')
-    galaxies = simbad.query_region(pointing, radius=radius * u.deg, criteria="otype='G..'")
+    galaxies = simbad_redshift_query(
+        'query_region', pointing, radius=radius * u.deg, criteria="otype='G..'",
+    )
     best = None
     for galaxy in galaxies if galaxies is not None else ():
         name = str(galaxy['main_id'])
