@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "lvmdap"
-version = "2.1.5+nspline"
+version = "2.1.6"
 #version = "1.2.0.260421"
 description = "LVM Data Analisys Pipeline"
 license = "MIT"
@@ -19,8 +19,10 @@ packages = [
 ]
 include = [
   "lvmdap/etc",
+  {path = "cmdline_tools/*.py", format = ["sdist"]},
   {path = "lvmdap/_build_info.py", format = ["wheel"]},
   {path = "_legacy/lvm-dap_SN5_general_2.1.5.yaml", format = ["sdist", "wheel"]},
+  {path = "_legacy/lvm-dap_SN5_general_2.1.6.yaml", format = ["sdist", "wheel"]},
   {path = "_legacy/lvm_LV_galaxies.csv", format = ["sdist", "wheel"]},
   {path = "_legacy/gas_regions.yaml", format = ["sdist", "wheel"]},
   {path = "_legacy/gaia_rv_map.fits", format = ["sdist", "wheel"]},
@@ -99,6 +101,13 @@ lvm-dap-clean-st-mw="lvmdap._cmdline.dap_clean_st_mw:main"
 lvm-dap-yaml-set-z="lvmdap._cmdline.set_dap_redshift:_main"
 lvm-dap-run="lvmdap._cmdline.local_runner:main"
 lvm-dap-pointing-type="lvmdap._cmdline.pointing_type:main"
+lvm-dap-bin-frame = "lvmdap._cmdline.bin_frame:main"
+lvm-dap-3dcube-gen = "lvmdap._cmdline.cube_gen:main"
+"LVMcompare_two_DAP_files.py" = {reference = "cmdline_tools/LVMcompare_two_DAP_files.py", type = "file"}
+"LVMview_DAP_cube.py" = {reference = "cmdline_tools/LVMview_DAP_cube.py", type = "file"}
+"LVMview_DAP_model.py" = {reference = "cmdline_tools/LVMview_DAP_model.py", type = "file"}
+"LVMview_SFrame.py" = {reference = "cmdline_tools/LVMview_SFrame.py", type = "file"}
+"make_binned_sframe.py" = {reference = "cmdline_tools/make_binned_sframe.py", type = "file"}
 
 
 [tool.dephell.main]

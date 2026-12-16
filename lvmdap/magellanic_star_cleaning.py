@@ -126,7 +126,8 @@ def clean_magellanic_star_fibers(lvm_file, options, pt, flux, error, bad, code_v
                                  emission_mask=None):
     """Clean MW-star fibers in place and flag the spectra that were changed.
 
-    The Cloud path applies the selected cleaning method before the per-fiber analysis.
+    The Cloud path applies the selected cleaning method before the per-fiber analysis and
+    skips cleaning when Gaia acquisition fails.
 
     Parameters
     ----------
@@ -160,7 +161,9 @@ def clean_magellanic_star_fibers(lvm_file, options, pt, flux, error, bad, code_v
     Returns
     -------
     numpy.ndarray of bool, shape (n_fiber,), or None
-        True marks each fiber changed in place. Returns None outside the Cloud footprint.
+        True marks each fiber changed in place. None indicates that cleaning was skipped
+        because the pointing was outside the Cloud footprint or Gaia catalogue acquisition
+        failed.
 
     Raises
     ------
@@ -186,7 +189,11 @@ def clean_magellanic_star_fibers(lvm_file, options, pt, flux, error, bad, code_v
         if footprint_expnum != expnum:
             raise ValueError('Gaia footprint exposure differs from input exposure')
 
-    catalog, _, _ = gaia_live.acquire(SimpleNamespace(**options), expnum, ra, dec, code_version)
+    try:
+        catalog, _, _ = gaia_live.acquire(SimpleNamespace(**options), expnum, ra, dec, code_version)
+    except Exception as exc:
+        print(f'# Gaia star cleaning skipped: Gaia catalogue unavailable ({type(exc).__name__}: {exc})')
+        return None
     parallax, parallax_error = (gaia_stars.values(catalog, key)
                                 for key in ('parallax', 'parallax_error'))
     mw = (np.isfinite(parallax) & np.isfinite(parallax_error) &

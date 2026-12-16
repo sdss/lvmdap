@@ -1,0 +1,150 @@
+output_path: /storage/LVM/spectro/analysis/lvmdap/1.4.0-alpha/2.1.6/
+lvmdap_dir: /path/to/lvmdap  # lvm-dap-run writes the installed package location
+rsp-file: /storage/LVM/lvmdap/desi_templates/desi-d48ts-obs-cl-342.fits
+sigma-inst: 0.01
+rsp-nl-file: /storage/LVM/lvmdap/desi_templates/desi-d48ts-obs-cl-36.fits
+input-fmt: rss
+redshift:
+  -  0.0
+  -  0.00005
+  -  -0.0003
+  -  0.0003
+sigma:
+- 1
+- 5
+- 0.1
+- 30
+AV:
+- 0
+- 0.1
+- 0.0
+- 2.5
+emission-lines-file: ../_legacy/emission_lines_strong.LVM
+emission-lines-file-long: ../_legacy/emission_lines_long_list.LVM
+emission-lines-file-sky: ../_legacy/emission_lines_sky.LVM
+w-range:
+- 3500
+- 10000
+mask-file: ../_legacy/mask_bands_LVM_sky.txt
+config-file: ../_legacy/auto_ssp_LVM.config
+clear_outputs: true
+w-range-nl:
+- 3890
+- 4050
+bin-nl: 1
+bin-AV: 50
+mask_file: none
+ignore_gas: false
+single-gas-fit: true
+sigma-gas: 0.8
+flux-scale-org:
+- -1
+- 1
+single_rsp: false
+do_plots: 1
+out-plot-format: png
+only-integrated: false
+auto-redshift: true
+auto_z_min: -0.005
+auto_z_max: 0.01
+auto_z_del: 0.0001
+auto_z_bg: true
+auto_z_sc: true
+sky-hack: false
+SN_CUT: 5
+SN_CUT_INT: 0.1
+kin_fixed: 0
+N_MC: 30
+n_loops: 5
+use_gaia_vel: true
+gaia_vel_map: ../_legacy/gaia_rv_map.fits
+n_narrow: 5
+n_medium: 15
+n_broad: 21
+n_iter: 5
+peak_threshold: 2
+n_cut_peaks: 1
+velocity_tolerance: 150
+min_matches: 3
+max_cluster_span: 300
+max_adjacent_distance: 100
+fit_PEK: true
+verbose: false
+full_verbose: false
+pek_velocity_tolerance: 150.0
+pek_dispersion_tolerance: 3.0
+pm_fit_engine: fit3d
+pm_fit3d_recovery: false
+pek_fit_padding: 20.0
+pek_max_cluster_span: 75.0
+pek_max_adjacent_distance: 25.0
+pek_halpha_restart: true
+dump_model: true
+gas_map_enabled: true
+gas_map_fixed_velocity: false
+gas_map_wave_min: 6400
+gas_map_wave_max: 6800
+gas_map_padding: 60.0
+gas_map_sn_cut: 3.0
+gas_map_min_matches: 2
+gas_map_peak_threshold: 2.0
+gas_map_halpha_only_fallback: true
+gas_map_spatial_peak_seed: true
+gas_map_spatial_peak_sn_cut: 5
+gas_map_spatial_neighbors: 12
+gas_map_spatial_fit_fraction: 0.33
+gas_map_spatial_velocity_n_sigma: 3
+gas_map_spatial_flux_n_sigma: 4
+gas_map_spatial_iterations: 3
+gas_map_halpha_weighted_seed: true
+gzip: True
+
+
+# LVM-DAP 2.1.4
+# Omit smooth_method for the 25 Å residual spline. n_medium remains the
+# prepass width. Set smooth_method: spline for the legacy continuum.
+smooth_method: nspline
+nsp_width: 51
+n_medium: 15
+retain_partial: true
+output_float_precision: 64
+output_profile: compact
+do_pilot_fit: false
+multicomp_continuum_mask: true
+secondary: true
+multicomp_fit_mode: sequential
+multicomp_refine: false
+multicomp_scipy_experiment: true
+multicomp_forced: true
+# Step 3 defaults to a 1-sigma flux floor. Leaving this key unset keeps the
+# preliminary PEK fits at their existing settings.
+# pek_flux_lower_nsigma: 1
+#
+# GAIA
+#
+# Annotate foreground stars.
+gaia_foreground: true
+# Remove Galactic Gaia stars in LMC/SMC/Bridge pointings. Kept false here; lvm-dap-run and the
+# scheduler set it to true for Cloud pointings (set-z gas_prior_source LMC, SMC or MagBridge).
+gaia_star_cleaning: false
+# Query when the cache lacks the catalogue.
+gaia_offline: false
+# Reuse a suitable cached catalogue.
+gaia_refresh: false
+# Persistent catalogue cache. The installer writes the node path.
+# gaia_cache_dir: written by lvm-dap-run --gaia-cache-dir; unset = ~/.cache/lvmdap/gaia/gaiadr4
+# Faint G magnitude limit.
+gaia_star_gmax: 16.0
+# Maximum number of stars per exposure query.
+gaia_star_nmax: 20000
+# Seeing fallback in arcseconds.
+gaia_star_seeing_arcsec: 2.0
+# Light-fraction threshold for the foreground-dominated annotation.
+gaia_frac_dominated: 0.5
+# Gaia TAP service.
+gaia_tap_url: https://gea.esac.esa.int/tap-server/tap
+# TAP request timeout in seconds.
+gaia_timeout: 300.0
+# Query radius in degrees.
+gaia_radius: 0.2683333333333333
+# gaia_footprint is unset, so the default footprint applies.

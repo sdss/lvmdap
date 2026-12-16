@@ -2076,7 +2076,7 @@ def load_input_data(args, ny_range=None, nx_range=None,
     if getattr(args, 'in_cube', False):
         if args.lvmsim or args.in_rss:
             raise ValueError('--in_cube cannot be combined with --lvmsim or --in_rss')
-        print('# Reading reconstructed 3DCubeGen cube...')
+        print('# Reading reconstructed cube...')
         (wl__w, rss_flux_org, rss_eflux_org, hdr_flux_org, hdr_0,
          LSF_rss_org, tab_PT_org, input_mask) = load_3dcubegen_cube(
             args.lvm_file,
@@ -2173,11 +2173,16 @@ def load_input_data(args, ny_range=None, nx_range=None,
     # ---------------------------------------------------------
 
     if getattr(args, 'in_cube', False):
-        # The cube does not preserve an LSF. An explicit cube_lsf_sigma
-        # is an instrumental Gaussian *sigma*, unlike a DRP FWHM extension.
+        # An explicit cube_lsf_sigma is a Gaussian sigma. Named cube LSFs
+        # have already been converted from FWHM by the reader.
         cube_sigma = getattr(args, 'cube_lsf_sigma', None)
         LSF_mean = np.full(rss_flux_org.shape[1],
                            float(args.sigma_gas if cube_sigma is None else cube_sigma))
+        if hdr_0.get('LVMCUBE', False) and cube_sigma is None:
+            valid_lsf = (input_mask == 0) & np.isfinite(LSF_rss_org) & (LSF_rss_org > 0)
+            counts = np.count_nonzero(valid_lsf, axis=0)
+            np.divide(np.sum(LSF_rss_org, axis=0, where=valid_lsf), counts,
+                      out=LSF_mean, where=counts > 0)
     elif args.in_rss and not args.lvmsim:
         if LSF_rss_org is None:
             LSF_rss_org = np.zeros_like(rss_flux_org)

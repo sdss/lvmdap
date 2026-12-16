@@ -613,7 +613,8 @@ def cache_provenance(cat):
 def exposure_geometry(path):
     """Read the exposure number, Gaia search centre and primary header.
 
-    Computes the mean direction of science positions in SLITMAP.
+    Uses finite BINRA and BINDEC in degrees when both are present. Otherwise it computes
+    the mean direction of science positions in SLITMAP.
 
     Parameters
     ----------
@@ -642,6 +643,10 @@ def exposure_geometry(path):
         science &= np.char.lower(np.char.strip(np.asarray(fibers['telescope'], 'U'))) == 'sci'
     if not science.any():
         raise ValueError('No science SLITMAP positions')
+    bin_ra, bin_dec = header.get('BINRA'), header.get('BINDEC')
+    if (isinstance(bin_ra, (float, int)) and isinstance(bin_dec, (float, int))
+            and np.isfinite(bin_ra) and np.isfinite(bin_dec)):
+        return expnum, float(bin_ra), float(bin_dec), header
     x, y, z = np.mean(gs.unit_vectors(fibers['ra'][science], fibers['dec'][science]), axis=0)
     ra, dec = np.rad2deg(np.arctan2(y, x)) % 360, np.rad2deg(np.arctan2(z, np.hypot(x, y)))
     return expnum, ra, dec, header

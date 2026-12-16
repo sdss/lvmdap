@@ -176,10 +176,11 @@ def mw_component(header, hdus, pt, measurements):
     return min(velocities, key=velocities.get)
 
 
-def add_line_uncertainty(wave, variance, measurements, component, scale, model_rows):
+def add_line_uncertainty(wave, variance, bad, measurements, component, scale, model_rows):
     """Add variance from the subtracted line flux uncertainties.
 
     Evaluates each available BEST error profile on the observed wavelength grid.
+    Masks the fitted line window where its flux uncertainty is unavailable.
 
     Parameters
     ----------
@@ -188,6 +189,8 @@ def add_line_uncertainty(wave, variance, measurements, component, scale, model_r
         associated spectrum.
     variance : array-like
         Per-pixel flux-density variance updated with line-model uncertainty.
+    bad : ndarray of bool
+        Pixel mask updated for the Local Volume refit.
     measurements : astropy.table.Table
         BEST line measurements from the first pass.
     component : int
@@ -197,14 +200,9 @@ def add_line_uncertainty(wave, variance, measurements, component, scale, model_r
     model_rows : array-like
         Mapping of pointing rows to spectral model rows.
 
-    Raises
-    ------
-    ValueError
-        Reported for ``f'Missing BEST flux uncertainty for subtracted line {line}'``.
-
     Notes
     -----
-    May modify ``variance`` in place.
+    May modify ``variance`` and ``bad`` in place.
     """
     suffix = f'_best_C{component:02d}'
     for name in measurements.colnames:
@@ -212,15 +210,23 @@ def add_line_uncertainty(wave, variance, measurements, component, scale, model_r
             continue
         line = name[len('flux_'):-len(suffix)]
         rest = float(line.rsplit('_', 1)[-1])
-        flux, velocity, dispersion, error = (
+        flux, velocity, dispersion = (
             np.ma.asarray(measurements[f'{field}_{line}{suffix}'], dtype=float).filled(np.nan)
-            for field in ('flux', 'vel', 'disp', 'e_flux')
+            for field in ('flux', 'vel', 'disp')
         )
+        error_column = f'e_flux_{line}{suffix}'
+        error = (np.ma.asarray(measurements[error_column], dtype=float).filled(np.nan)
+                 if error_column in measurements.colnames else np.full_like(flux, np.nan))
         fitted = (model_rows & np.isfinite(flux) & np.isfinite(velocity) &
                   (dispersion > 0) & np.isfinite(dispersion))
-        if np.any(fitted & (~np.isfinite(error) | (error < 0))):
-            raise ValueError(f'Missing BEST flux uncertainty for subtracted line {line}')
-        for i in np.flatnonzero(fitted):
+        has_error = np.isfinite(error) & (error >= 0)
+        missing = np.flatnonzero(fitted & ~has_error)
+        for i in missing:
+            center = rest * (1.0 + velocity[i] / C_KMS)
+            bad[i] |= np.abs(wave - center) <= 3.0 * dispersion[i]
+        if missing.size:
+            print(f'# LV refit: masked {line} in {missing.size} fibers with missing BEST flux uncertainty')
+        for i in np.flatnonzero(fitted & has_error):
             variance[i] += eline(wave, rest, error[i] / scale, dispersion[i], velocity[i],
                                  dap_fwhm=1.0)**2
 
@@ -548,7 +554,7 @@ def main(argv=None):
     model_rows = (np.asarray(pt['second']) == 1 if component == 2 and 'second' in pt.colnames
                   else np.ones(len(pt), dtype=bool))
     model_rows &= (~bad).any(axis=1)
-    add_line_uncertainty(wave, variance, measurements, component,
+    add_line_uncertainty(wave, variance, bad, measurements, component,
                          float(info.get('flux_scaling', 1e16)), model_rows)
     error = np.sqrt(variance)
     cache_name = info.get('gaia_catalog_cache')

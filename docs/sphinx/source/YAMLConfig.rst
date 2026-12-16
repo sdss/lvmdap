@@ -573,7 +573,8 @@ Cubes
    * - ``create_cube_mask``
      - true
      - —
-     - Mask invalid samples and their 3×3 neighbours.
+     - Mask invalid samples and their 3×3 neighbours in original 3DCubeGen files.
+       SFrame-style cubes use their stored ``MASK``.
    * - ``cube_input_scale``
      - from BUNIT
      - —
@@ -581,4 +582,4 @@ Cubes
    * - ``cube_lsf_sigma``
      - none
      - —
-     - Instrumental Gaussian sigma (Å); only when independently known.
+     - Optional instrumental Gaussian sigma (Å). Leave unset to use a stored LSF.

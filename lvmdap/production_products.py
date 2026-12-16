@@ -14,8 +14,8 @@ import numpy as np
 from lvmdap import __version__
 
 
-PRODUCT_VERSION = '2.1.5'
-COMPONENT_PRODUCT_VERSIONS = frozenset(('2.0', '2.1.3', PRODUCT_VERSION))
+PRODUCT_VERSION = '2.1.6'
+COMPONENT_PRODUCT_VERSIONS = frozenset(('2.0', '2.1.3', '2.1.5', PRODUCT_VERSION))
 IDENTIFIERS = ('id', 'id_fib', 'fiberid', 'ID')
 EMISSION_EXTENSION = re.compile(r'(NP|PM|PEK|BEST)_ELINES_[BRI](_SEC)?(\d*)')
 MEASUREMENT = re.compile(

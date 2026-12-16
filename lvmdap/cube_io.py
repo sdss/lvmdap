@@ -226,13 +226,21 @@ def load_3dcubegen_cube(path, *, flux_scaling=1e16,
     May print progress, diagnostics, or the result to the terminal.
     """
     with fits.open(path, memmap=True, do_not_scale_image_data=False) as hdu:
-        flux_cube = hdu[0].data
-        error_cube = hdu[1].data if len(hdu) > 1 else None
+        named_cube = bool(hdu[0].header.get('LVMCUBE', False))
+        flux_hdu = hdu['FLUX'] if named_cube else hdu[0]
+        flux_cube = flux_hdu.data
         if flux_cube is None or flux_cube.ndim != 3:
-            raise ValueError('Input cube HDU 0 must contain (n_wave, n_y, n_x) FLUX')
-        if error_cube is None or error_cube.shape != flux_cube.shape:
-            raise ValueError('Input cube HDU 1 must contain matching 1-sigma ERROR')
-        header = hdu[0].header.copy()
+            raise ValueError('Input cube FLUX must have shape (n_wave, n_y, n_x)')
+        if named_cube:
+            for name in ('IVAR', 'MASK', 'LSF'):
+                if hdu[name].shape != flux_cube.shape:
+                    raise ValueError(f'Cube {name} must match FLUX shape')
+            create_cube_mask = False
+        else:
+            error_cube = hdu[1].data if len(hdu) > 1 else None
+            if error_cube is None or error_cube.shape != flux_cube.shape:
+                raise ValueError('Input cube HDU 1 must contain matching 1-sigma ERROR')
+        header = flux_hdu.header.copy()
         nw, ny, nx = flux_cube.shape
         x0, x1 = _spatial_range(cube_x_range, nx, 'cube_x_range')
         y0, y1 = _spatial_range(cube_y_range, ny, 'cube_y_range')
@@ -257,6 +265,13 @@ def load_3dcubegen_cube(path, *, flux_scaling=1e16,
         wave = ((float(header['CRVAL3']) +
                  (np.arange(nw, dtype=float) + 1.0 - float(header['CRPIX3']))
                  * spectral_step) * spect_unit).to_value(u.AA)
+        if named_cube:
+            wave_hdu = hdu['WAVE']
+            wave_unit = u.Unit(wave_hdu.header.get('BUNIT') or spect_unit)
+            stored_wave = (np.asarray(wave_hdu.data, dtype=float) * wave_unit).to_value(u.AA)
+            if stored_wave.shape != wave.shape or not np.allclose(stored_wave, wave, rtol=0, atol=1e-5):
+                raise ValueError('Cube WAVE must match the linear spectral WCS')
+            wave = stored_wave
         print(f'# Cube wavelength from FITS axis 3: '
               f'CRVAL3={header["CRVAL3"]}, CRPIX3={header["CRPIX3"]}, '
               f'CDELT3/CD3_3 used={spectral_step:g} {spect_unit}; '
@@ -273,7 +288,14 @@ def load_3dcubegen_cube(path, *, flux_scaling=1e16,
         factor = _cube_flux_factor(header.get('BUNIT', ''), cube_input_scale,
                                    flux_scaling)
         flux_window = flux_cube[:, y0:y1, x0:x1]
-        err_window = error_cube[:, y0:y1, x0:x1]
+        if named_cube:
+            ivar_cube = hdu['IVAR'].data
+            mask_cube = hdu['MASK'].data
+            ivar_window = ivar_cube[:, y0:y1, x0:x1]
+            valid = ((mask_cube[:, y0:y1, x0:x1] == 0) & np.isfinite(flux_window) &
+                     np.isfinite(ivar_window) & (ivar_window > 0))
+        else:
+            err_window = error_cube[:, y0:y1, x0:x1]
         # A spaxel is absent only if NO sampled wavelength is valid.  Negative
         # fluxes are retained; no flux detection threshold is introduced.
         if create_cube_mask:
@@ -289,7 +311,7 @@ def load_3dcubegen_cube(path, *, flux_scaling=1e16,
                   f'{int(np.count_nonzero(cube_bad))} masked after dilation '
                   f'in ROI; no wavelength-axis dilation')
             valid = ~cube_bad
-        else:
+        elif not named_cube:
             # Preserve the pre-patch cube mask exactly when switched off.
             cube_bad = None
             valid = (np.isfinite(flux_window) & np.isfinite(err_window) &
@@ -302,13 +324,20 @@ def load_3dcubegen_cube(path, *, flux_scaling=1e16,
         yy = yy.astype(np.int32) + y0
         # Gather rows in y-major, x-minor order. We copy only selected spaxels.
         rss_flux = np.asarray(flux_cube[:, yy, xx].T, dtype=np.float64)
-        rss_error = np.asarray(error_cube[:, yy, xx].T, dtype=np.float64)
+        if named_cube:
+            ivar = np.asarray(ivar_cube[:, yy, xx].T, dtype=np.float64)
+            good_ivar = np.isfinite(ivar) & (ivar > 0)
+            rss_error = np.sqrt(np.divide(1.0, ivar, out=np.full_like(ivar, np.nan), where=good_ivar))
+        else:
+            rss_error = np.asarray(error_cube[:, yy, xx].T, dtype=np.float64)
         if factor != 1.0:
             rss_flux *= factor
             rss_error *= factor
         # Original zero/NaN/inf/error<=0 samples are flagged, and will be
         # handled by the existing `repair_masked_rss_spectra` machinery.
-        if create_cube_mask:
+        if named_cube:
+            input_mask = mask_cube[:, yy, xx].T.copy()
+        elif create_cube_mask:
             # Position indices yy/xx are absolute coordinates; cube_bad is
             # indexed within the ROI. Propagate the expanded mask unchanged
             # to the same RSS rows consumed by load_input_data().
@@ -318,11 +347,24 @@ def load_3dcubegen_cube(path, *, flux_scaling=1e16,
             bad = (~np.isfinite(rss_flux) | (rss_flux == 0) |
                    ~np.isfinite(rss_error) | (rss_error <= 0))
             input_mask = bad.astype(np.uint8)
-        ra, dec = wcs.celestial.all_pix2world(xx.astype(float), yy.astype(float), 0)
+        if named_cube:
+            slit = hdu['SLITMAP'].data
+            slit_x = np.asarray(slit['xpix'], dtype=np.int64)
+            slit_y = np.asarray(slit['ypix'], dtype=np.int64)
+            if np.any((slit_x < 0) | (slit_x >= nx) | (slit_y < 0) | (slit_y >= ny)):
+                raise ValueError('Cube SLITMAP contains invalid spaxel coordinates')
+            keys = slit_y * nx + slit_x
+            order = np.argsort(keys)
+            if not np.array_equal(keys[order], np.arange(nx * ny)):
+                raise ValueError('Cube SLITMAP must contain one row per spatial pixel')
+            rows = order[yy * nx + xx]
+            ra, dec = slit['ra'][rows], slit['dec'][rows]
+        else:
+            ra, dec = wcs.celestial.all_pix2world(xx.astype(float), yy.astype(float), 0)
         pt = Table()
         pt['id'] = (yy.astype(np.int64) * nx + xx).astype(np.int64)
         pt['ID'] = pt['id'].copy()
-        pt['fiberid'] = pt['id'].copy()
+        pt['fiberid'] = slit['fiberid'][rows] if named_cube else pt['id'].copy()
         pt['xpix'] = xx
         pt['ypix'] = yy
         pt['ra'] = np.asarray(ra, float)
@@ -330,7 +372,9 @@ def load_3dcubegen_cube(path, *, flux_scaling=1e16,
         pt['mask'] = np.ones(len(xx), dtype=bool)
         # No exposure number is fabricated for a dither-combined cube.
 
-        if cube_lsf_sigma is None:
+        if named_cube and cube_lsf_sigma is None:
+            lsf = np.asarray(hdu['LSF'].data[:, yy, xx].T, dtype=np.float32) / 2.354
+        elif cube_lsf_sigma is None:
             # Same placeholder semantics as the existing generic RSS reader:
             # zero means unavailable, not a measured sigma=0 instrument.
             lsf = np.zeros(rss_flux.shape, dtype=np.float32)
@@ -343,6 +387,11 @@ def load_3dcubegen_cube(path, *, flux_scaling=1e16,
                 raise ValueError('cube_lsf_sigma must be finite and >0 Angstrom')
             lsf = np.full(rss_flux.shape, sigma, dtype=np.float32)
             print(f'# Cube LSF explicitly supplied: Gaussian sigma={sigma} Angstrom')
+        primary = hdu[0].header.copy()
+        if named_cube:
+            exposure = primary.get('EXPNUM', primary.get('EXPOSURE'))
+            if exposure is not None:
+                pt['exposure'] = np.full(len(pt), int(exposure))
 
     # FIT3D/RSP reads wavelength via CRVAL1/CDELT1/CRPIX1 on a 2D RSS.
     rss_header = fits.Header()
@@ -355,7 +404,9 @@ def load_3dcubegen_cube(path, *, flux_scaling=1e16,
     print(f'# Cube->RSS wavelength: CRVAL1={rss_header["CRVAL1"]:.3f} A, '
           f'CRPIX1={rss_header["CRPIX1"]:.0f}, '
           f'CDELT1={rss_header["CDELT1"]:.6f} A/pixel')
-    rss_header['CTYPE1'] = 'WAVE'
+    rss_header['CTYPE1'] = header['CTYPE3'] if named_cube else 'WAVE'
+    if named_cube:
+        rss_header['SPECSYS'] = header['SPECSYS']
     rss_header['CUNIT1'] = 'Angstrom'
     rss_header['BUNIT'] = 'scaled DAP fit flux'
     rss_header['CUBEMASK'] = (bool(create_cube_mask), 'Spatial dilation of cube invalid samples')
@@ -367,8 +418,7 @@ def load_3dcubegen_cube(path, *, flux_scaling=1e16,
     rss_header['CUBEX1'] = x1
     rss_header['CUBEY0'] = y0
     rss_header['CUBEY1'] = y1
-    primary = header.copy()
-    primary['CUBEMODE'] = (True, 'Input is a 3DCubeGen spatial cube')
+    primary['CUBEMODE'] = (True, 'Input is a spatial cube')
     primary['CUBEMASK'] = (bool(create_cube_mask), 'Spatial dilation of cube invalid samples')
     if create_cube_mask:
         primary['CMBRAD'] = (1, 'Spatial dilation radius, pixels (x/y only)')
@@ -522,7 +572,7 @@ def write_dap_parameter_cubes(path, source_cube, pt, tables, *,
                               primary_header=None, info=None,
                               avg_param_stats=None, avg_el_fit_qa=None,
                               bad_pixel_mask=None, output_precision=64,
-                              output_profile='full', gaia_hdus=()):
+                              output_profile='full', gaia_hdus=(), step3_hdus=()):
     """Write spatial parameter cubes and an explicit catalogue of every plane.
 
     The cube branch restores the spatial layout after fitting the selected spaxels as RSS
@@ -591,7 +641,9 @@ def write_dap_parameter_cubes(path, source_cube, pt, tables, *,
             keep = compact_average_rows(avg_param_stats['source'], avg_param_stats['parameter'])
             avg_param_stats = avg_param_stats[keep]
 
-    original = fits.getheader(source_cube, 0)
+    with fits.open(source_cube) as source:
+        original = (source['FLUX'].header if source[0].header.get('LVMCUBE', False)
+                    else source[0].header)
     source_wcs = WCS(original)
     celestial = source_wcs.celestial.to_header(relax=True)
     ny = int(original['NAXIS2'])
@@ -685,6 +737,11 @@ def write_dap_parameter_cubes(path, source_cube, pt, tables, *,
                 if hdu.name in {'GAIA_FIBER', 'GAIA_PT'}:
                     hdu = cast_output_table(hdu, output_precision)
                     fits.append(tempfile_path, hdu.data, header=hdu.header)
+        if step3_hdus:
+            with fits.open(tempfile_path, mode='append', memmap=False) as result:
+                for hdu in step3_hdus:
+                    if output_profile == 'full' or hdu.name == 'FORCED_SEC':
+                        result.append(cast_output_table(hdu, output_precision))
         if destination.endswith('.gz'):
             # An atomic rename avoids an incomplete final .gz on failure.
             temp_gz = tempfile_path + '.gz'

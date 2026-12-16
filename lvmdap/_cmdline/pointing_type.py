@@ -28,7 +28,7 @@ from lvmdap.simbad_lookup import simbad_redshift_query
 
 LEGACY = Path(__file__).resolve().parents[2] / '_legacy'
 SEED_CATALOG = LEGACY / 'lvm_LV_galaxies.csv'
-GENERIC_YAML = LEGACY / 'lvm-dap_SN5_general_2.1.5.yaml'
+GENERIC_YAML = LEGACY / 'lvm-dap_SN5_general_2.1.6.yaml'
 
 
 def number(value):

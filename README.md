@@ -150,20 +150,28 @@ This writes the four-element `redshift` array, sets `auto-redshift: true`, and u
 
 **Grid-step compatibility:** This checkout's main DAP command reads `auto_z_d`, while the matching helper writes `auto_z_del`. The current integrated peak matcher uses the configured bounds and measured peak wavelengths. It does not scan a grid at the helper's suggested step. The Gaia match provides a prior for the spectral fit.
 
-## Analyze a 3DCubeGen cube
+## Analyze a reconstructed cube
+
+Use `lvm-dap-conf --in-cube` with a fit YAML prepared for the target. The
+automatic runner, `lvm-dap-run`, accepts lvmSFrame exposures.
 
 ```sh
-lvm-dap-conf --in-cube reconstructed.fits run-cube cube-fit.yaml
+lvm-dap-conf --in-cube reconstructed.fits run-cube cube-fit.yaml --fiber-workers 4
 ```
 
-Use a working fit YAML adjusted for the cube's wavelength coverage and templates. The input is a 3DCubeGen reconstruction with flux in HDU 0 and matching **1σ errors** in HDU 1, both in Python array order `(wavelength, y, x)`. The reader uses the spectral and celestial WCS and fits usable spaxels through the RSS workflow. Flux and errors use the same conversion factor derived from the flux HDU's `BUNIT` or an explicit override.
+Adjust the YAML for the cube's wavelength coverage and templates. Original
+3DCubeGen files store flux in HDU 0 and matching **1σ errors** in HDU 1. Cubes
+from `lvm-dap-3dcube-gen` store `FLUX`, `IVAR`, `MASK`, `WAVE`, `LSF`, `SKY`,
+and `SLITMAP` in named extensions. For the new format, leave `cube_input_scale`
+and `cube_lsf_sigma` unset to use the flux units and LSF stored in the file.
+Both formats store spectral images in Python order `(wavelength, y, x)`.
 
 | Cube key | Default | Purpose |
 | --- | --- | --- |
 | `cube_x_range`, `cube_y_range` | Full axis | Optional crop as zero-based `[start, stop)` indices in the original cube |
-| `create_cube_mask` | `true` | Expand invalid-sample masks over a 3×3 spatial footprint at each wavelength. With `false`, keep pointwise masking. |
+| `create_cube_mask` | `true` | Expand invalid-sample masks in original 3DCubeGen files over a 3×3 spatial footprint at each wavelength. SFrame-style cubes use their stored `MASK`. |
 | `cube_input_scale` | From flux `BUNIT` | Explicit positive multiplier into DAP fit units when needed |
-| `cube_lsf_sigma` | Unset | Explicit instrumental Gaussian sigma in Å. The reconstructed cube has no preserved instrumental LSF, so supply a value only when independently justified. |
+| `cube_lsf_sigma` | Unset | Explicit instrumental Gaussian sigma in Å. Supply it when independently known for an original 3DCubeGen cube or to override the stored LSF. |
 
 Cube mode uses its own input path. Keep `--in_rss` and `--lvmsim` off. The full cube product is `LABEL.cube.dap.fits` (or `.fits.gz`), with WCS-registered parameter planes, a `PLANE_INDEX` catalogue, and a `SPAXEL_INDEX` table. The companion `LABEL.model.fits` stores spectra indexed by the fitted RSS rows. The integrated and averaged products keep their usual layouts.
 
@@ -229,7 +237,7 @@ the selected estimator's measurements and its existing common-pixel scoring.
 - `lvm-dap-gen-out-mod` writes `LABEL.output.fits.gz`. `lvm-dap-sim` generates simulated spectra.
 - `lvm-dap-clean-st-mw DAP_FILE CONFIG_YAML OUTPUT_DIR --catalog-cache CSV` (since 2.1.5) is the Local Volume tool: it removes the Milky Way emission lines and foreground stars from a first-pass analysis and refits the galaxy (see below). `lvm-dap-run` calls it automatically.
 - `lvm-dap-info-yaml DAP_FILE OUT.yaml` writes the configuration recorded in `INFO`, which reproduces the run (with the optional YAML key `random_seed`).
-- The source checkout includes `cmdline_tools/LVMview_DAP_model.py` for model spectra and `cmdline_tools/LVMcompare_two_DAP_files.py` for product comparisons. Run each script with `--help` for usage.
+- The scripts in `cmdline_tools/` are installed in the active environment's `bin/` with their original file names. They include `LVMview_DAP_model.py` for model spectra and `LVMcompare_two_DAP_files.py` for product comparisons. Run each script with `--help` for usage.
 - `lvm-dap-conf-v120` and `lvm-dap-outdate` are legacy entry points. Auxiliary commands include `lvm-dap-cube2map`, `lvm-dap-gas-cube-extractor`, `lvm-dap-preprocess-muse`, `lvm-dap-preprocess-manga`, and `lvm-dap-mwm-dap`. `lvm-dap-coadd-cubes` and `lvm-dap-clean-outputs` were removed in 2.1.5. See their command-specific help.
 
 ## Run a binned exposure with the survey configuration (2.1.5)
@@ -247,7 +255,7 @@ lvm-dap-run bin_v1.2.0/lvmSFrame-bin-00004297.fits bin215-00004297 \
 
 The compact DAP and MODEL files go into `knox/run_215_bin/00004297/`. The runner looks for a matching Gaia catalogue in `gaia_cache/` and queries the Gaia archive on a cache miss.
 
-`lvm-dap-run` copies the survey configuration `_legacy/lvm-dap_SN5_general_2.1.5.yaml` (or `--yaml FILE`) with the local paths, runs `lvm-dap-yaml-set-z`, classifies the pointing with `lvm-dap-pointing-type`, and runs `lvm-dap-conf`:
+`lvm-dap-run` copies the survey configuration `_legacy/lvm-dap_SN5_general_2.1.6.yaml` (or `--yaml FILE`) with the local paths, runs `lvm-dap-yaml-set-z`, classifies the pointing with `lvm-dap-pointing-type`, and runs `lvm-dap-conf`:
 
 - **Magellanic Clouds** (LMC, SMC, Magellanic Bridge footprints): Gaia star cleaning is switched on (`gaia_star_cleaning: true`); fibers with a Milky Way Gaia star are cleaned before the fiber fits.
 - **Local Volume galaxies:** a galaxy with |z| < 0.0129 within the field, from the look-up table `_legacy/lvm_LV_galaxies.csv` or from SIMBAD/NED (lowest |z|; new galaxies are added to the table). The exposure is analysed twice: the first pass is kept as `preliminar_*`, and the official `LABEL.dap.fits.gz` is the refit of the galaxy (`C01`) with the Milky Way of the first pass as `C02` (`MWRESULT = 2`). In the official MODEL file the original spectrum is the observed one.

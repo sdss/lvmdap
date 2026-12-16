@@ -17,6 +17,8 @@ from tempfile import TemporaryDirectory
 from astropy.io import fits
 import yaml
 
+from lvmdap._cmdline.pointing_type import SEED_CATALOG
+
 
 DEFAULT_CATALOG = '~/.cache/lvmdap/lvm_LV_galaxies.csv'
 CLOUDS = ('LMC', 'SMC', 'MagBridge')
@@ -84,7 +86,8 @@ def write_exposure_catalog(catalog, destination, header):
         {catalog}'``.
     """
     exposure = str(header.get('EXPOSURE', '')).strip()
-    with catalog.open(newline='') as stream:
+    source = catalog if catalog.exists() else SEED_CATALOG
+    with source.open(newline='') as stream:
         reader = csv.DictReader(stream)
         matches = [row for row in reader if row['expnum'].strip() == exposure]
         fields = reader.fieldnames
@@ -227,11 +230,14 @@ def main(argv=None):
     parser.add_argument('--rsp-nl-file', type=Path, required=True)
     parser.add_argument('--output-path', type=Path, required=True)
     parser.add_argument('--gaia-cache-dir', type=Path)
-    parser.add_argument('--yaml', type=Path, default=legacy / 'lvm-dap_SN5_general_2.1.5.yaml')
+    parser.add_argument('--yaml', type=Path, default=legacy / 'lvm-dap_SN5_general_2.1.6.yaml')
     parser.add_argument('--output-profile', choices=('compact', 'full'))
     parser.add_argument('--fiber-workers', type=int, default=1)
     parser.add_argument('--catalog-cache', type=Path, default=Path(DEFAULT_CATALOG))
     args = parser.parse_args(argv)
+    catalog = args.catalog_cache.expanduser().resolve()
+    if catalog.is_dir():
+        parser.error('--catalog-cache expects a Local Volume CSV. Use --gaia-cache-dir for a directory.')
 
     with args.yaml.expanduser().open() as stream:
         config = yaml.safe_load(stream)
@@ -267,7 +273,6 @@ def main(argv=None):
 
     with target_yaml.open() as stream:
         target = yaml.safe_load(stream)
-    catalog = args.catalog_cache.expanduser().resolve()
     lv = False
     pointing_note = None
     if target.get('gas_prior_source') not in CLOUDS:

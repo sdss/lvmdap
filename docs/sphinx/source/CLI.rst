@@ -14,8 +14,8 @@ Analysis
     Options:
 
     * ``--in_rss``: generic RSS input; ``--lvmsim``: LVM simulator input;
-      ``--in-cube``: 3DCubeGen cube (see :doc:`InputFormat`);
-    * ``--create-cube-mask``: cubes only, mask invalid flux or error samples and
+      ``--in-cube``: 3DCubeGen or SFrame-style cube (see :doc:`InputFormat`);
+    * ``--create-cube-mask``: original 3DCubeGen cubes, mask invalid flux or error samples and
       their 3×3 spatial neighbours (default true);
     * ``--output-profile compact|full``: product profile (default ``full`` with
       ``-d``, otherwise ``compact``);

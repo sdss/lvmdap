@@ -9,14 +9,21 @@ same steps and configuration as the survey runs, and without any scheduler::
                [--output-profile compact|full] [--fiber-workers N]
                [--catalog-cache CSV]
 
-The survey scheduler (``run_lvm_dap_v132_slurm_storage_v215.pl``) applies the same
+The survey scheduler (``run_lvm_dap_v132_slurm_storage_v216.pl``) applies the same
 rules to every exposure; both use the same code.
+
+The runner accepts lvmSFrame exposures. Analyze a reconstructed cube directly
+with ``lvm-dap-conf --in-cube`` and a fit YAML prepared for the target
+(see :doc:`InputFormat`).
+
+``--catalog-cache`` takes a Local Volume catalogue CSV path.
+``--gaia-cache-dir`` takes the directory for cached Gaia queries.
 
 Steps
 -----
 
 1. **Generic configuration.** The survey configuration
-   ``_legacy/lvm-dap_SN5_general_2.1.5.yaml`` (or ``--yaml``) is copied to
+   ``_legacy/lvm-dap_SN5_general_2.1.6.yaml`` (or ``--yaml``) is copied to
    ``DIR/LABEL.generic.yaml`` with the local ``lvmdap_dir``, ``rsp-file``,
    ``rsp-nl-file``, ``output_path`` and, if given, ``gaia_cache_dir``. No other key
    changes.

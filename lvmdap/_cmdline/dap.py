@@ -240,7 +240,7 @@ def _run_dap_yaml(cmd_args):
     # LVM DAP version and date
     #####################################################################
     dap_ver = __version__
-    dap_date = '2026-12-12'
+    dap_date = '2026-12-16'
     from lvmdap._provenance import dap_git_sha
 
     dap_sha = dap_git_sha()
@@ -515,7 +515,7 @@ def _run_dap_yaml(cmd_args):
     # START: Generate integrated spectra
     #####################################################################
 
-    lsf_mean = np.mean(LSF_rss, axis=0)
+    lsf_mean = LSF_mean if hdr_0.get('LVMCUBE', False) else np.mean(LSF_rss, axis=0)
     multicomp_masks = None
     if multicomp_enabled:
         from lvmdap.multicomp_continuum import (assert_mask_superset, catalogue_prior_mask,
@@ -908,7 +908,7 @@ def _run_dap_yaml(cmd_args):
     m_extra_planes = []
     m_refine_qa = None
     m_calibration = {}
-    if secondary and not args.in_cube:
+    if secondary:
         from lvmdap import step3_refine as step3
         from lvmdap.two_component import run_two_component
         from lvmdap.strong_priority import rebuild_model
@@ -2068,8 +2068,8 @@ def _run_dap_yaml(cmd_args):
     step3_info = {}
     if str_to_bool(getattr(args,'multicomp_refine',False)) or args.multicomp_forced:
         from lvmdap import step3_refine as step3
-        if not secondary or args.multicomp_fit_mode!='sequential' or args.in_cube:
-            raise ValueError('Step 3 requires sequential two-component RSS fitting')
+        if not secondary or args.multicomp_fit_mode!='sequential':
+            raise ValueError('Step 3 requires sequential two-component fitting')
         step3_start = perf_counter()
         values = {k:getattr(args,k,d) for k,d in step3.DEFAULTS.items()}
         for key in ('multicomp_refine','multicomp_forced'):
@@ -2272,7 +2272,7 @@ def _run_dap_yaml(cmd_args):
             avg_param_stats=tab_avg_param_stats,
             avg_el_fit_qa=tab_avg_el_fit_qa,
             bad_pixel_mask=bad_pixels, output_precision=args.output_float_precision,
-            output_profile=output_profile,
+            output_profile=output_profile, step3_hdus=step3_hdus,
         )
         print(f'# Wrote WCS-registered parameter cubes: {out_file_dap}')
     else:
