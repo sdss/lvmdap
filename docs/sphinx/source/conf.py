@@ -149,14 +149,21 @@ rst_epilog = """
 html_theme = "sphinx_pdj_theme"
 html_theme_path = [sphinx_pdj_theme.get_html_theme_path()]
 
-html_favicon = "./_static/favicon.ico"
+html_theme_options = {
+    "logo_width": "200px",
+    "logo_height": "200px",
+    "home_link": "hide",
+}
+
+
 
 # Add any paths that contain custom static files (such as style sheets) here,
 # relative to this directory. They are copied after the builtin static files,
 # so a file named "default.css" will overwrite the builtin "default.css".
 html_static_path = ["_static"]
 
-
+html_logo = "./_static/LVMDAP_logo.svg"
+html_favicon = "./_static/LVMDAP_logo.ico"
 
 # -- Options for HTMLHelp output ------------------------------------------
 

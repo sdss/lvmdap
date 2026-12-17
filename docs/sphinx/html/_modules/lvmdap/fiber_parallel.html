@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="../../">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>lvmdap.fiber_parallel &#8212; lvmdap 2.1.5+nspline documentation</title>
+      <link rel="stylesheet" type="text/css" href="../../_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="../../_static/css/pdj.css?v=4abe0d83" />
+
+<link rel="stylesheet" href="../../_static/css/darker.css" type="text/css"
+      media="(prefers-color-scheme: dark)"/>
+    <link href='https://fonts.googleapis.com/css?family=Lato:400,700,400italic,700italic|Roboto+Slab:400,700|Inconsolata:400,700' rel='stylesheet' type='text/css'/>
+    <script src="../../_static/documentation_options.js?v=ace34212"></script>
+    <script src="../../_static/doctools.js?v=9bcbadda"></script>
+    <script src="../../_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="../../_static/js/pdj.js"></script>
+
+    <script type="module" src="../../_static/js/dark-mode-toggle.js"></script>
+    <link rel="icon" href="../../_static/LVMDAP_logo.ico"/>
+    <link rel="index" title="Index" href="../../genindex.html" />
+    <link rel="search" title="Search" href="../../search.html" /> 
+  </head>  <body class="wy-body-for-nav" role="document"> 
+<div class="menu-overlay"></div>
+<section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+
+  <nav class="wy-nav-top" id="barra-mobile" role="navigation" aria-label="top navigation">
+    <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+    <a href="#">lvmdap </a>
+  </nav>
+
+  <div class="wy-nav-content">
+    <div class="fundo-claro">
+    </div>
+    <div class="fundo-escuro">
+    </div>
+
+    <div class="rst-content">
+      <div role="navigation" aria-label="breadcrumbs navigation">
+      </div>
+      <div class="">
+
+	
+	<div id="content" class="hfeed entry-container hentry">
+      	  <div id="dark-mode-toggle-container">
+	    <dark-mode-toggle appearance="toggle" class="slider" dark="" light="">
+	    </dark-mode-toggle>
+	  </div>
+	  <div role="main">
+  <h1>Source code for lvmdap.fiber_parallel</h1><div class="highlight"><pre>
+<span></span><span class="sd">"""Ordered process workers for RSS fiber fits.</span>
+
+<span class="sd">Workers inherit immutable template arrays while each fiber fit uses private mutable</span>
+<span class="sd">fitting state.</span>
+<span class="sd">"""</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">collections</span><span class="w"> </span><span class="kn">import</span> <span class="n">deque</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">concurrent.futures</span><span class="w"> </span><span class="kn">import</span> <span class="n">ProcessPoolExecutor</span><span class="p">,</span> <span class="n">wait</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">contextlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">redirect_stdout</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">ctypes</span><span class="w"> </span><span class="kn">import</span> <span class="n">CDLL</span><span class="p">,</span> <span class="n">c_int</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">multiprocessing</span><span class="w"> </span><span class="kn">import</span> <span class="n">get_context</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap</span><span class="w"> </span><span class="kn">import</span> <span class="n">memory_diagnostics</span>
+
+
+<span class="n">_THREAD_ENV</span> <span class="o">=</span> <span class="p">(</span>
+    <span class="s1">'OMP_NUM_THREADS'</span><span class="p">,</span> <span class="s1">'OMP_THREAD_LIMIT'</span><span class="p">,</span> <span class="s1">'OPENBLAS_NUM_THREADS'</span><span class="p">,</span>
+    <span class="s1">'MKL_NUM_THREADS'</span><span class="p">,</span> <span class="s1">'BLIS_NUM_THREADS'</span><span class="p">,</span> <span class="s1">'VECLIB_MAXIMUM_THREADS'</span><span class="p">,</span>
+    <span class="s1">'NUMEXPR_NUM_THREADS'</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">_fiber_fit</span> <span class="o">=</span> <span class="kc">None</span>
+<span class="n">_worker_limiter</span> <span class="o">=</span> <span class="kc">None</span>
+
+
+<div class="viewcode-block" id="worker_count">
+<a class="viewcode-back" href="../../api.html#lvmdap.fiber_parallel.worker_count">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">worker_count</span><span class="p">(</span><span class="n">value</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Resolve and validate the RSS worker count.</span>
+
+<span class="sd">    Uses the explicit input, the Slurm CPU count, or one worker.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    value : int</span>
+<span class="sd">        Requested number of concurrent fiber fits. Defaults to ``None``.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    int</span>
+<span class="sd">        Validated positive number of fiber-worker processes.</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        Reported for ``fiber_workers must be a positive integer``.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="n">value</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">value</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">'SLURM_CPUS_PER_TASK'</span><span class="p">,</span> <span class="s1">'1'</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="nb">str</span><span class="p">(</span><span class="n">value</span><span class="p">)</span><span class="o">.</span><span class="n">isdecimal</span><span class="p">()</span> <span class="ow">or</span> <span class="nb">int</span><span class="p">(</span><span class="n">value</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mi">1</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s1">'fiber_workers must be a positive integer'</span><span class="p">)</span>
+    <span class="k">return</span> <span class="nb">int</span><span class="p">(</span><span class="n">value</span><span class="p">)</span></div>
+
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_limit_native_pools</span><span class="p">():</span>
+    <span class="c1"># The fallback covers the common Linux BLAS/OpenMP runtimes and both</span>
+    <span class="c1"># OpenBLAS symbol conventions used by the NumPy and SciPy wheels.</span>
+<span class="w">    </span><span class="sd">"""Limit loaded numerical-library thread pools in a forked process.</span>
+
+<span class="sd">    The worker uses these limits to avoid nested native-thread parallelism.</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    RuntimeError</span>
+<span class="sd">        Reported for ``f'Cannot limit worker thread pool for {name}'``.</span>
+<span class="sd">    """</span>
+    <span class="n">setters</span> <span class="o">=</span> <span class="p">{</span>
+        <span class="s1">'openblas'</span><span class="p">:</span> <span class="p">(</span><span class="s1">'openblas_set_num_threads'</span><span class="p">,</span> <span class="s1">'openblas_set_num_threads64_'</span><span class="p">,</span>
+                     <span class="s1">'scipy_openblas_set_num_threads'</span><span class="p">,</span> <span class="s1">'scipy_openblas_set_num_threads64_'</span><span class="p">),</span>
+        <span class="s1">'mkl_rt'</span><span class="p">:</span> <span class="p">(</span><span class="s1">'MKL_Set_Num_Threads'</span><span class="p">,</span> <span class="s1">'mkl_set_num_threads'</span><span class="p">),</span>
+        <span class="s1">'blis'</span><span class="p">:</span> <span class="p">(</span><span class="s1">'bli_thread_set_num_threads'</span><span class="p">,),</span>
+        <span class="s1">'libgomp'</span><span class="p">:</span> <span class="p">(</span><span class="s1">'omp_set_num_threads'</span><span class="p">,),</span>
+        <span class="s1">'libomp'</span><span class="p">:</span> <span class="p">(</span><span class="s1">'omp_set_num_threads'</span><span class="p">,),</span>
+        <span class="s1">'libiomp'</span><span class="p">:</span> <span class="p">(</span><span class="s1">'omp_set_num_threads'</span><span class="p">,),</span>
+        <span class="s1">'flexiblas'</span><span class="p">:</span> <span class="p">(</span><span class="s1">'flexiblas_set_num_threads'</span><span class="p">,),</span>
+    <span class="p">}</span>
+    <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="s1">'/proc/self/maps'</span><span class="p">)</span> <span class="k">as</span> <span class="n">maps</span><span class="p">:</span>
+        <span class="n">libraries</span> <span class="o">=</span> <span class="p">{</span><span class="n">fields</span><span class="p">[</span><span class="mi">5</span><span class="p">]</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span> <span class="k">for</span> <span class="n">line</span> <span class="ow">in</span> <span class="n">maps</span>
+                     <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">fields</span> <span class="o">:=</span> <span class="n">line</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">maxsplit</span><span class="o">=</span><span class="mi">5</span><span class="p">))</span> <span class="o">==</span> <span class="mi">6</span> <span class="ow">and</span> <span class="n">fields</span><span class="p">[</span><span class="mi">5</span><span class="p">]</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s1">'/'</span><span class="p">)}</span>
+    <span class="n">limited</span> <span class="o">=</span> <span class="nb">set</span><span class="p">()</span>
+    <span class="k">for</span> <span class="n">path</span> <span class="ow">in</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">libraries</span><span class="p">):</span>
+        <span class="n">name</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">basename</span><span class="p">(</span><span class="n">path</span><span class="p">)</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span>
+        <span class="k">for</span> <span class="n">backend</span><span class="p">,</span> <span class="n">names</span> <span class="ow">in</span> <span class="n">setters</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+            <span class="k">if</span> <span class="n">backend</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">name</span><span class="p">:</span>
+                <span class="k">continue</span>
+            <span class="n">library</span> <span class="o">=</span> <span class="n">CDLL</span><span class="p">(</span><span class="n">path</span><span class="p">,</span> <span class="n">mode</span><span class="o">=</span><span class="n">os</span><span class="o">.</span><span class="n">RTLD_NOLOAD</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">RTLD_LOCAL</span><span class="p">)</span>
+            <span class="k">for</span> <span class="n">symbol</span> <span class="ow">in</span> <span class="n">names</span><span class="p">:</span>
+                <span class="n">setter</span> <span class="o">=</span> <span class="nb">getattr</span><span class="p">(</span><span class="n">library</span><span class="p">,</span> <span class="n">symbol</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+                <span class="k">if</span> <span class="n">setter</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                    <span class="n">setter</span><span class="o">.</span><span class="n">argtypes</span> <span class="o">=</span> <span class="p">[</span><span class="n">c_int</span><span class="p">]</span>
+                    <span class="n">setter</span><span class="o">.</span><span class="n">restype</span> <span class="o">=</span> <span class="kc">None</span>
+                    <span class="n">setter</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span>
+                    <span class="n">limited</span><span class="o">.</span><span class="n">add</span><span class="p">(</span><span class="n">path</span><span class="p">)</span>
+                    <span class="k">break</span>
+            <span class="k">if</span> <span class="n">path</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">limited</span><span class="p">:</span>
+                <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="sa">f</span><span class="s1">'Cannot limit worker thread pool for </span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s1">'</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_start_worker</span><span class="p">(</span><span class="n">fit</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Initialize private state for an RSS worker process.</span>
+
+<span class="sd">    Stores the fitting callable and applies the native library thread limit.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    fit : callable</span>
+<span class="sd">        Per-fiber fitting function inherited by worker processes.</span>
+
+<span class="sd">    Notes</span>
+<span class="sd">    -----</span>
+<span class="sd">    Updates module state through ``_fiber_fit``.</span>
+<span class="sd">    """</span>
+    <span class="k">global</span> <span class="n">_fiber_fit</span>
+    <span class="n">_fiber_fit</span> <span class="o">=</span> <span class="n">fit</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_fit_worker</span><span class="p">(</span><span class="n">index</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Evaluate the adopted fit callable for a fiber index.</span>
+
+<span class="sd">    The ordered pool uses this entry point for each submitted row.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    index : int</span>
+<span class="sd">        Zero-based row or element selected for processing.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    Any</span>
+<span class="sd">        Callback result for one fiber, whose fields depend on the fit stage.</span>
+
+<span class="sd">    Notes</span>
+<span class="sd">    -----</span>
+<span class="sd">    Updates module state through ``_worker_limiter``.</span>
+<span class="sd">    """</span>
+    <span class="k">global</span> <span class="n">_worker_limiter</span>
+    <span class="k">if</span> <span class="n">_worker_limiter</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">for</span> <span class="n">name</span> <span class="ow">in</span> <span class="n">_THREAD_ENV</span><span class="p">:</span>
+            <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="n">name</span><span class="p">]</span> <span class="o">=</span> <span class="s1">'1'</span>
+        <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s1">'LVMDAP_MEM_PROFILE'</span><span class="p">]</span> <span class="o">=</span> <span class="s1">'0'</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="kn">from</span><span class="w"> </span><span class="nn">threadpoolctl</span><span class="w"> </span><span class="kn">import</span> <span class="n">threadpool_limits</span>
+        <span class="k">except</span> <span class="ne">ImportError</span><span class="p">:</span>
+            <span class="n">_limit_native_pools</span><span class="p">()</span>
+            <span class="n">_worker_limiter</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">_worker_limiter</span> <span class="o">=</span> <span class="n">threadpool_limits</span><span class="p">(</span><span class="n">limits</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+    <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="n">os</span><span class="o">.</span><span class="n">devnull</span><span class="p">,</span> <span class="s1">'w'</span><span class="p">)</span> <span class="k">as</span> <span class="n">stream</span><span class="p">,</span> <span class="n">redirect_stdout</span><span class="p">(</span><span class="n">stream</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">_fiber_fit</span><span class="p">(</span><span class="n">index</span><span class="p">)</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_pss_kib</span><span class="p">(</span><span class="n">pid</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Read proportional set size for a process in KiB.</span>
+
+<span class="sd">    The optional profile queries Linux process memory and tolerates missing counters.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    pid : int</span>
+<span class="sd">        Linux process identifier for memory accounting.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    int</span>
+<span class="sd">        Process memory in KiB from the Linux memory counters.</span>
+<span class="sd">    """</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="sa">f</span><span class="s1">'/proc/</span><span class="si">{</span><span class="n">pid</span><span class="si">}</span><span class="s1">/smaps_rollup'</span><span class="p">)</span> <span class="k">as</span> <span class="n">memory</span><span class="p">:</span>
+            <span class="k">for</span> <span class="n">line</span> <span class="ow">in</span> <span class="n">memory</span><span class="p">:</span>
+                <span class="k">if</span> <span class="n">line</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s1">'Pss:'</span><span class="p">):</span>
+                    <span class="k">return</span> <span class="nb">int</span><span class="p">(</span><span class="n">line</span><span class="o">.</span><span class="n">split</span><span class="p">()[</span><span class="mi">1</span><span class="p">])</span>
+    <span class="k">except</span> <span class="ne">OSError</span><span class="p">:</span>
+        <span class="k">return</span> <span class="mi">0</span>
+    <span class="k">return</span> <span class="mi">0</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_worker_pids</span><span class="p">():</span>
+<span class="w">    </span><span class="sd">"""List the worker process IDs visible to the pool profiler.</span>
+
+<span class="sd">    The memory diagnostics sample those processes together with the parent.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    set</span>
+<span class="sd">        Child process identifiers visible to the parent.</span>
+<span class="sd">    """</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">pid</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">getpid</span><span class="p">()</span>
+        <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="sa">f</span><span class="s1">'/proc/</span><span class="si">{</span><span class="n">pid</span><span class="si">}</span><span class="s1">/task/</span><span class="si">{</span><span class="n">pid</span><span class="si">}</span><span class="s1">/children'</span><span class="p">)</span> <span class="k">as</span> <span class="n">children</span><span class="p">:</span>
+            <span class="k">return</span> <span class="nb">set</span><span class="p">(</span><span class="nb">map</span><span class="p">(</span><span class="nb">int</span><span class="p">,</span> <span class="n">children</span><span class="o">.</span><span class="n">read</span><span class="p">()</span><span class="o">.</span><span class="n">split</span><span class="p">()))</span>
+    <span class="k">except</span> <span class="ne">OSError</span><span class="p">:</span>
+        <span class="k">return</span> <span class="nb">set</span><span class="p">()</span>
+
+
+<div class="viewcode-block" id="fiber_results">
+<a class="viewcode-back" href="../../api.html#lvmdap.fiber_parallel.fiber_results">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">fiber_results</span><span class="p">(</span><span class="n">fit</span><span class="p">,</span> <span class="n">count</span><span class="p">,</span> <span class="n">workers</span><span class="p">,</span> <span class="n">stage</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Call fit(index), keeping a bounded number of results in flight.</span>
+
+<span class="sd">    Stellar, emission and component fits use this iterator to collect results in input order.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    fit : callable</span>
+<span class="sd">        Independent fit function accepting one integer fiber index.</span>
+<span class="sd">    count : int</span>
+<span class="sd">        Number of spectrum rows in the stage.</span>
+<span class="sd">    workers : int</span>
+<span class="sd">        Number of forked fit processes, or one for serial evaluation.</span>
+<span class="sd">    stage : str</span>
+<span class="sd">        Stage label used in the memory diagnostic.</span>
+
+<span class="sd">    Yields</span>
+<span class="sd">    ------</span>
+<span class="sd">    Any</span>
+<span class="sd">        Callback result for one fiber, whose fields depend on the fit stage.</span>
+
+<span class="sd">    Notes</span>
+<span class="sd">    -----</span>
+<span class="sd">    May print progress, diagnostics, or the result to the terminal.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="n">workers</span> <span class="o">==</span> <span class="mi">1</span> <span class="ow">or</span> <span class="n">count</span> <span class="o">&lt;</span> <span class="mi">2</span><span class="p">:</span>
+        <span class="k">for</span> <span class="n">index</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">count</span><span class="p">):</span>
+            <span class="k">yield</span> <span class="n">fit</span><span class="p">(</span><span class="n">index</span><span class="p">)</span>
+        <span class="k">return</span>
+
+    <span class="n">workers</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">workers</span><span class="p">,</span> <span class="n">count</span><span class="p">)</span>
+    <span class="n">profile</span> <span class="o">=</span> <span class="n">memory_diagnostics</span><span class="o">.</span><span class="n">enabled</span><span class="p">()</span>
+    <span class="n">original_children</span> <span class="o">=</span> <span class="n">_worker_pids</span><span class="p">()</span> <span class="k">if</span> <span class="n">profile</span> <span class="k">else</span> <span class="nb">set</span><span class="p">()</span>
+    <span class="n">peak</span> <span class="o">=</span> <span class="mi">0</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">sample</span><span class="p">():</span>
+<span class="w">        </span><span class="sd">"""Record a memory sample for the active worker pool.</span>
+
+<span class="sd">        The profiling path updates the peak parent and worker proportional set size.</span>
+<span class="sd">        """</span>
+        <span class="k">nonlocal</span> <span class="n">peak</span>
+        <span class="n">pids</span> <span class="o">=</span> <span class="p">(</span><span class="n">_worker_pids</span><span class="p">()</span> <span class="o">-</span> <span class="n">original_children</span><span class="p">)</span> <span class="o">|</span> <span class="p">{</span><span class="n">os</span><span class="o">.</span><span class="n">getpid</span><span class="p">()}</span>
+        <span class="n">peak</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">peak</span><span class="p">,</span> <span class="nb">sum</span><span class="p">(</span><span class="n">_pss_kib</span><span class="p">(</span><span class="n">pid</span><span class="p">)</span> <span class="k">for</span> <span class="n">pid</span> <span class="ow">in</span> <span class="n">pids</span><span class="p">))</span>
+
+    <span class="k">with</span> <span class="n">ProcessPoolExecutor</span><span class="p">(</span><span class="n">max_workers</span><span class="o">=</span><span class="n">workers</span><span class="p">,</span> <span class="n">mp_context</span><span class="o">=</span><span class="n">get_context</span><span class="p">(</span><span class="s1">'fork'</span><span class="p">),</span>
+                             <span class="n">initializer</span><span class="o">=</span><span class="n">_start_worker</span><span class="p">,</span> <span class="n">initargs</span><span class="o">=</span><span class="p">(</span><span class="n">fit</span><span class="p">,))</span> <span class="k">as</span> <span class="n">pool</span><span class="p">:</span>
+        <span class="n">indices</span> <span class="o">=</span> <span class="nb">iter</span><span class="p">(</span><span class="nb">range</span><span class="p">(</span><span class="n">count</span><span class="p">))</span>
+        <span class="n">pending</span> <span class="o">=</span> <span class="n">deque</span><span class="p">(</span><span class="n">pool</span><span class="o">.</span><span class="n">submit</span><span class="p">(</span><span class="n">_fit_worker</span><span class="p">,</span> <span class="nb">next</span><span class="p">(</span><span class="n">indices</span><span class="p">))</span> <span class="k">for</span> <span class="n">_</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">workers</span><span class="p">))</span>
+        <span class="k">if</span> <span class="n">profile</span><span class="p">:</span>
+            <span class="n">sample</span><span class="p">()</span>
+        <span class="k">while</span> <span class="n">pending</span><span class="p">:</span>
+            <span class="n">future</span> <span class="o">=</span> <span class="n">pending</span><span class="o">.</span><span class="n">popleft</span><span class="p">()</span>
+            <span class="k">if</span> <span class="n">profile</span><span class="p">:</span>
+                <span class="k">while</span> <span class="ow">not</span> <span class="n">wait</span><span class="p">([</span><span class="n">future</span><span class="p">],</span> <span class="n">timeout</span><span class="o">=</span><span class="mf">0.1</span><span class="p">)</span><span class="o">.</span><span class="n">done</span><span class="p">:</span>
+                    <span class="n">sample</span><span class="p">()</span>
+                <span class="n">sample</span><span class="p">()</span>
+            <span class="n">row</span> <span class="o">=</span> <span class="n">future</span><span class="o">.</span><span class="n">result</span><span class="p">()</span>
+            <span class="n">next_index</span> <span class="o">=</span> <span class="nb">next</span><span class="p">(</span><span class="n">indices</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">next_index</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">pending</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">pool</span><span class="o">.</span><span class="n">submit</span><span class="p">(</span><span class="n">_fit_worker</span><span class="p">,</span> <span class="n">next_index</span><span class="p">))</span>
+            <span class="k">yield</span> <span class="n">row</span>
+
+    <span class="k">if</span> <span class="n">profile</span><span class="p">:</span>
+        <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s1">'# MEM </span><span class="si">{</span><span class="n">stage</span><span class="si">}</span><span class="s1">: sampled parent + worker peak PSS=</span><span class="si">{</span><span class="n">peak</span><span class="w"> </span><span class="o">/</span><span class="w"> </span><span class="mi">1024</span><span class="si">:</span><span class="s1">.1f</span><span class="si">}</span><span class="s1"> MiB'</span><span class="p">)</span></div>
+
+
+
+<div class="viewcode-block" id="copy_stellar_fit">
+<a class="viewcode-back" href="../../api.html#lvmdap.fiber_parallel.copy_stellar_fit">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">copy_stellar_fit</span><span class="p">(</span><span class="n">master</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Copy mutable synthesis state for an independent fiber fit.</span>
+
+<span class="sd">    Flux-model and wavelength arrays stay shared through the deepcopy memo.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    master : StellarSynthesis</span>
+<span class="sd">        Previously fitted synthesis state reused as the starting model.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    StellarSynthesis</span>
+<span class="sd">        Deep copy of the fit state sharing immutable template flux and wavelength arrays.</span>
+<span class="sd">    """</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">copy</span><span class="w"> </span><span class="kn">import</span> <span class="n">deepcopy</span>
+
+    <span class="c1"># Private mutable synthesis state, shared inherited template arrays.</span>
+    <span class="n">templates</span> <span class="o">=</span> <span class="p">{}</span>
+    <span class="k">for</span> <span class="n">model</span> <span class="ow">in</span> <span class="p">(</span><span class="n">master</span><span class="o">.</span><span class="n">models</span><span class="p">,</span> <span class="n">master</span><span class="o">.</span><span class="n">ssp_nl_fit</span><span class="p">):</span>
+        <span class="k">for</span> <span class="n">array</span> <span class="ow">in</span> <span class="p">(</span><span class="n">model</span><span class="o">.</span><span class="n">flux_models</span><span class="p">,</span> <span class="n">model</span><span class="o">.</span><span class="n">wavelength</span><span class="p">):</span>
+            <span class="n">templates</span><span class="p">[</span><span class="nb">id</span><span class="p">(</span><span class="n">array</span><span class="p">)]</span> <span class="o">=</span> <span class="n">array</span>
+    <span class="k">return</span> <span class="n">deepcopy</span><span class="p">(</span><span class="n">master</span><span class="p">,</span> <span class="n">templates</span><span class="p">)</span></div>
+
+</pre></div>
+
+	  </div>
+	</div>
+      </div>
+      
+      
+      <footer>
+  
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>
+      &copy; Copyright 2023–2026, Sebastián F. Sánchez and the SDSS-V LVM Collaboration.
+    </p>
+  </div>
+
+  Built with <a href="http://sphinx-doc.org/">Sphinx</a> using a <a href="https://github.com/jucacrispim/sphinx_pdj_theme">theme</a> provided by <a href="https://poraodojuca.dev">Porão do Juca</a>.
+
+</footer>
+      
+
+      <div class="clearer"></div>
+    </div>
+  </div>
+
+</section>
+
+<nav data-toggle="wy-nav-shift" class="wy-nav-side">
+  <div class="wy-side-nav-search">
+    
+    <a href="../../index.html" class="fa fa-home"> lvmdap </a>
+    
+    
+    <div id="logo-container">
+      <a href="../../index.html">
+	<img src="../../_static/LVMDAP_logo.svg"
+	     style="
+	     width:200px;
+	     height:200px;
+	    "
+	     />
+
+      </a>
+    </div>
+    
+    <div role="search">
+      
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+      
+    </div>
+  </div>
+
+  <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="main navigation">
+    
+
+    
+      
+      
+	  <p class="caption" role="heading"><span class="caption-text">Getting started</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../intro.html">Introduction</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../intro.html#outline-of-the-analysis-version-2-1-x">Outline of the analysis (version 2.1.X)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../intro.html#references">References</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../Installation.html">Installation</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#install-from-source">Install from source</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#check-the-environment">Check the environment</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#stellar-templates">Stellar templates</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#configuration-paths">Configuration paths</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#memory">Memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#next-step">Next step</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../Quickstart.html">Quickstart</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../Quickstart.html#example-1-two-bundled-rss-spectra">Example 1: two bundled RSS spectra</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Quickstart.html#example-2-a-native-lvm-sframe-with-gaia">Example 2: a native LVM SFrame with Gaia</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Quickstart.html#example-3-a-3dcubegen-cube">Example 3: a 3DCubeGen cube</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Pipeline workflow</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../PipelineWorkflow.html">Pipeline workflow: overview</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#velocity-priors-before-the-run">0. Velocity priors (before the run)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#reading-the-input-and-the-mask">1. Reading the input and the mask</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#integrated-spectrum">2. Integrated spectrum</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#stellar-component">3. Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#gas-velocity-prepass">4. Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#emission-lines">5. Emission lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#two-kinematic-components-optional">6. Two kinematic components (optional)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#gaia-foreground-annotation-optional-2-1-4">7. Gaia foreground annotation (optional, 2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#products">8. Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../SetZ.html">Pipeline workflow: lvm-dap-yaml-set-z</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../SetZ.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SetZ.html#procedure">Procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SetZ.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SetZ.html#production-settings">Production settings</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SetZ.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../DapConf.html">Pipeline workflow: lvm-dap-conf</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#stages">Stages</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#threads-and-memory">Threads and memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#reproducibility">Reproducibility</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../LocalRunner.html">Running one exposure: lvm-dap-run (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalRunner.html#steps">Steps</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalRunner.html#pointing-types">Pointing types</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalRunner.html#products">Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../GaiaStarCleaning.html">Gaia star cleaning in the Magellanic Clouds (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../GaiaStarCleaning.html#background">Background</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GaiaStarCleaning.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GaiaStarCleaning.html#method">Method</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GaiaStarCleaning.html#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GaiaStarCleaning.html#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../LocalVolume.html">Local Volume galaxies (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#the-dr20-procedure">The DR20 procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#the-2-1-5-implementation">The 2.1.5 implementation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#differences-from-dr20">Differences from DR20</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#sky-lines">Sky lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../GenOutputModel.html">Pipeline Workflow: lvm-dap-gen-out-mod</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../SimSpecRSP.html">Pipeline Workflow: lvm-dap-sim</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../YAMLConfig.html">YAML configuration</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#rules">Rules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#paths-and-files">Paths and files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#input-and-output">Input and output</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#stellar-component">Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#integrated-spectrum-and-systemic-velocity">Integrated spectrum and systemic velocity</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#gas-velocity-prepass">Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#emission-line-estimators">Emission-line estimators</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#two-kinematic-components">Two kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#gaia-dr4-foreground-2-1-4">Gaia DR4 foreground (2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#gaia-star-cleaning-2-1-5-magellanic-clouds-only">Gaia star cleaning (2.1.5, Magellanic Clouds only)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#cubes">Cubes</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../InputFormat.html">Input RSS File Format</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#required-extensions">Required Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#optional-extensions">Optional Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#primary-hdu-header-keywords">Primary HDU Header Keywords</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#minimal-valid-file">Minimal Valid File</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#supported-input-formats">Supported Input Formats</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#heliocentric-correction">Heliocentric correction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#generic-rss-in-rss">Generic RSS (<code class="docutils literal notranslate"><span class="pre">--in_rss</span></code>)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#dcubegen-cubes-in-cube">3DCubeGen cubes (<code class="docutils literal notranslate"><span class="pre">--in-cube</span></code>)</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../Products.html">Data products</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#output-profiles">Output profiles</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#kinematic-components">Kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#the-dap-file">The DAP file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#the-model-file">The MODEL file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#integrated-averaged-and-cube-products">Integrated, averaged and cube products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#reading-the-products">Reading the products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#the-info-extension">The INFO extension</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../CLI.html">Command-line programs</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#products-and-models">Products and models</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#cubes-and-other-instruments">Cubes and other instruments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#earlier-versions">Earlier versions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#viewers">Viewers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#removed-in-2-1-5">Removed in 2.1.5</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../DirectoryStructure.html">Directory structure</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../api.html">API Reference</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#core-modules">Core modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#utilities">Utilities</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#i-o">I/O</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#version-2-modules">Version 2 modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#additional-modules">Additional modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#command-line-modules">Command-line modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#archival-scripts">Archival scripts</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../CHANGELOG.html">Changelog</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id1">2.1.5 (2026-12-14)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id2">2.1.4 (2026-12-12)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id3">2.1.3</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id4">2.1.0 – 2.1.2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#and-the-changes-leading-to-2-1">2.0.1 and the changes leading to 2.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id5">1.2.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id6">1.1.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id7">1.0.0</a></li>
+</ul>
+</li>
+</ul>
+
+      
+    
+  
+  
+  
+  
+  
+  
+  
+  
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+  
+
+  </div>
+
+  &nbsp;
+</nav>
+
+  </body>
+</html>

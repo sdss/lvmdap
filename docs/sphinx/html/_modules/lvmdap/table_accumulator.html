@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="../../">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>lvmdap.table_accumulator &#8212; lvmdap 2.1.5+nspline documentation</title>
+      <link rel="stylesheet" type="text/css" href="../../_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="../../_static/css/pdj.css?v=4abe0d83" />
+
+<link rel="stylesheet" href="../../_static/css/darker.css" type="text/css"
+      media="(prefers-color-scheme: dark)"/>
+    <link href='https://fonts.googleapis.com/css?family=Lato:400,700,400italic,700italic|Roboto+Slab:400,700|Inconsolata:400,700' rel='stylesheet' type='text/css'/>
+    <script src="../../_static/documentation_options.js?v=ace34212"></script>
+    <script src="../../_static/doctools.js?v=9bcbadda"></script>
+    <script src="../../_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="../../_static/js/pdj.js"></script>
+
+    <script type="module" src="../../_static/js/dark-mode-toggle.js"></script>
+    <link rel="icon" href="../../_static/LVMDAP_logo.ico"/>
+    <link rel="index" title="Index" href="../../genindex.html" />
+    <link rel="search" title="Search" href="../../search.html" /> 
+  </head>  <body class="wy-body-for-nav" role="document"> 
+<div class="menu-overlay"></div>
+<section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+
+  <nav class="wy-nav-top" id="barra-mobile" role="navigation" aria-label="top navigation">
+    <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+    <a href="#">lvmdap </a>
+  </nav>
+
+  <div class="wy-nav-content">
+    <div class="fundo-claro">
+    </div>
+    <div class="fundo-escuro">
+    </div>
+
+    <div class="rst-content">
+      <div role="navigation" aria-label="breadcrumbs navigation">
+      </div>
+      <div class="">
+
+	
+	<div id="content" class="hfeed entry-container hentry">
+      	  <div id="dark-mode-toggle-container">
+	    <dark-mode-toggle appearance="toggle" class="slider" dark="" light="">
+	    </dark-mode-toggle>
+	  </div>
+	  <div role="main">
+  <h1>Source code for lvmdap.table_accumulator</h1><div class="highlight"><pre>
+<span></span><span class="sd">"""Bounded-overhead batching of wide per-fiber Astropy Tables.</span>
+
+<span class="sd">Stores at most ``batch_size`` small Tables at a time, compacting each</span>
+<span class="sd">batch into one contiguous Table. The order and outer-join column semantics</span>
+<span class="sd">are the same as a final ``astropy.table.vstack`` on the original sequence.</span>
+<span class="sd">Only the representation in memory changes; no scientific values are edited.</span>
+<span class="sd">"""</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">astropy.table</span><span class="w"> </span><span class="kn">import</span> <span class="n">vstack</span> <span class="k">as</span> <span class="n">tab_vstack</span>
+
+
+<div class="viewcode-block" id="TableAccumulator">
+<a class="viewcode-back" href="../../api.html#lvmdap.dap_core.TableAccumulator">[docs]</a>
+<span class="k">class</span><span class="w"> </span><span class="nc">TableAccumulator</span><span class="p">:</span>
+<span class="w">    </span><span class="sd">"""Accumulate Tables while avoiding thousands of tiny column objects.</span>
+
+<span class="sd">    ``append`` accepts one Table (of any number of rows); ``finish`` returns</span>
+<span class="sd">    the final joined Table. No on-disk intermediate or per-column dtype</span>
+<span class="sd">    conversion is performed. Uses Astropy's normal outer-join and metadata</span>
+<span class="sd">    conflict handling. Repeatedly stacking into an ever-growing result is</span>
+<span class="sd">    intentionally avoided: each compact batch is joined only at the end.</span>
+<span class="sd">    """</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">batch_size</span><span class="o">=</span><span class="mi">64</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">metadata_conflicts</span><span class="o">=</span><span class="s2">"warn"</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Initialize the table accumulator and its batch counters.</span>
+
+<span class="sd">        The configured batch size and metadata-conflict behavior control when rows are</span>
+<span class="sd">        combined.</span>
+
+<span class="sd">        Parameters</span>
+<span class="sd">        ----------</span>
+<span class="sd">        batch_size : int</span>
+<span class="sd">            Number of pending tables combined per stack. Defaults to ``64``.</span>
+<span class="sd">        metadata_conflicts : str</span>
+<span class="sd">            Astropy policy for incompatible table metadata. Defaults to ``'warn'``.</span>
+
+<span class="sd">        Raises</span>
+<span class="sd">        ------</span>
+<span class="sd">        ValueError</span>
+<span class="sd">            Reported for ``batch_size must be a positive integer``.</span>
+<span class="sd">        """</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">batch_size</span><span class="p">,</span> <span class="nb">int</span><span class="p">)</span> <span class="ow">or</span> <span class="n">batch_size</span> <span class="o">&lt;</span> <span class="mi">1</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s1">'batch_size must be a positive integer'</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_batch_size</span> <span class="o">=</span> <span class="n">batch_size</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_metadata_conflicts</span> <span class="o">=</span> <span class="n">metadata_conflicts</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_pending</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_chunks</span> <span class="o">=</span> <span class="p">[]</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_nrows</span> <span class="o">=</span> <span class="mi">0</span>
+
+<div class="viewcode-block" id="TableAccumulator.append">
+<a class="viewcode-back" href="../../api.html#lvmdap.dap_core.TableAccumulator.append">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">append</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">table</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Queue a table for batched stacking.</span>
+
+<span class="sd">        Updates the in-memory counters and combines a batch when its threshold is reached.</span>
+
+<span class="sd">        Parameters</span>
+<span class="sd">        ----------</span>
+<span class="sd">        table : astropy.table.Table</span>
+<span class="sd">            Measurement table with one row per spectrum.</span>
+<span class="sd">        """</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_pending</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">table</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_nrows</span> <span class="o">+=</span> <span class="nb">len</span><span class="p">(</span><span class="n">table</span><span class="p">)</span>
+        <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_pending</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_batch_size</span><span class="p">:</span>
+            <span class="c1"># Release the original per-fiber Tables after one compact vstack.</span>
+            <span class="n">chunk</span> <span class="o">=</span> <span class="n">tab_vstack</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_pending</span><span class="p">,</span> <span class="n">join_type</span><span class="o">=</span><span class="s1">'outer'</span><span class="p">,</span> <span class="n">metadata_conflicts</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_metadata_conflicts</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_chunks</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">chunk</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">_pending</span><span class="o">.</span><span class="n">clear</span><span class="p">()</span></div>
+
+
+<div class="viewcode-block" id="TableAccumulator.finish">
+<a class="viewcode-back" href="../../api.html#lvmdap.dap_core.TableAccumulator.finish">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">finish</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+        <span class="c1"># Calling Astropy on the full *sequence of compact chunks*, rather</span>
+        <span class="c1"># than growing a master table at every iteration, avoids O(N^2)</span>
+        <span class="c1"># reallocation. The final stack also handles the last partial batch.</span>
+<span class="w">        </span><span class="sd">"""Return the combined accumulated table.</span>
+
+<span class="sd">        Flushes remaining tables and returns the finished rows using the configured metadata</span>
+<span class="sd">        handling.</span>
+
+<span class="sd">        Returns</span>
+<span class="sd">        -------</span>
+<span class="sd">        astropy.table.Table or None</span>
+<span class="sd">            The batched output table, or None when no rows have been queued.</span>
+<span class="sd">        """</span>
+        <span class="n">result</span> <span class="o">=</span> <span class="n">tab_vstack</span><span class="p">([</span><span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_chunks</span><span class="p">,</span> <span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">_pending</span><span class="p">],</span> <span class="n">join_type</span><span class="o">=</span><span class="s1">'outer'</span><span class="p">,</span> <span class="n">metadata_conflicts</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">_metadata_conflicts</span><span class="p">)</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_pending</span><span class="o">.</span><span class="n">clear</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_chunks</span><span class="o">.</span><span class="n">clear</span><span class="p">()</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_nrows</span> <span class="o">=</span> <span class="mi">0</span>
+        <span class="k">return</span> <span class="n">result</span></div>
+
+
+<div class="viewcode-block" id="TableAccumulator.profile_tables">
+<a class="viewcode-back" href="../../api.html#lvmdap.dap_core.TableAccumulator.profile_tables">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">profile_tables</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Iterate live tables for an opt-in object-overhead checkpoint.</span>
+
+<span class="sd">        The memory profiler visits the accumulator buffers before the final stack releases them.</span>
+
+<span class="sd">        Yields</span>
+<span class="sd">        ------</span>
+<span class="sd">        astropy.table.Table</span>
+<span class="sd">            One retained table or stacked chunk per iteration.</span>
+<span class="sd">        """</span>
+        <span class="k">yield from</span> <span class="bp">self</span><span class="o">.</span><span class="n">_chunks</span>
+        <span class="k">yield from</span> <span class="bp">self</span><span class="o">.</span><span class="n">_pending</span></div>
+
+
+<div class="viewcode-block" id="TableAccumulator.memory_summary">
+<a class="viewcode-back" href="../../api.html#lvmdap.dap_core.TableAccumulator.memory_summary">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">memory_summary</span><span class="p">(</span><span class="bp">self</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Constant-time counters for optional memory diagnostics.</span>
+
+<span class="sd">        Component fitting reports retained table counts without stacking the rows for diagnostics.</span>
+
+<span class="sd">        Returns</span>
+<span class="sd">        -------</span>
+<span class="sd">        dict</span>
+<span class="sd">            Counts of retained rows, compact chunks and pending tables.</span>
+<span class="sd">        """</span>
+        <span class="k">return</span> <span class="p">{</span><span class="s1">'rows'</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_nrows</span><span class="p">,</span> <span class="s1">'chunks'</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_chunks</span><span class="p">),</span>
+                <span class="s1">'pending_tables'</span><span class="p">:</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">_pending</span><span class="p">),</span>
+                <span class="s1">'batch_size'</span><span class="p">:</span> <span class="bp">self</span><span class="o">.</span><span class="n">_batch_size</span><span class="p">}</span></div>
+</div>
+
+</pre></div>
+
+	  </div>
+	</div>
+      </div>
+      
+      
+      <footer>
+  
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>
+      &copy; Copyright 2023–2026, Sebastián F. Sánchez and the SDSS-V LVM Collaboration.
+    </p>
+  </div>
+
+  Built with <a href="http://sphinx-doc.org/">Sphinx</a> using a <a href="https://github.com/jucacrispim/sphinx_pdj_theme">theme</a> provided by <a href="https://poraodojuca.dev">Porão do Juca</a>.
+
+</footer>
+      
+
+      <div class="clearer"></div>
+    </div>
+  </div>
+
+</section>
+
+<nav data-toggle="wy-nav-shift" class="wy-nav-side">
+  <div class="wy-side-nav-search">
+    
+    <a href="../../index.html" class="fa fa-home"> lvmdap </a>
+    
+    
+    <div id="logo-container">
+      <a href="../../index.html">
+	<img src="../../_static/LVMDAP_logo.svg"
+	     style="
+	     width:200px;
+	     height:200px;
+	    "
+	     />
+
+      </a>
+    </div>
+    
+    <div role="search">
+      
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+      
+    </div>
+  </div>
+
+  <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="main navigation">
+    
+
+    
+      
+      
+	  <p class="caption" role="heading"><span class="caption-text">Getting started</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../intro.html">Introduction</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../intro.html#outline-of-the-analysis-version-2-1-x">Outline of the analysis (version 2.1.X)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../intro.html#references">References</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../Installation.html">Installation</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#install-from-source">Install from source</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#check-the-environment">Check the environment</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#stellar-templates">Stellar templates</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#configuration-paths">Configuration paths</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#memory">Memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#next-step">Next step</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../Quickstart.html">Quickstart</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../Quickstart.html#example-1-two-bundled-rss-spectra">Example 1: two bundled RSS spectra</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Quickstart.html#example-2-a-native-lvm-sframe-with-gaia">Example 2: a native LVM SFrame with Gaia</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Quickstart.html#example-3-a-3dcubegen-cube">Example 3: a 3DCubeGen cube</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Pipeline workflow</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../PipelineWorkflow.html">Pipeline workflow: overview</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#velocity-priors-before-the-run">0. Velocity priors (before the run)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#reading-the-input-and-the-mask">1. Reading the input and the mask</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#integrated-spectrum">2. Integrated spectrum</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#stellar-component">3. Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#gas-velocity-prepass">4. Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#emission-lines">5. Emission lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#two-kinematic-components-optional">6. Two kinematic components (optional)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#gaia-foreground-annotation-optional-2-1-4">7. Gaia foreground annotation (optional, 2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#products">8. Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../SetZ.html">Pipeline workflow: lvm-dap-yaml-set-z</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../SetZ.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SetZ.html#procedure">Procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SetZ.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SetZ.html#production-settings">Production settings</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SetZ.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../DapConf.html">Pipeline workflow: lvm-dap-conf</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#stages">Stages</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#threads-and-memory">Threads and memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#reproducibility">Reproducibility</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../LocalRunner.html">Running one exposure: lvm-dap-run (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalRunner.html#steps">Steps</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalRunner.html#pointing-types">Pointing types</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalRunner.html#products">Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../GaiaStarCleaning.html">Gaia star cleaning in the Magellanic Clouds (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../GaiaStarCleaning.html#background">Background</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GaiaStarCleaning.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GaiaStarCleaning.html#method">Method</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GaiaStarCleaning.html#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GaiaStarCleaning.html#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../LocalVolume.html">Local Volume galaxies (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#the-dr20-procedure">The DR20 procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#the-2-1-5-implementation">The 2.1.5 implementation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#differences-from-dr20">Differences from DR20</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#sky-lines">Sky lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../GenOutputModel.html">Pipeline Workflow: lvm-dap-gen-out-mod</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../SimSpecRSP.html">Pipeline Workflow: lvm-dap-sim</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../YAMLConfig.html">YAML configuration</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#rules">Rules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#paths-and-files">Paths and files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#input-and-output">Input and output</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#stellar-component">Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#integrated-spectrum-and-systemic-velocity">Integrated spectrum and systemic velocity</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#gas-velocity-prepass">Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#emission-line-estimators">Emission-line estimators</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#two-kinematic-components">Two kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#gaia-dr4-foreground-2-1-4">Gaia DR4 foreground (2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#gaia-star-cleaning-2-1-5-magellanic-clouds-only">Gaia star cleaning (2.1.5, Magellanic Clouds only)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#cubes">Cubes</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../InputFormat.html">Input RSS File Format</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#required-extensions">Required Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#optional-extensions">Optional Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#primary-hdu-header-keywords">Primary HDU Header Keywords</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#minimal-valid-file">Minimal Valid File</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#supported-input-formats">Supported Input Formats</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#heliocentric-correction">Heliocentric correction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#generic-rss-in-rss">Generic RSS (<code class="docutils literal notranslate"><span class="pre">--in_rss</span></code>)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#dcubegen-cubes-in-cube">3DCubeGen cubes (<code class="docutils literal notranslate"><span class="pre">--in-cube</span></code>)</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../Products.html">Data products</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#output-profiles">Output profiles</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#kinematic-components">Kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#the-dap-file">The DAP file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#the-model-file">The MODEL file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#integrated-averaged-and-cube-products">Integrated, averaged and cube products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#reading-the-products">Reading the products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#the-info-extension">The INFO extension</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../CLI.html">Command-line programs</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#products-and-models">Products and models</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#cubes-and-other-instruments">Cubes and other instruments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#earlier-versions">Earlier versions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#viewers">Viewers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#removed-in-2-1-5">Removed in 2.1.5</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../DirectoryStructure.html">Directory structure</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../api.html">API Reference</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#core-modules">Core modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#utilities">Utilities</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#i-o">I/O</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#version-2-modules">Version 2 modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#additional-modules">Additional modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#command-line-modules">Command-line modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#archival-scripts">Archival scripts</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../CHANGELOG.html">Changelog</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id1">2.1.5 (2026-12-14)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id2">2.1.4 (2026-12-12)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id3">2.1.3</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id4">2.1.0 – 2.1.2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#and-the-changes-leading-to-2-1">2.0.1 and the changes leading to 2.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id5">1.2.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id6">1.1.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id7">1.0.0</a></li>
+</ul>
+</li>
+</ul>
+
+      
+    
+  
+  
+  
+  
+  
+  
+  
+  
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+  
+
+  </div>
+
+  &nbsp;
+</nav>
+
+  </body>
+</html>

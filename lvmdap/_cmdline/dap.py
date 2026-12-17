@@ -2369,6 +2369,7 @@ def _run_dap_yaml(cmd_args):
                 match[1] for field in tab_DAP.colnames
                 if (match := re.fullmatch(r'flux_.*_best_(C[0-9]{2})', field))
             })
+            bin_size = hdr_0.get('BINNED', 1) or 1
             halpha_fields = [f'flux_Halpha_6562.85_best_{component}'
                              for component in components]
             for field in (*halpha_fields, 'med_flux_st'):
@@ -2377,7 +2378,7 @@ def _run_dap_yaml(cmd_args):
                     continue
                 try:
                     map_plot_DAP(
-                        tab_DAP, line=field, vmin=0, vmax=0, title=None,
+                        tab_DAP, line=field, bin_size=bin_size, vmin=0, vmax=0, title=None,
                         filename=f'{args.label}_{field}', cmap='plasma',
                         fsize=8, figs_dir=args.output_path,
                         fig_type=out_plot_format, gamma=0.3)
@@ -2394,7 +2395,7 @@ def _run_dap_yaml(cmd_args):
                 try:
                     map_plot_DAP_rgb(
                         tab_DAP,
-                        rgb_key=rgb_keys,
+                        rgb_key=rgb_keys, bin_size=bin_size,
                         rgb_scale=(1, 1, 6),
                         vmin=0, vmax=0.0,
                         titles=('[NII]', r'H$\alpha$', '[OIII]'),

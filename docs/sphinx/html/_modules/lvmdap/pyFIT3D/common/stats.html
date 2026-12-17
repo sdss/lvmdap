@@ -1,0 +1,736 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="../../../../">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>lvmdap.pyFIT3D.common.stats &#8212; lvmdap 2.1.5+nspline documentation</title>
+      <link rel="stylesheet" type="text/css" href="../../../../_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="../../../../_static/css/pdj.css?v=4abe0d83" />
+
+<link rel="stylesheet" href="../../../../_static/css/darker.css" type="text/css"
+      media="(prefers-color-scheme: dark)"/>
+    <link href='https://fonts.googleapis.com/css?family=Lato:400,700,400italic,700italic|Roboto+Slab:400,700|Inconsolata:400,700' rel='stylesheet' type='text/css'/>
+    <script src="../../../../_static/documentation_options.js?v=ace34212"></script>
+    <script src="../../../../_static/doctools.js?v=9bcbadda"></script>
+    <script src="../../../../_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="../../../../_static/js/pdj.js"></script>
+
+    <script type="module" src="../../../../_static/js/dark-mode-toggle.js"></script>
+    <link rel="icon" href="../../../../_static/LVMDAP_logo.ico"/>
+    <link rel="index" title="Index" href="../../../../genindex.html" />
+    <link rel="search" title="Search" href="../../../../search.html" /> 
+  </head>  <body class="wy-body-for-nav" role="document"> 
+<div class="menu-overlay"></div>
+<section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+
+  <nav class="wy-nav-top" id="barra-mobile" role="navigation" aria-label="top navigation">
+    <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+    <a href="#">lvmdap </a>
+  </nav>
+
+  <div class="wy-nav-content">
+    <div class="fundo-claro">
+    </div>
+    <div class="fundo-escuro">
+    </div>
+
+    <div class="rst-content">
+      <div role="navigation" aria-label="breadcrumbs navigation">
+      </div>
+      <div class="">
+
+	
+	<div id="content" class="hfeed entry-container hentry">
+      	  <div id="dark-mode-toggle-container">
+	    <dark-mode-toggle appearance="toggle" class="slider" dark="" light="">
+	    </dark-mode-toggle>
+	  </div>
+	  <div role="main">
+  <h1>Source code for lvmdap.pyFIT3D.common.stats</h1><div class="highlight"><pre>
+<span></span><span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">copy</span><span class="w"> </span><span class="kn">import</span> <span class="n">deepcopy</span> <span class="k">as</span> <span class="n">copy</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">scipy.signal</span><span class="w"> </span><span class="kn">import</span> <span class="n">medfilt</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">scipy.ndimage</span><span class="w"> </span><span class="kn">import</span> <span class="n">convolve1d</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">scipy.interpolate</span><span class="w"> </span><span class="kn">import</span> <span class="n">interp1d</span>
+
+<span class="c1"># local imports</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">print_verbose</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.constants</span><span class="w"> </span><span class="kn">import</span> <span class="n">__c__</span><span class="p">,</span> <span class="n">__shift_convolve_lnwl_frac__</span><span class="p">,</span> <span class="n">__sigma_to_FWHM__</span>
+
+<span class="n">_STATS_POS</span> <span class="o">=</span> <span class="p">{</span>
+    <span class="s1">'mean'</span><span class="p">:</span> <span class="mi">0</span><span class="p">,</span>
+    <span class="s1">'pRMS'</span><span class="p">:</span> <span class="mi">1</span><span class="p">,</span>
+    <span class="s1">'median'</span><span class="p">:</span> <span class="mi">2</span><span class="p">,</span>
+    <span class="s1">'min'</span><span class="p">:</span> <span class="mi">3</span><span class="p">,</span>
+    <span class="s1">'max'</span><span class="p">:</span> <span class="mi">4</span><span class="p">,</span>
+    <span class="s1">'adev'</span><span class="p">:</span> <span class="mi">5</span><span class="p">,</span>
+    <span class="s1">'RMS'</span><span class="p">:</span> <span class="mi">6</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">pdl_stats</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">ddof</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">bad</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">):</span>
+    <span class="c1"># should return ($mean,$prms,$median,$min,$max,$adev,$rms)</span>
+    <span class="c1"># MEAN = sum (x)/ N</span>
+    <span class="c1"># PRMS = sqrt( sum( (x-mean(x))^2 )/(N-1))</span>
+    <span class="c1"># AADEV = sum( abs(x-mean(x)) )/N</span>
+    <span class="c1"># RMS = sqrt(sum( (x-mean(x))^2 )/N)</span>
+    <span class="p">[</span><span class="n">xmean</span><span class="p">,</span> <span class="n">xpRMS</span><span class="p">,</span> <span class="n">xmedian</span><span class="p">,</span> <span class="n">xmin</span><span class="p">,</span> <span class="n">xmax</span><span class="p">,</span> <span class="n">xadev</span><span class="p">,</span> <span class="n">xRMS</span><span class="p">]</span> <span class="o">=</span> <span class="p">[</span><span class="n">bad</span><span class="p">]</span><span class="o">*</span><span class="mi">7</span>
+    <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">x</span><span class="p">)</span><span class="o">.</span><span class="n">any</span><span class="p">():</span>
+        <span class="n">x</span> <span class="o">=</span> <span class="n">x</span><span class="p">[</span><span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">x</span><span class="p">)]</span>
+        <span class="n">N</span> <span class="o">=</span> <span class="n">x</span><span class="o">.</span><span class="n">size</span>
+        <span class="n">Np</span> <span class="o">=</span> <span class="n">N</span> <span class="o">-</span> <span class="n">ddof</span>
+        <span class="n">xmean</span> <span class="o">=</span> <span class="n">x</span><span class="o">.</span><span class="n">mean</span><span class="p">()</span>
+        <span class="n">d</span> <span class="o">=</span> <span class="n">x</span><span class="o">-</span><span class="n">xmean</span>
+        <span class="n">sdd</span> <span class="o">=</span> <span class="p">(</span><span class="n">d</span><span class="o">**</span><span class="mi">2</span><span class="p">)</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
+        <span class="n">xRMS</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">sdd</span><span class="o">/</span><span class="n">N</span><span class="p">)</span>
+        <span class="n">xpRMS</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">sdd</span><span class="o">/</span><span class="n">Np</span><span class="p">)</span>
+        <span class="n">xmedian</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">median</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
+        <span class="n">xmin</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">min</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
+        <span class="n">xmax</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
+        <span class="n">xadev</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">d</span><span class="p">))</span><span class="o">/</span><span class="n">N</span>
+    <span class="k">return</span> <span class="p">[</span><span class="n">xmean</span><span class="p">,</span> <span class="n">xpRMS</span><span class="p">,</span> <span class="n">xmedian</span><span class="p">,</span> <span class="n">xmin</span><span class="p">,</span> <span class="n">xmax</span><span class="p">,</span> <span class="n">xadev</span><span class="p">,</span> <span class="n">xRMS</span><span class="p">]</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">WLS_invmat</span><span class="p">(</span><span class="n">y_obs</span><span class="p">,</span> <span class="n">y_mod__m</span><span class="p">,</span> <span class="n">dy</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    Fit `y_obs` with linear combination of `y_mod__m` using Weighted</span>
+<span class="sd">    Least Squares (WLS). An error `dy` (e.g. 1/sigma^2) could be set.</span>
+
+<span class="sd">    TODO: Math stuff...</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    y_obs : array like</span>
+<span class="sd">        Data to be fitted.</span>
+<span class="sd">    y_mod__m : array like</span>
+<span class="sd">        Set of models to fit `y_obs`.</span>
+<span class="sd">    dy : array like, optional</span>
+<span class="sd">        Error of `y_obs`. Default is None.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    array like</span>
+<span class="sd">        Best model of `y_obs`.</span>
+<span class="sd">    array like</span>
+<span class="sd">        Best coefficients of `y_mod__m`.</span>
+<span class="sd">    """</span>
+    <span class="n">A</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">y_mod__m</span><span class="p">)</span>
+    <span class="n">y_obs_mean</span> <span class="o">=</span> <span class="n">y_obs</span><span class="o">.</span><span class="n">mean</span><span class="p">()</span>
+    <span class="n">B</span> <span class="o">=</span> <span class="n">y_obs</span><span class="o">/</span><span class="n">y_obs_mean</span>
+    <span class="c1"># from sklearn.linear_model import LinearRegression</span>
+    <span class="c1"># WLS = LinearRegression()</span>
+    <span class="c1"># print(A.T, B.shape, dy.shape)</span>
+    <span class="c1"># WLS.fit(A.T, B, sample_weight=dy)</span>
+    <span class="c1"># coeffs = WLS.coef_[0]*y_obs_mean</span>
+    <span class="c1"># return A*coeffs, coeffs</span>
+    <span class="c1"># XXX: This function tries to bypass the Singular Matrix</span>
+    <span class="c1"># problem inverting the matrix using pinv which computes</span>
+    <span class="c1"># the (Moore-Penrose) pseudo-inverse of a matrix</span>
+    <span class="k">if</span> <span class="n">dy</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+<span class="c1">#        AwAT = np.dot(A, np.diag(dy).dot(A.T))</span>
+        <span class="n">AwAT</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">A</span><span class="p">,</span> <span class="n">A</span><span class="o">.</span><span class="n">T</span><span class="o">*</span><span class="n">dy</span><span class="p">[:,</span><span class="kc">None</span><span class="p">])</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">AwAT_inv</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">inv</span><span class="p">(</span><span class="n">AwAT</span><span class="p">)</span>
+        <span class="k">except</span> <span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">LinAlgError</span><span class="p">:</span>
+            <span class="n">AwAT_inv</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">pinv</span><span class="p">(</span><span class="n">AwAT</span><span class="p">)</span>
+<span class="c1">#        AwB = A.dot(np.diag(dy).dot(B))</span>
+        <span class="n">AwB</span> <span class="o">=</span> <span class="n">A</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">B</span><span class="o">*</span><span class="n">dy</span><span class="p">)</span>
+        <span class="n">p</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">AwAT_inv</span><span class="p">,</span> <span class="n">AwB</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">AAT</span> <span class="o">=</span> <span class="n">A</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">A</span><span class="o">.</span><span class="n">T</span><span class="p">)</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="n">AAT_inv</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">inv</span><span class="p">(</span><span class="n">AAT</span><span class="p">)</span>
+        <span class="k">except</span> <span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">LinAlgError</span><span class="p">:</span>
+            <span class="n">AAT_inv</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">pinv</span><span class="p">(</span><span class="n">AAT</span><span class="p">)</span>
+        <span class="n">p</span> <span class="o">=</span> <span class="n">AAT_inv</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">A</span><span class="p">)</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">B</span><span class="p">)</span>
+    <span class="n">p</span> <span class="o">*=</span> <span class="n">y_obs_mean</span>
+    <span class="k">return</span> <span class="n">A</span><span class="o">.</span><span class="n">T</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">p</span><span class="p">),</span> <span class="n">p</span>
+
+<span class="c1"># Hector median_filter copy of SFS median_filter in perl</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">median_filter</span><span class="p">(</span><span class="n">box</span><span class="p">,</span> <span class="n">x</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">""" Apply a median filter to `x` with box size `box`.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    box: int</span>
+<span class="sd">        Box size of the median filter.</span>
+<span class="sd">    x: array like</span>
+<span class="sd">        Array to be filtered.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    array like</span>
+<span class="sd">        `x` input array filtered</span>
+<span class="sd">    """</span>
+    <span class="n">x</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
+    <span class="n">box_size</span> <span class="o">=</span> <span class="mi">2</span><span class="o">*</span><span class="n">box</span>
+    <span class="n">box_size</span> <span class="o">=</span> <span class="n">round_up_to_odd</span><span class="p">(</span><span class="n">box_size</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">box_size</span> <span class="o">&gt;=</span> <span class="n">x</span><span class="o">.</span><span class="n">size</span><span class="p">:</span>
+        <span class="n">print_verbose</span><span class="p">(</span><span class="sa">f</span><span class="s1">'[median_filter]: box_size (</span><span class="si">{</span><span class="n">box_size</span><span class="si">}</span><span class="s1">) greater than x.size (</span><span class="si">{</span><span class="n">x</span><span class="o">.</span><span class="n">size</span><span class="si">}</span><span class="s1">).'</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">x</span>
+    <span class="n">val</span> <span class="o">=</span> <span class="n">copy</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">box</span><span class="p">,</span> <span class="n">val</span><span class="o">.</span><span class="n">size</span> <span class="o">-</span> <span class="n">box</span><span class="p">):</span>
+        <span class="n">val</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">median</span><span class="p">([</span><span class="n">x</span><span class="p">[</span><span class="n">i</span> <span class="o">-</span> <span class="n">box</span> <span class="o">+</span> <span class="n">j</span><span class="p">]</span> <span class="k">for</span> <span class="n">j</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">2</span><span class="o">*</span><span class="n">box</span><span class="p">)])</span>
+    <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">box</span><span class="p">):</span>
+        <span class="n">val</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">median</span><span class="p">([</span><span class="n">x</span><span class="p">[</span><span class="n">j</span><span class="p">]</span> <span class="k">for</span> <span class="n">j</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">2</span><span class="o">*</span><span class="n">i</span><span class="p">)])</span>
+    <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">val</span><span class="o">.</span><span class="n">size</span> <span class="o">-</span> <span class="n">box</span><span class="p">,</span> <span class="n">val</span><span class="o">.</span><span class="n">size</span> <span class="o">-</span> <span class="mi">1</span><span class="p">):</span>
+        <span class="n">val</span><span class="p">[</span><span class="n">i</span><span class="p">]</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">median</span><span class="p">([</span><span class="n">x</span><span class="p">[</span><span class="n">i</span> <span class="o">-</span> <span class="p">(</span><span class="n">val</span><span class="o">.</span><span class="n">size</span> <span class="o">-</span> <span class="n">i</span><span class="p">)</span> <span class="o">+</span> <span class="n">j</span><span class="p">]</span> <span class="k">for</span> <span class="n">j</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">2</span><span class="o">*</span><span class="p">(</span><span class="n">val</span><span class="o">.</span><span class="n">size</span> <span class="o">-</span> <span class="n">i</span><span class="p">))])</span>
+    <span class="k">return</span> <span class="n">val</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">round_up_to_odd</span><span class="p">(</span><span class="n">n</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">""" Rounds up `n` to the next odd integer.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    n : float</span>
+<span class="sd">        A number to be rounded to the next odd integer.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    int</span>
+<span class="sd">        `n` rounded to the next odd integer.</span>
+<span class="sd">    """</span>
+    <span class="n">n</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">ceil</span><span class="p">(</span><span class="n">n</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">n</span> <span class="o">+</span> <span class="mi">1</span> <span class="k">if</span> <span class="n">n</span> <span class="o">%</span> <span class="mi">2</span> <span class="o">==</span> <span class="mi">0</span> <span class="k">else</span> <span class="n">n</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">smooth_ratio</span><span class="p">(</span><span class="n">flux_ratio</span><span class="p">,</span> <span class="n">sigma</span><span class="p">,</span> <span class="n">kernel_size_factor</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">""" Create a smooth factor using the ratio r = `flux_a`/`flux_b`</span>
+<span class="sd">    through a median filter.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    flux_ratio : array like</span>
+<span class="sd">        The flux_ratio which will be passed through a median_filter</span>
+<span class="sd">    sigma : float</span>
+<span class="sd">        Sigma in angstroms.</span>
+<span class="sd">    kernel_size_factor : float</span>
+<span class="sd">        Will define, together with `sigma`, the kernel_size.</span>
+
+<span class="sd">        kernel_size = next odd integer from int(kernel_size_factor * sigma)</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    array like</span>
+<span class="sd">        The smooth ratio.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="n">sigma</span> <span class="o">&lt;</span> <span class="mi">1</span><span class="p">:</span>
+        <span class="n">sigma</span> <span class="o">=</span> <span class="mi">1</span>
+
+    <span class="k">if</span> <span class="n">kernel_size_factor</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">kernel_size_factor</span> <span class="o">=</span> <span class="mi">7</span><span class="o">*</span><span class="n">__sigma_to_FWHM__</span>
+
+    <span class="c1"># setbadtoval(1)</span>
+    <span class="n">flux_ratio</span><span class="p">[</span><span class="o">~</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">flux_ratio</span><span class="p">))]</span> <span class="o">=</span> <span class="mi">1</span>
+
+    <span class="n">kernel_size</span> <span class="o">=</span> <span class="n">round_up_to_odd</span><span class="p">(</span><span class="nb">int</span><span class="p">(</span><span class="n">kernel_size_factor</span><span class="o">*</span><span class="n">sigma</span><span class="p">))</span>
+    <span class="c1"># return median_filter(kernel_size, flux_ratio)</span>
+    <span class="n">sm_ratio</span> <span class="o">=</span> <span class="n">median_filter</span><span class="p">(</span><span class="n">kernel_size</span><span class="p">,</span> <span class="n">flux_ratio</span><span class="p">)</span>
+    <span class="c1"># if (sm_ratio == flux_ratio).all():</span>
+    <span class="c1">#     sm_ratio = np.ones_like(flux_ratio)</span>
+    <span class="n">sm_ratio</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">clip</span><span class="p">(</span><span class="n">sm_ratio</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+    <span class="c1"># sm_ratio = np.clip(sm_ratio, 0, 1)</span>
+    <span class="n">sm_ratio</span><span class="p">[</span><span class="o">~</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">sm_ratio</span><span class="p">))]</span> <span class="o">=</span> <span class="mi">1</span>
+    <span class="k">return</span> <span class="n">sm_ratio</span>
+    <span class="c1"># return medfilt(flux_ratio, kernel_size)</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">convolve_sigma</span><span class="p">(</span><span class="n">flux</span><span class="p">,</span> <span class="n">sigma</span><span class="p">,</span> <span class="n">side_box</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    Convolves `flux` using a Gaussian-kernel with standard deviation `sigma`.</span>
+<span class="sd">    The kernel have dimension 2*`side_box` + 1.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    flux : array like</span>
+<span class="sd">        Spectrum to be convolved.</span>
+<span class="sd">    sigma : float</span>
+<span class="sd">        Sigma of the Gaussian-kernel.</span>
+<span class="sd">    N_side: float</span>
+<span class="sd">        Will define the range size of the Gaussian-kernel.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    array like</span>
+<span class="sd">        Convolved `flux` by the weights defined by the Gaussian-kernel.</span>
+<span class="sd">    """</span>
+    <span class="n">kernel_function</span> <span class="o">=</span> <span class="k">lambda</span> <span class="n">x</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="o">-</span><span class="mf">0.5</span><span class="o">*</span><span class="p">(((</span><span class="n">x</span> <span class="o">-</span> <span class="n">side_box</span><span class="p">)</span><span class="o">/</span><span class="n">sigma</span><span class="p">)</span><span class="o">**</span><span class="mi">2</span><span class="p">))</span>
+    <span class="n">N</span> <span class="o">=</span> <span class="mi">2</span><span class="o">*</span><span class="n">side_box</span> <span class="o">+</span> <span class="mi">1</span>
+    <span class="n">kernel</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="nb">list</span><span class="p">(</span><span class="nb">map</span><span class="p">(</span><span class="n">kernel_function</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">N</span><span class="p">))))</span>
+    <span class="n">norm</span> <span class="o">=</span> <span class="n">kernel</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
+    <span class="n">kernel</span> <span class="o">=</span> <span class="n">kernel</span><span class="o">/</span><span class="n">norm</span>
+    <span class="n">flux_pad</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">pad</span><span class="p">(</span><span class="n">flux</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">kernel</span><span class="p">),</span> <span class="n">mode</span><span class="o">=</span><span class="s1">'edge'</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">convolve</span><span class="p">(</span><span class="n">flux_pad</span><span class="p">,</span> <span class="n">kernel</span><span class="p">,</span> <span class="n">mode</span><span class="o">=</span><span class="s1">'same'</span><span class="p">)[</span><span class="nb">len</span><span class="p">(</span><span class="n">kernel</span><span class="p">):</span><span class="o">-</span><span class="nb">len</span><span class="p">(</span><span class="n">kernel</span><span class="p">)]</span>
+    <span class="c1">#return convolve1d(flux, kernel, mode='nearest')</span>
+
+<div class="viewcode-block" id="shift_convolve">
+<a class="viewcode-back" href="../../../../api.html#lvmdap.dap_core.shift_convolve">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">shift_convolve</span><span class="p">(</span><span class="n">wave_obs</span><span class="p">,</span> <span class="n">wave_in</span><span class="p">,</span> <span class="n">flux_in</span><span class="p">,</span> <span class="n">redshift</span><span class="p">,</span> <span class="n">sigma</span><span class="p">,</span> <span class="n">sigma_inst</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    Shift and convolve spectrum.</span>
+
+<span class="sd">    Shift the spectrum `flux_in` at `wave_obs` wavelenghts to `wave_in`</span>
+<span class="sd">    corrected in redshift. Also convolves the spectrum to `sigma` +</span>
+<span class="sd">    `sigma_inst`. If `sigma_inst` is None, the shift + convolution of</span>
+<span class="sd">    `flux_in` is simplier and faster.</span>
+
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    wave_obs : array like</span>
+<span class="sd">        Observed wavelenghts.</span>
+
+<span class="sd">    wave_in : array like</span>
+<span class="sd">        Input wavelengts of SSP models at observed frame.</span>
+
+<span class="sd">    flux_in : array like</span>
+<span class="sd">        Flux in `wave_obs` wavelenghts.</span>
+
+<span class="sd">    redshift : float</span>
+<span class="sd">        Input redshift.</span>
+
+<span class="sd">    sigma : float</span>
+<span class="sd">        Velocity dispersion of data in km/s.</span>
+
+<span class="sd">    sigma_inst : float, optional</span>
+<span class="sd">        Instrumental velocity dispersion in Angstrom.</span>
+<span class="sd">        Defaults to None.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    array like</span>
+<span class="sd">        The `flux_in` convolved by `sigma` + `sigma_int` and</span>
+<span class="sd">        shifted (interpoled) to `wave_in` wavelenghts.</span>
+
+<span class="sd">    See also</span>
+<span class="sd">    --------</span>
+<span class="sd">    `pyFIT3D.common.stats.convolve_sigma`, `scipy.interpolate.interp1d`</span>
+<span class="sd">    """</span>
+
+
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">conv_interp</span><span class="p">(</span><span class="n">w_out</span><span class="p">,</span> <span class="n">w_in</span><span class="p">,</span> <span class="n">f_in</span><span class="p">,</span> <span class="n">sigma</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">box</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">conv</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
+        <span class="n">f</span> <span class="o">=</span> <span class="n">interp1d</span><span class="p">(</span>
+            <span class="n">w_in</span><span class="p">,</span>
+            <span class="n">convolve_sigma</span><span class="p">(</span><span class="n">f_in</span><span class="p">,</span> <span class="n">sigma</span><span class="p">,</span> <span class="mi">3</span> <span class="k">if</span> <span class="n">box</span> <span class="o">&lt;</span> <span class="mi">3</span> <span class="k">else</span> <span class="n">box</span><span class="p">)</span> <span class="k">if</span> <span class="n">conv</span> <span class="k">else</span> <span class="n">f_in</span><span class="p">,</span>
+            <span class="n">assume_sorted</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">kind</span><span class="o">=</span><span class="s1">'linear'</span><span class="p">,</span> <span class="n">bounds_error</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">fill_value</span><span class="o">=</span><span class="s1">'extrapolate'</span>
+        <span class="p">)</span>
+        <span class="k">return</span> <span class="n">f</span><span class="p">(</span><span class="n">w_out</span><span class="p">)</span>
+
+    <span class="c1"># bring everything to the observed frame</span>
+    <span class="n">wave_in_of</span> <span class="o">=</span> <span class="n">wave_in</span><span class="o">*</span><span class="p">(</span><span class="mi">1</span> <span class="o">+</span> <span class="n">redshift</span><span class="p">)</span>
+    <span class="n">dpix_ini</span> <span class="o">=</span> <span class="n">wave_in_of</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="n">wave_in_of</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="c1"># in the case that the instrumental sigma is not avaible,</span>
+    <span class="c1"># the shift+convolution process is simplier.</span>
+    <span class="k">if</span> <span class="n">sigma_inst</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">rsigma</span> <span class="o">=</span> <span class="n">sigma</span><span class="o">/</span><span class="n">dpix_ini</span>
+        <span class="k">return</span> <span class="n">conv_interp</span><span class="p">(</span><span class="n">wave_obs</span><span class="p">,</span> <span class="n">wave_in_of</span><span class="p">,</span> <span class="n">flux_in</span><span class="p">,</span> <span class="n">rsigma</span><span class="p">,</span> <span class="nb">int</span><span class="p">(</span><span class="mi">3</span><span class="o">*</span><span class="n">rsigma</span><span class="p">))</span>
+
+    <span class="c1">#dpix = dpix_ini/(1 + np.random.rand())</span>
+    <span class="n">dpix</span> <span class="o">=</span> <span class="n">dpix_ini</span>
+    <span class="c1"># interpolate flux_in to the new wavelenghts.</span>
+    <span class="c1"># SFS 260827</span>
+    <span class="c1"># Added dpix offset to avoid edge effects in the convolution</span>
+    <span class="n">w_min</span> <span class="o">=</span> <span class="n">wave_in_of</span><span class="o">.</span><span class="n">min</span><span class="p">()</span>
+    <span class="n">w_max</span> <span class="o">=</span> <span class="n">wave_in_of</span><span class="o">.</span><span class="n">max</span><span class="p">()</span>
+    <span class="n">N_sub</span> <span class="o">=</span> <span class="p">(</span><span class="n">w_max</span> <span class="o">-</span> <span class="n">w_min</span><span class="p">)</span><span class="o">/</span><span class="n">dpix</span>
+    <span class="c1">#</span>
+    <span class="c1"># SFS: Modified to avoid dpix offset in all velocities</span>
+    <span class="c1">#     wave = w_min  + dpix*np.arange(N_sub)</span>
+    <span class="n">wave</span> <span class="o">=</span> <span class="n">w_min</span> <span class="o">+</span> <span class="n">dpix</span><span class="o">*</span><span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">N_sub</span><span class="p">)</span>
+    <span class="c1"># resample wave in ln(wavelenght)</span>
+    <span class="n">ln_wave</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="n">wave</span><span class="p">)</span>
+    <span class="c1"># interpolation factor</span>
+    <span class="n">f_fine</span> <span class="o">=</span> <span class="n">__shift_convolve_lnwl_frac__</span>
+    <span class="n">ln_dpix</span> <span class="o">=</span> <span class="p">(</span><span class="n">ln_wave</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">-</span> <span class="n">ln_wave</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span><span class="o">/</span><span class="n">f_fine</span>
+    <span class="n">ln_w_min</span> <span class="o">=</span> <span class="n">ln_wave</span><span class="o">.</span><span class="n">min</span><span class="p">()</span>
+    <span class="n">ln_w_max</span> <span class="o">=</span> <span class="n">ln_wave</span><span class="o">.</span><span class="n">max</span><span class="p">()</span>
+    <span class="n">N_ln_wave</span> <span class="o">=</span> <span class="p">(</span><span class="n">ln_w_max</span> <span class="o">-</span> <span class="n">ln_w_min</span><span class="p">)</span><span class="o">/</span><span class="n">ln_dpix</span>
+    <span class="n">new_ln_wave</span> <span class="o">=</span> <span class="n">ln_w_min</span> <span class="o">+</span> <span class="n">ln_dpix</span><span class="o">*</span><span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">N_ln_wave</span><span class="p">)</span>
+    <span class="c1"># instrumental resolution in pixels</span>
+    <span class="n">rsigma_inst</span> <span class="o">=</span> <span class="n">sigma_inst</span><span class="o">/</span><span class="n">dpix</span>
+    <span class="n">new_wave_inst</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">new_ln_wave</span><span class="p">)</span>
+    <span class="c1">#########################################</span>
+    <span class="c1"># Shift + convolve sigma_inst and sigma #</span>
+    <span class="c1">#########################################</span>
+    <span class="c1"># interpolated and sigma_inst convolved flux_in convolved to sigma    </span>
+    <span class="k">return</span> <span class="n">conv_interp</span><span class="p">(</span>
+            <span class="n">w_out</span><span class="o">=</span><span class="n">wave_obs</span><span class="p">,</span> <span class="n">w_in</span><span class="o">=</span><span class="n">new_wave_inst</span><span class="p">,</span>
+
+            <span class="c1"># interpolated flux_in convolved to sigma_inst.</span>
+            <span class="n">f_in</span><span class="o">=</span><span class="n">conv_interp</span><span class="p">(</span>
+                <span class="n">w_out</span><span class="o">=</span><span class="n">new_wave_inst</span><span class="p">,</span> <span class="n">w_in</span><span class="o">=</span><span class="n">wave</span><span class="p">,</span>
+
+                <span class="c1"># interpolate flux_in to the new wavelenghts.</span>
+                <span class="n">f_in</span><span class="o">=</span><span class="n">conv_interp</span><span class="p">(</span><span class="n">w_out</span><span class="o">=</span><span class="n">wave</span><span class="p">,</span> <span class="n">w_in</span><span class="o">=</span><span class="n">wave_in_of</span><span class="p">,</span> <span class="n">f_in</span><span class="o">=</span><span class="n">flux_in</span><span class="p">,</span> <span class="n">conv</span><span class="o">=</span><span class="kc">False</span><span class="p">),</span>
+
+                <span class="n">sigma</span><span class="o">=</span><span class="n">rsigma_inst</span><span class="p">,</span> <span class="n">box</span><span class="o">=</span><span class="nb">int</span><span class="p">(</span><span class="mi">6</span><span class="o">*</span><span class="n">rsigma_inst</span><span class="p">),</span> <span class="n">conv</span><span class="o">=</span><span class="p">(</span><span class="n">rsigma_inst</span> <span class="o">&gt;</span> <span class="mf">0.5</span><span class="p">)</span>
+            <span class="p">),</span>
+
+            <span class="n">sigma</span><span class="o">=</span><span class="p">((</span><span class="mi">1</span> <span class="k">if</span> <span class="n">sigma</span> <span class="o">==</span> <span class="mi">0</span> <span class="k">else</span> <span class="n">sigma</span><span class="p">)</span><span class="o">/</span><span class="n">__c__</span><span class="p">)</span><span class="o">/</span><span class="n">ln_dpix</span><span class="p">,</span>
+            <span class="n">box</span><span class="o">=</span><span class="nb">int</span><span class="p">(</span><span class="mi">5</span><span class="o">*</span><span class="p">(</span><span class="mi">500</span><span class="o">/</span><span class="n">__c__</span><span class="p">)</span><span class="o">/</span><span class="n">ln_dpix</span><span class="p">),</span> <span class="n">conv</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+        <span class="p">)</span></div>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">calc_chi_sq</span><span class="p">(</span><span class="n">f_obs</span><span class="p">,</span> <span class="n">f_mod</span><span class="p">,</span> <span class="n">ef_obs</span><span class="p">,</span> <span class="n">ddof</span><span class="o">=</span><span class="mi">0</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    Calculates the Chi Square of a fitted model.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    f_obs : array like</span>
+<span class="sd">        Observed spectrum</span>
+<span class="sd">    f_mod : array like</span>
+<span class="sd">        Modeled spectrum</span>
+<span class="sd">    ef_obs : array like</span>
+<span class="sd">        Error of observed spectrum.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    float</span>
+<span class="sd">        The Chi Square of the fit.</span>
+<span class="sd">    int</span>
+<span class="sd">        The number of observations.</span>
+<span class="sd">    """</span>
+    <span class="n">mask</span> <span class="o">=</span> <span class="n">ef_obs</span> <span class="o">!=</span> <span class="mi">0</span>
+    <span class="n">N_obs</span> <span class="o">=</span> <span class="n">mask</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
+    <span class="n">chi</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">divide</span><span class="p">(</span>
+        <span class="n">f_obs</span> <span class="o">-</span> <span class="n">f_mod</span><span class="p">,</span> <span class="n">ef_obs</span><span class="p">,</span>
+        <span class="n">where</span><span class="o">=</span><span class="n">mask</span><span class="p">,</span>
+        <span class="n">out</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">f_obs</span><span class="p">)</span>
+    <span class="p">)</span>
+    <span class="n">chi_sq</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">chi</span><span class="o">**</span><span class="mi">2</span><span class="p">)</span>
+    <span class="n">chi_sq_red</span> <span class="o">=</span> <span class="p">((</span><span class="n">chi_sq</span> <span class="o">/</span> <span class="p">(</span><span class="n">N_obs</span> <span class="o">-</span> <span class="n">ddof</span><span class="p">))</span> <span class="k">if</span> <span class="n">N_obs</span> <span class="o">-</span> <span class="n">ddof</span> <span class="o">&gt;</span> <span class="mi">0</span> <span class="k">else</span> <span class="n">chi_sq</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">chi_sq_red</span><span class="p">,</span> <span class="n">N_obs</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">hyperbolic_fit_par</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">y</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    Calculates the parameter `x` considering `y` with an hyperbolic model function fit.</span>
+<span class="sd">    This function assumes that the three last values of x and y are forming an hyperbole.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    x : array like</span>
+<span class="sd">        The x values.</span>
+<span class="sd">    y : array like</span>
+<span class="sd">        The y(x) values.</span>
+<span class="sd">    verbose : bool, optional</span>
+<span class="sd">        Print output errors. Default is False.</span>
+<span class="sd">    """</span>
+    <span class="n">par</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">error_par</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">y</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">2</span><span class="p">:</span>
+        <span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">,</span> <span class="n">c</span> <span class="o">=</span> <span class="n">x</span><span class="p">[</span><span class="o">-</span><span class="mi">3</span><span class="p">:]</span>
+        <span class="n">fa</span><span class="p">,</span> <span class="n">fb</span><span class="p">,</span> <span class="n">fc</span> <span class="o">=</span> <span class="n">y</span><span class="p">[</span><span class="o">-</span><span class="mi">3</span><span class="p">:]</span>
+        <span class="n">delta_ba</span> <span class="o">=</span> <span class="n">b</span> <span class="o">-</span> <span class="n">a</span>
+        <span class="n">delta_fba</span> <span class="o">=</span> <span class="n">fb</span> <span class="o">-</span> <span class="n">fa</span>
+        <span class="n">delta_bc</span> <span class="o">=</span> <span class="n">c</span> <span class="o">-</span> <span class="n">b</span>
+        <span class="n">delta_fcb</span> <span class="o">=</span> <span class="n">fc</span> <span class="o">-</span> <span class="n">fb</span>
+        <span class="n">den</span> <span class="o">=</span> <span class="n">fa</span> <span class="o">+</span> <span class="n">fc</span> <span class="o">-</span> <span class="mi">2</span><span class="o">*</span><span class="n">fb</span>
+        <span class="k">if</span> <span class="p">(</span><span class="n">den</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">):</span>
+            <span class="n">par</span> <span class="o">=</span> <span class="n">c</span> <span class="o">-</span> <span class="n">delta_ba</span><span class="o">*</span><span class="p">(</span><span class="n">delta_fcb</span><span class="o">/</span><span class="n">den</span> <span class="o">+</span> <span class="mf">0.5</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">par</span> <span class="o">=</span> <span class="mi">0</span>
+        <span class="n">slope</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="mf">0.5</span><span class="o">*</span><span class="n">delta_fcb</span><span class="o">/</span><span class="n">delta_bc</span><span class="p">)</span> <span class="o">+</span> <span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="mf">0.5</span><span class="o">*</span><span class="n">delta_fba</span><span class="o">/</span><span class="n">delta_ba</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">slope</span> <span class="o">!=</span> <span class="mi">0</span><span class="p">:</span>
+            <span class="n">error_par</span> <span class="o">=</span> <span class="mf">0.01</span> <span class="o">*</span> <span class="n">par</span><span class="o">/</span><span class="n">slope</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">print_verbose</span><span class="p">(</span><span class="sa">f</span><span class="s1">'[hyperbolic_fit: n=</span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">y</span><span class="p">)</span><span class="si">}</span><span class="s1">] Impossible to calculate hyperbolic fit!'</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="n">verbose</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">par</span><span class="p">,</span> <span class="n">error_par</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">median_box</span><span class="p">(</span><span class="n">box_init</span><span class="p">,</span> <span class="n">x</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    Creates a box with spans the same range of `x` evenly spaced with a median box.</span>
+<span class="sd">    The box size is 2*`box_init`. If `box_init` is even, it will be rewritten to the</span>
+<span class="sd">    next odd integer.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    box_init : int</span>
+<span class="sd">        The pixel where the box begins.</span>
+<span class="sd">    x : array like</span>
+<span class="sd">        The array which will be 'boxed'.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    array like</span>
+<span class="sd">        Evenly spaced box with approximately the same range of `x`.</span>
+<span class="sd">    """</span>
+    <span class="n">box_init</span> <span class="o">=</span> <span class="n">round_up_to_odd</span><span class="p">(</span><span class="n">box_init</span><span class="p">)</span>
+    <span class="n">end_box</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">x</span><span class="p">)</span> <span class="o">-</span> <span class="n">box_init</span>
+    <span class="n">box_size</span> <span class="o">=</span> <span class="mi">2</span><span class="o">*</span><span class="n">box_init</span>
+    <span class="n">xbox</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span>
+        <span class="n">np</span><span class="o">.</span><span class="n">median</span><span class="p">([</span><span class="n">x</span><span class="p">[</span><span class="n">i</span> <span class="o">-</span> <span class="n">box_init</span> <span class="o">+</span> <span class="n">j</span><span class="p">]</span> <span class="k">for</span> <span class="n">j</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">box_size</span><span class="p">)])</span>
+        <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="n">box_init</span><span class="p">,</span> <span class="n">end_box</span><span class="p">,</span> <span class="n">box_size</span><span class="p">)</span>
+    <span class="p">])</span>
+    <span class="k">return</span> <span class="n">xbox</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">std_m</span><span class="p">(</span><span class="n">data</span><span class="p">):</span>
+    <span class="n">mean</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">median</span><span class="p">(</span><span class="n">data</span><span class="p">)</span>
+    <span class="n">sum_res</span> <span class="o">=</span> <span class="mi">0</span>
+    <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">data</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="k">for</span> <span class="n">dat</span> <span class="ow">in</span> <span class="n">data</span><span class="p">:</span>
+            <span class="n">sum_res</span> <span class="o">+=</span> <span class="p">(</span><span class="n">dat</span> <span class="o">-</span> <span class="n">mean</span><span class="p">)</span><span class="o">**</span><span class="mi">2</span>
+        <span class="n">sum_res</span> <span class="o">/=</span> <span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">data</span><span class="p">)</span><span class="o">-</span><span class="mi">1</span><span class="p">)</span>
+        <span class="n">result</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">sum_res</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">result</span> <span class="o">=</span> <span class="mi">0</span>
+    <span class="k">return</span> <span class="n">result</span>
+</pre></div>
+
+	  </div>
+	</div>
+      </div>
+      
+      
+      <footer>
+  
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>
+      &copy; Copyright 2023–2026, Sebastián F. Sánchez and the SDSS-V LVM Collaboration.
+    </p>
+  </div>
+
+  Built with <a href="http://sphinx-doc.org/">Sphinx</a> using a <a href="https://github.com/jucacrispim/sphinx_pdj_theme">theme</a> provided by <a href="https://poraodojuca.dev">Porão do Juca</a>.
+
+</footer>
+      
+
+      <div class="clearer"></div>
+    </div>
+  </div>
+
+</section>
+
+<nav data-toggle="wy-nav-shift" class="wy-nav-side">
+  <div class="wy-side-nav-search">
+    
+    <a href="../../../../index.html" class="fa fa-home"> lvmdap </a>
+    
+    
+    <div id="logo-container">
+      <a href="../../../../index.html">
+	<img src="../../../../_static/LVMDAP_logo.svg"
+	     style="
+	     width:200px;
+	     height:200px;
+	    "
+	     />
+
+      </a>
+    </div>
+    
+    <div role="search">
+      
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+      
+    </div>
+  </div>
+
+  <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="main navigation">
+    
+
+    
+      
+      
+	  <p class="caption" role="heading"><span class="caption-text">Getting started</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../../intro.html">Introduction</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../intro.html#outline-of-the-analysis-version-2-1-x">Outline of the analysis (version 2.1.X)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../intro.html#references">References</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../Installation.html">Installation</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Installation.html#install-from-source">Install from source</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Installation.html#check-the-environment">Check the environment</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Installation.html#stellar-templates">Stellar templates</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Installation.html#configuration-paths">Configuration paths</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Installation.html#memory">Memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Installation.html#next-step">Next step</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../Quickstart.html">Quickstart</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Quickstart.html#example-1-two-bundled-rss-spectra">Example 1: two bundled RSS spectra</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Quickstart.html#example-2-a-native-lvm-sframe-with-gaia">Example 2: a native LVM SFrame with Gaia</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Quickstart.html#example-3-a-3dcubegen-cube">Example 3: a 3DCubeGen cube</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Pipeline workflow</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../../PipelineWorkflow.html">Pipeline workflow: overview</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../PipelineWorkflow.html#velocity-priors-before-the-run">0. Velocity priors (before the run)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../PipelineWorkflow.html#reading-the-input-and-the-mask">1. Reading the input and the mask</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../PipelineWorkflow.html#integrated-spectrum">2. Integrated spectrum</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../PipelineWorkflow.html#stellar-component">3. Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../PipelineWorkflow.html#gas-velocity-prepass">4. Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../PipelineWorkflow.html#emission-lines">5. Emission lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../PipelineWorkflow.html#two-kinematic-components-optional">6. Two kinematic components (optional)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../PipelineWorkflow.html#gaia-foreground-annotation-optional-2-1-4">7. Gaia foreground annotation (optional, 2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../PipelineWorkflow.html#products">8. Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../SetZ.html">Pipeline workflow: lvm-dap-yaml-set-z</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SetZ.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SetZ.html#procedure">Procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SetZ.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SetZ.html#production-settings">Production settings</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SetZ.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../DapConf.html">Pipeline workflow: lvm-dap-conf</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../DapConf.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../DapConf.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../DapConf.html#stages">Stages</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../DapConf.html#threads-and-memory">Threads and memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../DapConf.html#reproducibility">Reproducibility</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../DapConf.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../LocalRunner.html">Running one exposure: lvm-dap-run (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../LocalRunner.html#steps">Steps</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../LocalRunner.html#pointing-types">Pointing types</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../LocalRunner.html#products">Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../GaiaStarCleaning.html">Gaia star cleaning in the Magellanic Clouds (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GaiaStarCleaning.html#background">Background</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GaiaStarCleaning.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GaiaStarCleaning.html#method">Method</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GaiaStarCleaning.html#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GaiaStarCleaning.html#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../LocalVolume.html">Local Volume galaxies (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../LocalVolume.html#the-dr20-procedure">The DR20 procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../LocalVolume.html#the-2-1-5-implementation">The 2.1.5 implementation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../LocalVolume.html#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../LocalVolume.html#differences-from-dr20">Differences from DR20</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../LocalVolume.html#sky-lines">Sky lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../LocalVolume.html#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../GenOutputModel.html">Pipeline Workflow: lvm-dap-gen-out-mod</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GenOutputModel.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GenOutputModel.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GenOutputModel.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GenOutputModel.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GenOutputModel.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GenOutputModel.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../SimSpecRSP.html">Pipeline Workflow: lvm-dap-sim</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SimSpecRSP.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SimSpecRSP.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SimSpecRSP.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SimSpecRSP.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SimSpecRSP.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SimSpecRSP.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../../YAMLConfig.html">YAML configuration</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#rules">Rules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#paths-and-files">Paths and files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#input-and-output">Input and output</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#stellar-component">Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#integrated-spectrum-and-systemic-velocity">Integrated spectrum and systemic velocity</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#gas-velocity-prepass">Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#emission-line-estimators">Emission-line estimators</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#two-kinematic-components">Two kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#gaia-dr4-foreground-2-1-4">Gaia DR4 foreground (2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#gaia-star-cleaning-2-1-5-magellanic-clouds-only">Gaia star cleaning (2.1.5, Magellanic Clouds only)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#cubes">Cubes</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../InputFormat.html">Input RSS File Format</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../InputFormat.html#required-extensions">Required Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../InputFormat.html#optional-extensions">Optional Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../InputFormat.html#primary-hdu-header-keywords">Primary HDU Header Keywords</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../InputFormat.html#minimal-valid-file">Minimal Valid File</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../InputFormat.html#supported-input-formats">Supported Input Formats</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../InputFormat.html#heliocentric-correction">Heliocentric correction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../InputFormat.html#generic-rss-in-rss">Generic RSS (<code class="docutils literal notranslate"><span class="pre">--in_rss</span></code>)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../InputFormat.html#dcubegen-cubes-in-cube">3DCubeGen cubes (<code class="docutils literal notranslate"><span class="pre">--in-cube</span></code>)</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../Products.html">Data products</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Products.html#output-profiles">Output profiles</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Products.html#kinematic-components">Kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Products.html#the-dap-file">The DAP file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Products.html#the-model-file">The MODEL file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Products.html#integrated-averaged-and-cube-products">Integrated, averaged and cube products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Products.html#reading-the-products">Reading the products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Products.html#the-info-extension">The INFO extension</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../CLI.html">Command-line programs</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CLI.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CLI.html#products-and-models">Products and models</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CLI.html#cubes-and-other-instruments">Cubes and other instruments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CLI.html#earlier-versions">Earlier versions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CLI.html#viewers">Viewers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CLI.html#removed-in-2-1-5">Removed in 2.1.5</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../DirectoryStructure.html">Directory structure</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../api.html">API Reference</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../api.html#core-modules">Core modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../api.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../api.html#utilities">Utilities</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../api.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../api.html#i-o">I/O</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../api.html#version-2-modules">Version 2 modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../api.html#additional-modules">Additional modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../api.html#command-line-modules">Command-line modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../api.html#archival-scripts">Archival scripts</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../CHANGELOG.html">Changelog</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CHANGELOG.html#id1">2.1.5 (2026-12-14)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CHANGELOG.html#id2">2.1.4 (2026-12-12)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CHANGELOG.html#id3">2.1.3</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CHANGELOG.html#id4">2.1.0 – 2.1.2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CHANGELOG.html#and-the-changes-leading-to-2-1">2.0.1 and the changes leading to 2.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CHANGELOG.html#id5">1.2.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CHANGELOG.html#id6">1.1.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CHANGELOG.html#id7">1.0.0</a></li>
+</ul>
+</li>
+</ul>
+
+      
+    
+  
+  
+  
+  
+  
+  
+  
+  
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+  
+
+  </div>
+
+  &nbsp;
+</nav>
+
+  </body>
+</html>

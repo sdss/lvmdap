@@ -1,0 +1,1138 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="../../../">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>lvmdap._cmdline.sim_spec_rsp &#8212; lvmdap 2.1.5+nspline documentation</title>
+      <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="../../../_static/css/pdj.css?v=4abe0d83" />
+
+<link rel="stylesheet" href="../../../_static/css/darker.css" type="text/css"
+      media="(prefers-color-scheme: dark)"/>
+    <link href='https://fonts.googleapis.com/css?family=Lato:400,700,400italic,700italic|Roboto+Slab:400,700|Inconsolata:400,700' rel='stylesheet' type='text/css'/>
+    <script src="../../../_static/documentation_options.js?v=ace34212"></script>
+    <script src="../../../_static/doctools.js?v=9bcbadda"></script>
+    <script src="../../../_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="../../../_static/js/pdj.js"></script>
+
+    <script type="module" src="../../../_static/js/dark-mode-toggle.js"></script>
+    <link rel="icon" href="../../../_static/LVMDAP_logo.ico"/>
+    <link rel="index" title="Index" href="../../../genindex.html" />
+    <link rel="search" title="Search" href="../../../search.html" /> 
+  </head>  <body class="wy-body-for-nav" role="document"> 
+<div class="menu-overlay"></div>
+<section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+
+  <nav class="wy-nav-top" id="barra-mobile" role="navigation" aria-label="top navigation">
+    <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+    <a href="#">lvmdap </a>
+  </nav>
+
+  <div class="wy-nav-content">
+    <div class="fundo-claro">
+    </div>
+    <div class="fundo-escuro">
+    </div>
+
+    <div class="rst-content">
+      <div role="navigation" aria-label="breadcrumbs navigation">
+      </div>
+      <div class="">
+
+	
+	<div id="content" class="hfeed entry-container hentry">
+      	  <div id="dark-mode-toggle-container">
+	    <dark-mode-toggle appearance="toggle" class="slider" dark="" light="">
+	    </dark-mode-toggle>
+	  </div>
+	  <div role="main">
+  <h1>Source code for lvmdap._cmdline.sim_spec_rsp</h1><div class="highlight"><pre>
+<span></span><span class="ch">#!/usr/bin/env python3</span>
+
+<span class="sd">"""Simulate spectra from RSP templates and emission-line settings.</span>
+
+<span class="sd">The command constructs model spectra and applies its configured noise before writing</span>
+<span class="sd">simulated products.</span>
+<span class="sd">"""</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">sys</span><span class="o">,</span><span class="w"> </span><span class="nn">os</span>
+<span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">"OMP_NUM_THREADS"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"1"</span> <span class="c1"># export OMP_NUM_THREADS=1</span>
+<span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">"OPENBLAS_NUM_THREADS"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"1"</span> <span class="c1"># export OPENBLAS_NUM_THREADS=1</span>
+<span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">"MKL_NUM_THREADS"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"1"</span> <span class="c1"># export MKL_NUM_THREADS=1</span>
+<span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">"VECLIB_MAXIMUM_THREADS"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"1"</span> <span class="c1"># export VECLIB_MAXIMUM_THREADS=1</span>
+<span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">"NUMEXPR_NUM_THREADS"</span><span class="p">]</span> <span class="o">=</span> <span class="s2">"1"</span> <span class="c1"># export NUMEXPR_NUM_THREADS=1</span>
+
+
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">time</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">astropy.io.fits.column</span><span class="w"> </span><span class="kn">import</span> <span class="n">_parse_tdim</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">argparse</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">copy</span><span class="w"> </span><span class="kn">import</span> <span class="n">deepcopy</span> <span class="k">as</span> <span class="n">copy</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pprint</span><span class="w"> </span><span class="kn">import</span> <span class="n">pprint</span>
+
+<span class="c1"># pyFIT3D dependencies</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap.pyFIT3D.common.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">clean_preview_results_files</span><span class="p">,</span> <span class="n">print_time</span><span class="p">,</span> <span class="n">read_spectra</span>
+
+<span class="c1"># 18.11.2023</span>
+<span class="c1"># So far we were ysing the auto_ssp_tools from lvmdap.pyFIT3D</span>
+<span class="c1"># We will attempt to modify them</span>
+<span class="c1">#from lvmdap.pyFIT3D.common.auto_ssp_tools import auto_ssp_elines_single_main</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap.modelling.auto_rsp_tools</span><span class="w"> </span><span class="kn">import</span> <span class="n">auto_rsp_elines_single_main</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap.pyFIT3D.common.auto_ssp_tools</span><span class="w"> </span><span class="kn">import</span> <span class="n">load_rss</span><span class="p">,</span> <span class="n">dump_rss_output</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap.pyFIT3D.common.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">clean_preview_results_files</span><span class="p">,</span> <span class="n">print_time</span><span class="p">,</span> <span class="n">read_spectra</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap.pyFIT3D.common.gas_tools</span><span class="w"> </span><span class="kn">import</span> <span class="n">detect_create_ConfigEmissionModel</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap.pyFIT3D.common.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">create_ConfigAutoSSP_from_lists</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap.pyFIT3D.common.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">create_emission_lines_file_from_list</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap.pyFIT3D.common.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">create_emission_lines_mask_file_from_list</span>
+<span class="c1">#from lvmdap.pyFIT3D.common.tools import read_coeffs_CS</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap.modelling.synthesis</span><span class="w"> </span><span class="kn">import</span> <span class="n">StellarSynthesis</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap.modelling.auto_rsp_tools</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConfigAutoSSP</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap.modelling.auto_rsp_tools</span><span class="w"> </span><span class="kn">import</span> <span class="n">model_rsp_elines_single_main</span>
+
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap.dap_tools</span><span class="w"> </span><span class="kn">import</span> <span class="n">load_LVM_rss</span><span class="p">,</span> <span class="n">read_PT</span><span class="p">,</span> <span class="n">rsp_print_header</span><span class="p">,</span> <span class="n">plot_spec</span><span class="p">,</span> <span class="n">read_rsp</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap.dap_tools</span><span class="w"> </span><span class="kn">import</span> <span class="n">plot_spectra</span><span class="p">,</span> <span class="n">read_coeffs_RSP</span><span class="p">,</span> <span class="n">read_elines_RSP</span><span class="p">,</span> <span class="n">read_tab_EL</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap.dap_tools</span><span class="w"> </span><span class="kn">import</span> <span class="n">find_redshift_spec</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap.flux_elines_tools</span><span class="w"> </span><span class="kn">import</span> <span class="n">flux_elines_RSS_EW</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">scipy.ndimage</span><span class="w"> </span><span class="kn">import</span> <span class="n">gaussian_filter1d</span><span class="p">,</span><span class="n">median_filter</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">astropy.table</span><span class="w"> </span><span class="kn">import</span> <span class="n">Table</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">astropy.table</span><span class="w"> </span><span class="kn">import</span> <span class="n">join</span> <span class="k">as</span> <span class="n">tab_join</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">astropy.table</span><span class="w"> </span><span class="kn">import</span> <span class="n">vstack</span> <span class="k">as</span> <span class="n">vstack_table</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">astropy.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">fits</span><span class="p">,</span> <span class="n">ascii</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">yaml</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">re</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">collections</span><span class="w"> </span><span class="kn">import</span> <span class="n">Counter</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap.dap_tools</span><span class="w"> </span><span class="kn">import</span> <span class="n">list_columns</span><span class="p">,</span><span class="n">read_DAP_file</span><span class="p">,</span><span class="n">map_plot_DAP</span>
+
+<span class="c1">#</span>
+<span class="c1"># Just for tests</span>
+<span class="c1">#</span>
+<span class="c1"># import matplotlib.pyplot as plt</span>
+
+
+<span class="n">CWD</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">abspath</span><span class="p">(</span><span class="s2">"."</span><span class="p">)</span>
+<span class="n">EXT_CHOICES</span> <span class="o">=</span> <span class="p">[</span><span class="s2">"CCM"</span><span class="p">,</span> <span class="s2">"CAL"</span><span class="p">]</span>
+<span class="n">EXT_CURVE</span> <span class="o">=</span> <span class="n">EXT_CHOICES</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+<span class="n">EXT_RV</span> <span class="o">=</span> <span class="mf">3.1</span>
+<span class="n">N_MC</span> <span class="o">=</span> <span class="mi">20</span>
+
+
+<div class="viewcode-block" id="eline">
+<a class="viewcode-back" href="../../../api.html#lvmdap._cmdline.sim_spec_rsp.eline">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">eline</span><span class="p">(</span><span class="n">w</span><span class="p">,</span><span class="n">W</span><span class="p">,</span><span class="n">F</span><span class="p">,</span><span class="n">D</span><span class="p">,</span><span class="n">V</span><span class="p">,</span><span class="n">dap_fwhm</span><span class="o">=</span><span class="mf">2.354</span><span class="p">):</span>
+<span class="w">  </span><span class="sd">"""Evaluate a simulated Gaussian emission-line profile.</span>
+
+<span class="sd">  The rest wavelength, velocity, width and flux control the sampled profile.</span>
+
+<span class="sd">  Parameters</span>
+<span class="sd">  ----------</span>
+<span class="sd">  w : array-like</span>
+<span class="sd">      Wavelength of each spectral pixel in Å.</span>
+<span class="sd">  W : float</span>
+<span class="sd">      Rest wavelength of the emission line in Å.</span>
+<span class="sd">  F : float</span>
+<span class="sd">      Integrated line flux in flux-density units times Å.</span>
+<span class="sd">  D : float</span>
+<span class="sd">      Width parameter of the Gaussian line.</span>
+<span class="sd">  V : float</span>
+<span class="sd">      Radial velocity in km/s shifting the rest wavelength.</span>
+<span class="sd">  dap_fwhm : float</span>
+<span class="sd">      Width conversion factor for the Gaussian profile. Defaults to ``2.354``.</span>
+
+<span class="sd">  Returns</span>
+<span class="sd">  -------</span>
+<span class="sd">  array-like</span>
+<span class="sd">      Gaussian line flux density at each wavelength sample.</span>
+<span class="sd">  """</span>
+  <span class="n">c</span> <span class="o">=</span> <span class="mf">299792.00</span>
+  <span class="n">w0</span> <span class="o">=</span> <span class="n">W</span><span class="o">*</span><span class="p">(</span><span class="mi">1</span><span class="o">+</span><span class="p">(</span><span class="n">V</span><span class="o">/</span><span class="n">c</span><span class="p">))</span>
+  <span class="n">sigma</span><span class="o">=</span><span class="n">D</span><span class="o">/</span><span class="n">dap_fwhm</span>
+  <span class="n">e1</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="o">-</span><span class="mf">0.5</span><span class="o">*</span><span class="p">((</span><span class="n">w</span><span class="o">-</span><span class="n">w0</span><span class="p">)</span><span class="o">/</span><span class="n">sigma</span><span class="p">)</span><span class="o">**</span><span class="mi">2</span><span class="p">)</span>
+  <span class="k">return</span> <span class="n">F</span><span class="o">*</span><span class="n">e1</span><span class="o">/</span><span class="p">(</span><span class="n">sigma</span><span class="o">*</span><span class="p">((</span><span class="mi">2</span><span class="o">*</span><span class="mf">3.1416</span><span class="p">)</span><span class="o">**</span><span class="mf">0.5</span><span class="p">))</span>     </div>
+
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_no_traceback</span><span class="p">(</span><span class="nb">type</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span> <span class="n">traceback</span><span class="p">):</span>
+<span class="w">  </span><span class="sd">"""The command-line exception hook prints the exception message without expanding the Python</span>
+<span class="sd">  stack.</span>
+
+<span class="sd">  Parameters</span>
+<span class="sd">  ----------</span>
+<span class="sd">  type : type</span>
+<span class="sd">      Exception class supplied by the interpreter.</span>
+<span class="sd">  value : BaseException</span>
+<span class="sd">      Exception instance whose message is printed.</span>
+<span class="sd">  traceback : types.TracebackType</span>
+<span class="sd">      Interpreter traceback omitted from the concise diagnostic.</span>
+
+<span class="sd">  Notes</span>
+<span class="sd">  -----</span>
+<span class="sd">  May print progress, diagnostics, or the result to the terminal.</span>
+<span class="sd">  """</span>
+  <span class="nb">print</span><span class="p">(</span><span class="n">value</span><span class="p">)</span>
+
+
+
+<span class="c1">#######################################################</span>
+<span class="c1"># RSP version of the auto_ssp_elines_rnd from lvmdap.pyFIT3D</span>
+<span class="c1">#######################################################</span>
+<div class="viewcode-block" id="auto_rsp_elines_rnd">
+<a class="viewcode-back" href="../../../api.html#lvmdap._cmdline.sim_spec_rsp.auto_rsp_elines_rnd">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">auto_rsp_elines_rnd</span><span class="p">(</span>
+    <span class="n">wl__w</span><span class="p">,</span> <span class="n">f__w</span><span class="p">,</span> <span class="n">ef__w</span><span class="p">,</span> <span class="n">ssp_file</span><span class="p">,</span> <span class="n">spaxel_id</span><span class="p">,</span> <span class="n">config_file</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">plot</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">ssp_nl_fit_file</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">sigma_inst</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">mask_list</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="nb">min</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="nb">max</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">w_min</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">w_max</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">nl_w_min</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">nl_w_max</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">elines_mask_file</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">fit_gas</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">refine_gas</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="n">input_redshift</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">delta_redshift</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">min_redshift</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">max_redshift</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">input_sigma</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">delta_sigma</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">min_sigma</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">max_sigma</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">sigma_gas</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">input_AV</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">delta_AV</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">min_AV</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">max_AV</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">ratio</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">y_ratio</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+    <span class="n">fit_sigma_rnd</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">out_path</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">SPS_master</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">SN_CUT</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">lvmdap_dir</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+
+  <span class="c1">#</span>
+  <span class="c1"># If there is no RSP for the Non-Linear (nl) fitting, they it is </span>
+  <span class="c1"># used the one for the Linear Fitting (that it is slower)</span>
+  <span class="c1">#</span>
+<span class="w">    </span><span class="sd">"""Run stellar and gas fitting for a simulated spectrum.</span>
+
+<span class="sd">    This script-local wrapper configures a single-spectrum stellar and gas fit and returns its</span>
+<span class="sd">    synthesis state.</span>
+
+<span class="sd">    Uses the RSP basis and optional configured gas model to prepare or fit simulated input</span>
+<span class="sd">    arrays.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    wl__w : array-like</span>
+<span class="sd">        Observed wavelength grid in Å, shape (n_wave,).</span>
+<span class="sd">    f__w : array-like</span>
+<span class="sd">        Observed flux density for one spectrum, shape (n_wave,).</span>
+<span class="sd">    ef__w : array-like</span>
+<span class="sd">        One-sigma errors in the same flux-density units, shape (n_wave,).</span>
+<span class="sd">    ssp_file : str or pathlib.Path</span>
+<span class="sd">        Linear fit template library in FITS format.</span>
+<span class="sd">    spaxel_id : str</span>
+<span class="sd">        Identifier of this spectrum in synthesis output.</span>
+<span class="sd">    config_file : str or pathlib.Path</span>
+<span class="sd">        Synthesis configuration defining fit limits and emission systems. Defaults to</span>
+<span class="sd">        ``None``.</span>
+<span class="sd">    plot : int</span>
+<span class="sd">        Diagnostic plotting mode, zero disables plotting. Defaults to ``None``.</span>
+<span class="sd">    ssp_nl_fit_file : str or pathlib.Path</span>
+<span class="sd">        Stellar library used to estimate kinematics and extinction before the linear fit.</span>
+<span class="sd">        Defaults to ``None``.</span>
+<span class="sd">    sigma_inst : float</span>
+<span class="sd">        Instrumental Gaussian wavelength sigma, in the units of the wavelength grid.</span>
+<span class="sd">        Defaults to ``None``.</span>
+<span class="sd">    mask_list : str or pathlib.Path</span>
+<span class="sd">        File defining wavelength intervals excluded from the fit. Defaults to ``None``.</span>
+<span class="sd">    min : float</span>
+<span class="sd">        Lower flux-density limit on the spectrum plot. Defaults to ``None``.</span>
+<span class="sd">    max : float</span>
+<span class="sd">        Upper flux-density limit on the spectrum plot. Defaults to ``None``.</span>
+<span class="sd">    w_min : float</span>
+<span class="sd">        Blue limit of the fitting interval in observed Å. Defaults to ``None``.</span>
+<span class="sd">    w_max : float</span>
+<span class="sd">        Red limit of the fitting interval in observed Å. Defaults to ``None``.</span>
+<span class="sd">    nl_w_min : float</span>
+<span class="sd">        Blue limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.</span>
+<span class="sd">    nl_w_max : float</span>
+<span class="sd">        Red limit of the nonlinear stellar fit in observed Å. Defaults to ``None``.</span>
+<span class="sd">    elines_mask_file : str or pathlib.Path</span>
+<span class="sd">        Emission-line catalogue used to exclude gas features from the stellar fit. Defaults to</span>
+<span class="sd">        ``None``.</span>
+<span class="sd">    fit_gas : bool</span>
+<span class="sd">        Include emission systems in the fit. Defaults to ``True``.</span>
+<span class="sd">    refine_gas : bool</span>
+<span class="sd">        Repeat gas fitting with updated stellar residuals. Defaults to ``True``.</span>
+<span class="sd">    input_redshift : float</span>
+<span class="sd">        Starting value for dimensionless stellar redshift. Defaults to ``None``.</span>
+<span class="sd">    delta_redshift : float</span>
+<span class="sd">        Search step for dimensionless stellar redshift. Defaults to ``None``.</span>
+<span class="sd">    min_redshift : float</span>
+<span class="sd">        Lower bound for dimensionless stellar redshift. Defaults to ``None``.</span>
+<span class="sd">    max_redshift : float</span>
+<span class="sd">        Upper bound for dimensionless stellar redshift. Defaults to ``None``.</span>
+<span class="sd">    input_sigma : float</span>
+<span class="sd">        Starting value for stellar velocity dispersion in km/s. Defaults to ``None``.</span>
+<span class="sd">    delta_sigma : float</span>
+<span class="sd">        Search step for stellar velocity dispersion in km/s. Defaults to ``None``.</span>
+<span class="sd">    min_sigma : float</span>
+<span class="sd">        Lower bound for stellar velocity dispersion in km/s. Defaults to ``None``.</span>
+<span class="sd">    max_sigma : float</span>
+<span class="sd">        Upper bound for stellar velocity dispersion in km/s. Defaults to ``None``.</span>
+<span class="sd">    sigma_gas : float</span>
+<span class="sd">        Initial emission-line Gaussian sigma in Å. Defaults to ``None``.</span>
+<span class="sd">    input_AV : float</span>
+<span class="sd">        Starting value for V-band attenuation in magnitudes. Defaults to ``None``.</span>
+<span class="sd">    delta_AV : float</span>
+<span class="sd">        Search step for V-band attenuation in magnitudes. Defaults to ``None``.</span>
+<span class="sd">    min_AV : float</span>
+<span class="sd">        Lower bound for V-band attenuation in magnitudes. Defaults to ``None``.</span>
+<span class="sd">    max_AV : float</span>
+<span class="sd">        Upper bound for V-band attenuation in magnitudes. Defaults to ``None``.</span>
+<span class="sd">    ratio : bool</span>
+<span class="sd">        Apply a wavelength-dependent continuum ratio correction. Defaults to ``True``.</span>
+<span class="sd">    y_ratio : array-like</span>
+<span class="sd">        Multiplicative correction sampled on the observed wavelength grid. Defaults to</span>
+<span class="sd">        ``None``.</span>
+<span class="sd">    fit_sigma_rnd : bool</span>
+<span class="sd">        Use a randomized search for stellar velocity dispersion. Defaults to ``True``.</span>
+<span class="sd">    out_path : str or pathlib.Path</span>
+<span class="sd">        Directory for the fitted spectral products. Defaults to ``None``.</span>
+<span class="sd">    SPS_master : StellarSynthesis</span>
+<span class="sd">        Previously fitted synthesis state reused as the starting model. Defaults to ``None``.</span>
+<span class="sd">    SN_CUT : float</span>
+<span class="sd">        Minimum signal-to-noise ratio for using a measurement. Defaults to ``2``.</span>
+<span class="sd">    lvmdap_dir : str or pathlib.Path</span>
+<span class="sd">        Installation root for relative configuration paths. Defaults to ``None``.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    tuple</span>
+<span class="sd">        Fit configuration and synthesis instance holding the fitted spectrum and parameters.</span>
+
+<span class="sd">    Notes</span>
+<span class="sd">    -----</span>
+<span class="sd">    May print progress, diagnostics, or the result to the terminal.</span>
+<span class="sd">    """</span>
+    <span class="n">ssp_nl_fit_file</span> <span class="o">=</span> <span class="n">ssp_file</span> <span class="k">if</span> <span class="n">ssp_nl_fit_file</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">ssp_nl_fit_file</span>
+    <span class="k">if</span> <span class="n">delta_redshift</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+      <span class="n">cc_redshift_boundaries</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="k">else</span><span class="p">:</span>
+      <span class="n">cc_redshift_boundaries</span> <span class="o">=</span> <span class="p">[</span><span class="n">min_redshift</span><span class="p">,</span> <span class="n">max_redshift</span><span class="p">]</span>
+
+  <span class="c1">#</span>
+  <span class="c1"># If the emission lines are fitted, but there is no config file, then</span>
+  <span class="c1"># the program creates a set of configuraton files for the detected emission lines</span>
+  <span class="c1"># NOTE: I think this is overdoing having the flux_elines script</span>
+  <span class="c1"># But needs to be explored!</span>
+  <span class="c1">#</span>
+    <span class="k">if</span> <span class="n">fit_gas</span> <span class="ow">and</span> <span class="n">config_file</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="nb">print</span><span class="p">(</span><span class="s2">"##############################"</span><span class="p">);</span>
+        <span class="nb">print</span><span class="p">(</span><span class="s2">"# START: Autodectecting emission lines..."</span><span class="p">);</span>
+        <span class="k">if</span> <span class="n">sigma_gas</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span> <span class="n">sigma_gas</span> <span class="o">=</span> <span class="mf">3.0</span>
+        <span class="k">if</span> <span class="n">out_path</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span> <span class="n">out_path</span> <span class="o">=</span> <span class="s2">"."</span>
+        <span class="n">wl_mask</span> <span class="o">=</span> <span class="p">(</span><span class="n">w_min</span><span class="o">&lt;=</span><span class="n">wl__w</span><span class="p">)</span><span class="o">&amp;</span><span class="p">(</span><span class="n">wl__w</span><span class="o">&lt;=</span><span class="n">w_max</span><span class="p">)</span>
+        <span class="n">config_filenames</span><span class="p">,</span> <span class="n">wl_chunks</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">wave_peaks_tot_rf</span> <span class="o">=</span> <span class="n">detect_create_ConfigEmissionModel</span><span class="p">(</span>
+            <span class="n">wl__w</span><span class="p">[</span><span class="n">wl_mask</span><span class="p">],</span> <span class="n">f__w</span><span class="p">[</span><span class="n">wl_mask</span><span class="p">],</span>
+            <span class="n">redshift</span><span class="o">=</span><span class="n">input_redshift</span><span class="p">,</span>
+            <span class="n">sigma_guess</span><span class="o">=</span><span class="n">sigma_gas</span><span class="p">,</span>
+            <span class="n">chunks</span><span class="o">=</span><span class="mi">4</span><span class="p">,</span>
+            <span class="n">polynomial_order</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+            <span class="n">polynomial_coeff_guess</span><span class="o">=</span><span class="p">[</span><span class="mf">0.000</span><span class="p">,</span> <span class="mf">0.001</span><span class="p">],</span>
+            <span class="n">polynomial_coeff_boundaries</span><span class="o">=</span><span class="p">[[</span><span class="o">-</span><span class="mf">1e13</span><span class="p">,</span> <span class="mf">1e13</span><span class="p">],</span> <span class="p">[</span><span class="o">-</span><span class="mf">1e13</span><span class="p">,</span> <span class="mf">1e13</span><span class="p">]],</span>
+            <span class="n">flux_boundaries_fact</span><span class="o">=</span><span class="p">[</span><span class="mf">0.001</span><span class="p">,</span> <span class="mi">1000</span><span class="p">],</span>
+            <span class="n">sigma_boundaries_fact</span><span class="o">=</span><span class="p">[</span><span class="mf">0.1</span><span class="p">,</span> <span class="mf">1.5</span><span class="p">],</span>
+            <span class="n">v0_boundaries_add</span><span class="o">=</span><span class="p">[</span><span class="o">-</span><span class="mi">1000</span><span class="p">,</span> <span class="mi">1000</span><span class="p">],</span>
+            <span class="n">peak_find_nsearch</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+            <span class="n">peak_find_threshold</span><span class="o">=</span><span class="mf">0.2</span><span class="p">,</span>
+            <span class="n">peak_find_dmin</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+            <span class="n">crossmatch_list_filename</span><span class="o">=</span><span class="n">elines_mask_file</span><span class="p">,</span>
+            <span class="n">crossmatch_absdmax_AA</span><span class="o">=</span><span class="mi">5</span><span class="p">,</span>
+            <span class="n">crossmatch_redshift_search_boundaries</span><span class="o">=</span><span class="n">cc_redshift_boundaries</span><span class="p">,</span>
+            <span class="n">sort_by_flux</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+            <span class="n">output_path</span><span class="o">=</span><span class="n">out_path</span><span class="p">,</span>
+            <span class="n">label</span><span class="o">=</span><span class="n">spaxel_id</span><span class="p">,</span>
+            <span class="n">verbose</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
+            <span class="n">plot</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
+        <span class="p">)</span>
+
+        <span class="n">create_emission_lines_mask_file_from_list</span><span class="p">(</span><span class="n">wave_peaks_tot_rf</span><span class="p">,</span> <span class="n">eline_half_range</span><span class="o">=</span><span class="mi">3</span><span class="o">*</span><span class="n">sigma_gas</span><span class="p">,</span> <span class="n">output_path</span><span class="o">=</span><span class="n">out_path</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="n">spaxel_id</span><span class="p">)</span>
+        <span class="n">create_emission_lines_file_from_list</span><span class="p">(</span><span class="n">wave_peaks_tot_rf</span><span class="p">,</span> <span class="n">output_path</span><span class="o">=</span><span class="n">out_path</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="n">spaxel_id</span><span class="p">)</span>
+        <span class="n">create_ConfigAutoSSP_from_lists</span><span class="p">(</span><span class="n">wl_chunks</span><span class="p">,</span> <span class="n">config_filenames</span><span class="p">,</span> <span class="n">output_path</span><span class="o">=</span><span class="n">out_path</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="n">spaxel_id</span><span class="p">)</span>
+
+        <span class="n">config_file</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">out_path</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">spaxel_id</span><span class="si">}</span><span class="s2">.autodetect.auto_ssp_several.config"</span><span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">refine_gas</span><span class="p">:</span> <span class="n">elines_mask_file</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">out_path</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">spaxel_id</span><span class="si">}</span><span class="s2">.autodetect.emission_lines.txt"</span><span class="p">)</span>
+        <span class="nb">print</span><span class="p">(</span><span class="s2">"# END: Autodectecting emission lines..."</span><span class="p">);</span>     
+    <span class="k">else</span><span class="p">:</span>
+      <span class="nb">print</span><span class="p">(</span><span class="s2">"# Using predefined configuration file for the emission lines"</span><span class="p">);</span>
+    <span class="c1">#</span>
+    <span class="c1"># The spectrum is fitted for the 1st time in here</span>
+    <span class="c1">#</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s2">"##############################"</span><span class="p">);</span>
+    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"# START: fitting the continuum+emission lines, fit_gas:</span><span class="si">{</span><span class="n">fit_gas</span><span class="si">}</span><span class="s2"> ..."</span><span class="p">);</span>
+    <span class="n">cf</span><span class="p">,</span> <span class="n">SPS</span> <span class="o">=</span> <span class="n">auto_rsp_elines_single_main</span><span class="p">(</span>
+        <span class="n">wl__w</span><span class="p">,</span> <span class="n">f__w</span><span class="p">,</span> <span class="n">ef__w</span><span class="p">,</span> <span class="n">ssp_file</span><span class="p">,</span>
+        <span class="n">config_file</span><span class="o">=</span><span class="n">config_file</span><span class="p">,</span>
+        <span class="n">ssp_nl_fit_file</span><span class="o">=</span><span class="n">ssp_nl_fit_file</span><span class="p">,</span> <span class="n">sigma_inst</span><span class="o">=</span><span class="n">sigma_inst</span><span class="p">,</span> <span class="n">out_file</span><span class="o">=</span><span class="s2">"NOT_USED"</span><span class="p">,</span>
+        <span class="n">mask_list</span><span class="o">=</span><span class="n">mask_list</span><span class="p">,</span> <span class="n">elines_mask_file</span><span class="o">=</span><span class="n">elines_mask_file</span><span class="p">,</span> <span class="n">fit_gas</span><span class="o">=</span><span class="n">fit_gas</span><span class="p">,</span>
+        <span class="nb">min</span><span class="o">=</span><span class="nb">min</span><span class="p">,</span> <span class="nb">max</span><span class="o">=</span><span class="nb">max</span><span class="p">,</span> <span class="n">w_min</span><span class="o">=</span><span class="n">w_min</span><span class="p">,</span> <span class="n">w_max</span><span class="o">=</span><span class="n">w_max</span><span class="p">,</span> <span class="n">nl_w_min</span><span class="o">=</span><span class="n">nl_w_min</span><span class="p">,</span> <span class="n">nl_w_max</span><span class="o">=</span><span class="n">nl_w_max</span><span class="p">,</span>
+        <span class="n">input_redshift</span><span class="o">=</span><span class="n">input_redshift</span><span class="p">,</span> <span class="n">delta_redshift</span><span class="o">=</span><span class="n">delta_redshift</span><span class="p">,</span>
+        <span class="n">min_redshift</span><span class="o">=</span><span class="n">min_redshift</span><span class="p">,</span> <span class="n">max_redshift</span><span class="o">=</span><span class="n">max_redshift</span><span class="p">,</span>
+        <span class="n">input_sigma</span><span class="o">=</span><span class="n">input_sigma</span><span class="p">,</span> <span class="n">delta_sigma</span><span class="o">=</span><span class="n">delta_sigma</span><span class="p">,</span> <span class="n">min_sigma</span><span class="o">=</span><span class="n">min_sigma</span><span class="p">,</span> <span class="n">max_sigma</span><span class="o">=</span><span class="n">max_sigma</span><span class="p">,</span>
+        <span class="n">input_AV</span><span class="o">=</span><span class="n">input_AV</span><span class="p">,</span> <span class="n">delta_AV</span><span class="o">=</span><span class="n">delta_AV</span><span class="p">,</span> <span class="n">min_AV</span><span class="o">=</span><span class="n">min_AV</span><span class="p">,</span> <span class="n">max_AV</span><span class="o">=</span><span class="n">max_AV</span><span class="p">,</span>
+        <span class="n">plot</span><span class="o">=</span><span class="n">plot</span><span class="p">,</span> <span class="n">single_ssp</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">ratio</span><span class="o">=</span><span class="n">ratio</span><span class="p">,</span> <span class="n">y_ratio</span><span class="o">=</span><span class="n">y_ratio</span><span class="p">,</span> <span class="n">fit_sigma_rnd</span><span class="o">=</span><span class="n">fit_sigma_rnd</span><span class="p">,</span>
+        <span class="n">sps_class</span><span class="o">=</span><span class="n">StellarSynthesis</span><span class="p">,</span> <span class="n">SPS_master</span><span class="o">=</span><span class="n">SPS_master</span> <span class="p">,</span> <span class="n">SN_CUT</span><span class="o">=</span>  <span class="n">SN_CUT</span><span class="p">,</span> <span class="n">lvmdap_dir</span><span class="o">=</span><span class="n">lvmdap_dir</span>
+    <span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"# END: fitting the continuum+emission lines, fit_gas:</span><span class="si">{</span><span class="n">fit_gas</span><span class="si">}</span><span class="s2"> ..."</span><span class="p">);</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s2">"##############################"</span><span class="p">);</span>
+    <span class="c1">#</span>
+    <span class="c1"># There is refinement in the fitting</span>
+    <span class="c1">#</span>
+    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"# refine_gas: </span><span class="si">{</span><span class="n">refine_gas</span><span class="si">}</span><span class="s2">"</span><span class="p">);</span>
+    <span class="k">if</span> <span class="n">refine_gas</span><span class="p">:</span>
+        <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"# START: refining gas fitting, refine_gas:</span><span class="si">{</span><span class="n">refine_gas</span><span class="si">}</span><span class="s2"> ..."</span><span class="p">);</span>
+        <span class="k">if</span> <span class="n">sigma_gas</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span> <span class="n">sigma_gas</span> <span class="o">=</span> <span class="mf">3.0</span>
+        <span class="k">if</span> <span class="n">out_path</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span> <span class="n">out_path</span> <span class="o">=</span> <span class="s2">"."</span>
+        <span class="n">wl_mask</span> <span class="o">=</span> <span class="p">(</span><span class="n">w_min</span><span class="o">&lt;=</span><span class="n">wl__w</span><span class="p">)</span><span class="o">&amp;</span><span class="p">(</span><span class="n">wl__w</span><span class="o">&lt;=</span><span class="n">w_max</span><span class="p">)</span>
+        <span class="n">gas_wl</span><span class="p">,</span> <span class="n">gas_fl</span> <span class="o">=</span> <span class="n">SPS</span><span class="o">.</span><span class="n">spectra</span><span class="p">[</span><span class="s2">"orig_wave"</span><span class="p">][</span><span class="n">wl_mask</span><span class="p">],</span> <span class="p">(</span><span class="n">SPS</span><span class="o">.</span><span class="n">output_spectra_list</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">-</span> <span class="n">SPS</span><span class="o">.</span><span class="n">output_spectra_list</span><span class="p">[</span><span class="mi">1</span><span class="p">])[</span><span class="n">wl_mask</span><span class="p">]</span>
+        <span class="n">config_filenames</span><span class="p">,</span> <span class="n">wl_chunks</span><span class="p">,</span> <span class="n">_</span><span class="p">,</span> <span class="n">wave_peaks_tot_rf</span> <span class="o">=</span> <span class="n">detect_create_ConfigEmissionModel</span><span class="p">(</span>
+            <span class="n">gas_wl</span><span class="p">,</span> <span class="n">gas_fl</span><span class="p">,</span>
+            <span class="n">redshift</span><span class="o">=</span><span class="n">input_redshift</span><span class="p">,</span>
+            <span class="n">sigma_guess</span><span class="o">=</span><span class="n">sigma_gas</span><span class="p">,</span>
+            <span class="n">chunks</span><span class="o">=</span><span class="mi">4</span><span class="p">,</span>
+            <span class="n">polynomial_order</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+            <span class="n">polynomial_coeff_guess</span><span class="o">=</span><span class="p">[</span><span class="mf">0.000</span><span class="p">,</span> <span class="mf">0.001</span><span class="p">],</span>
+            <span class="n">polynomial_coeff_boundaries</span><span class="o">=</span><span class="p">[[</span><span class="o">-</span><span class="mf">1e13</span><span class="p">,</span> <span class="mf">1e13</span><span class="p">],</span> <span class="p">[</span><span class="o">-</span><span class="mf">1e13</span><span class="p">,</span> <span class="mf">1e13</span><span class="p">]],</span>
+            <span class="n">flux_boundaries_fact</span><span class="o">=</span><span class="p">[</span><span class="mf">0.001</span><span class="p">,</span> <span class="mi">1000</span><span class="p">],</span>
+            <span class="n">sigma_boundaries_fact</span><span class="o">=</span><span class="p">[</span><span class="mf">0.1</span><span class="p">,</span> <span class="mf">1.5</span><span class="p">],</span>
+            <span class="n">v0_boundaries_add</span><span class="o">=</span><span class="p">[</span><span class="o">-</span><span class="mi">1000</span><span class="p">,</span> <span class="mi">1000</span><span class="p">],</span>
+            <span class="n">peak_find_nsearch</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+            <span class="n">peak_find_threshold</span><span class="o">=</span><span class="mf">0.2</span><span class="p">,</span>
+            <span class="n">peak_find_dmin</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span>
+            <span class="n">crossmatch_list_filename</span><span class="o">=</span><span class="n">elines_mask_file</span><span class="p">,</span>
+            <span class="n">crossmatch_absdmax_AA</span><span class="o">=</span><span class="mi">5</span><span class="p">,</span>
+            <span class="n">crossmatch_redshift_search_boundaries</span><span class="o">=</span><span class="n">cc_redshift_boundaries</span><span class="p">,</span>
+            <span class="n">sort_by_flux</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+            <span class="n">output_path</span><span class="o">=</span><span class="n">out_path</span><span class="p">,</span>
+            <span class="n">label</span><span class="o">=</span><span class="n">spaxel_id</span><span class="p">,</span>
+            <span class="n">verbose</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
+            <span class="n">plot</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span>
+        <span class="p">)</span>
+
+        <span class="n">create_emission_lines_mask_file_from_list</span><span class="p">(</span><span class="n">wave_peaks_tot_rf</span><span class="p">,</span> <span class="n">eline_half_range</span><span class="o">=</span><span class="mi">3</span><span class="o">*</span><span class="n">sigma_gas</span><span class="p">,</span> <span class="n">output_path</span><span class="o">=</span><span class="n">out_path</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="n">spaxel_id</span><span class="p">)</span>
+        <span class="n">create_emission_lines_file_from_list</span><span class="p">(</span><span class="n">wave_peaks_tot_rf</span><span class="p">,</span> <span class="n">output_path</span><span class="o">=</span><span class="n">out_path</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="n">spaxel_id</span><span class="p">)</span>
+        <span class="n">create_ConfigAutoSSP_from_lists</span><span class="p">(</span><span class="n">wl_chunks</span><span class="p">,</span> <span class="n">config_filenames</span><span class="p">,</span> <span class="n">output_path</span><span class="o">=</span><span class="n">out_path</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="n">spaxel_id</span><span class="p">)</span>
+
+        <span class="n">config_file</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">out_path</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">spaxel_id</span><span class="si">}</span><span class="s2">.autodetect.auto_ssp_several.config"</span><span class="p">)</span>
+        <span class="n">elines_mask_file</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">out_path</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">spaxel_id</span><span class="si">}</span><span class="s2">.autodetect.emission_lines.txt"</span><span class="p">)</span>
+
+        <span class="n">cf</span><span class="p">,</span> <span class="n">SPS</span> <span class="o">=</span> <span class="n">auto_rsp_elines_single_main</span><span class="p">(</span>
+            <span class="n">wl__w</span><span class="p">,</span> <span class="n">f__w</span><span class="p">,</span> <span class="n">ef__w</span><span class="p">,</span> <span class="n">ssp_file</span><span class="p">,</span>
+            <span class="n">config_file</span><span class="o">=</span><span class="n">config_file</span><span class="p">,</span>
+            <span class="n">ssp_nl_fit_file</span><span class="o">=</span><span class="n">ssp_nl_fit_file</span><span class="p">,</span> <span class="n">sigma_inst</span><span class="o">=</span><span class="n">sigma_inst</span><span class="p">,</span> <span class="n">out_file</span><span class="o">=</span><span class="s2">"NOT_USED"</span><span class="p">,</span>
+            <span class="n">mask_list</span><span class="o">=</span><span class="n">mask_list</span><span class="p">,</span> <span class="n">elines_mask_file</span><span class="o">=</span><span class="n">elines_mask_file</span><span class="p">,</span> <span class="n">fit_gas</span><span class="o">=</span><span class="n">fit_gas</span><span class="p">,</span>
+            <span class="nb">min</span><span class="o">=</span><span class="nb">min</span><span class="p">,</span> <span class="nb">max</span><span class="o">=</span><span class="nb">max</span><span class="p">,</span> <span class="n">w_min</span><span class="o">=</span><span class="n">w_min</span><span class="p">,</span> <span class="n">w_max</span><span class="o">=</span><span class="n">w_max</span><span class="p">,</span> <span class="n">nl_w_min</span><span class="o">=</span><span class="n">nl_w_min</span><span class="p">,</span> <span class="n">nl_w_max</span><span class="o">=</span><span class="n">nl_w_max</span><span class="p">,</span>
+            <span class="n">input_redshift</span><span class="o">=</span><span class="n">input_redshift</span><span class="p">,</span> <span class="n">delta_redshift</span><span class="o">=</span><span class="n">delta_redshift</span><span class="p">,</span>
+            <span class="n">min_redshift</span><span class="o">=</span><span class="n">min_redshift</span><span class="p">,</span> <span class="n">max_redshift</span><span class="o">=</span><span class="n">max_redshift</span><span class="p">,</span>
+            <span class="n">input_sigma</span><span class="o">=</span><span class="n">input_sigma</span><span class="p">,</span> <span class="n">delta_sigma</span><span class="o">=</span><span class="n">delta_sigma</span><span class="p">,</span> <span class="n">min_sigma</span><span class="o">=</span><span class="n">min_sigma</span><span class="p">,</span> <span class="n">max_sigma</span><span class="o">=</span><span class="n">max_sigma</span><span class="p">,</span>
+            <span class="n">input_AV</span><span class="o">=</span><span class="n">input_AV</span><span class="p">,</span> <span class="n">delta_AV</span><span class="o">=</span><span class="n">delta_AV</span><span class="p">,</span> <span class="n">min_AV</span><span class="o">=</span><span class="n">min_AV</span><span class="p">,</span> <span class="n">max_AV</span><span class="o">=</span><span class="n">max_AV</span><span class="p">,</span>
+            <span class="n">plot</span><span class="o">=</span><span class="n">plot</span><span class="p">,</span> <span class="n">single_ssp</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">ratio</span><span class="o">=</span><span class="n">ratio</span><span class="p">,</span> <span class="n">y_ratio</span><span class="o">=</span><span class="n">y_ratio</span><span class="p">,</span> <span class="n">fit_sigma_rnd</span><span class="o">=</span><span class="n">fit_sigma_rnd</span><span class="p">,</span>
+            <span class="n">sps_class</span><span class="o">=</span><span class="n">StellarSynthesis</span><span class="p">,</span> <span class="n">lvmdap_dir</span><span class="o">=</span><span class="n">lvmdap_dir</span>
+        <span class="p">)</span>
+        <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"# END: refining gas fitting, refine_gas:</span><span class="si">{</span><span class="n">refine_gas</span><span class="si">}</span><span class="s2"> ..."</span><span class="p">);</span>
+        <span class="nb">print</span><span class="p">(</span><span class="s2">"########################################"</span><span class="p">);</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s2">"# END RSP fitting..."</span><span class="p">);</span>
+    <span class="nb">print</span><span class="p">(</span><span class="s2">"########################################"</span><span class="p">);</span>
+    <span class="k">return</span> <span class="n">cf</span><span class="p">,</span> <span class="n">SPS</span></div>
+
+
+
+
+<span class="c1">####################################################</span>
+<span class="c1"># MAIN script. Create a simulation using a yaml file</span>
+<span class="c1">####################################################</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_main</span><span class="p">(</span><span class="n">cmd_args</span><span class="o">=</span><span class="n">sys</span><span class="o">.</span><span class="n">argv</span><span class="p">[</span><span class="mi">1</span><span class="p">:]):</span>
+<span class="w">  </span><span class="sd">"""The simulation command constructs model spectra for the supplied stellar and emission</span>
+<span class="sd">  inputs.</span>
+
+<span class="sd">  Parameters</span>
+<span class="sd">  ----------</span>
+<span class="sd">  cmd_args : sequence of str or None</span>
+<span class="sd">      Command-line tokens to parse, in argument order. Defaults to ``sys.argv[1:]``.</span>
+
+<span class="sd">  Notes</span>
+<span class="sd">  -----</span>
+<span class="sd">  Saves the simulated spectra in the model output file.</span>
+
+<span class="sd">  May print progress, diagnostics, or the result to the terminal.</span>
+<span class="sd">  """</span>
+  <span class="n">PLATESCALE</span> <span class="o">=</span> <span class="mf">112.36748321030637</span>
+
+  <span class="c1">#    print(f'n_MC = {__n_Monte_Carlo__}')</span>
+  <span class="c1">#    quit()</span>
+
+  <span class="n">parser</span> <span class="o">=</span> <span class="n">argparse</span><span class="o">.</span><span class="n">ArgumentParser</span><span class="p">(</span>
+    <span class="n">description</span><span class="o">=</span><span class="s2">"lvm-dap-yaml LVM_FILE OUTPUT_LABEL CONFIG.YAML"</span>
+  <span class="p">)</span>
+
+    
+  <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+    <span class="s2">"lvm_file"</span><span class="p">,</span> <span class="n">metavar</span><span class="o">=</span><span class="s2">"lvm_file"</span><span class="p">,</span>
+    <span class="n">help</span><span class="o">=</span><span class="s2">"input LVM spectrum to use for the simulation"</span>
+  <span class="p">)</span>
+  
+  <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+    <span class="s2">"label"</span><span class="p">,</span>
+    <span class="n">help</span><span class="o">=</span><span class="s2">"string to label the current run"</span>
+  <span class="p">)</span>
+  
+  <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+    <span class="s2">"config_yaml"</span><span class="p">,</span>
+    <span class="n">help</span><span class="o">=</span><span class="s2">"config_yaml with the fitting parameters"</span>
+  <span class="p">)</span>
+
+<span class="c1">#  ref_file=args.DAP_output_in</span>
+<span class="c1">#  dap_file=args.DAP_table_in</span>
+  
+  <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+    <span class="s2">"-n_sim"</span><span class="p">,</span>  <span class="n">metavar</span><span class="o">=</span><span class="s2">"n_sim"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span>
+    <span class="n">help</span><span class="o">=</span><span class="s2">"Number of simulated spectra. Default =10"</span><span class="p">,</span>
+    <span class="n">default</span><span class="o">=</span><span class="mi">10</span>
+  <span class="p">)</span>
+  
+  <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+    <span class="s2">"-n_st"</span><span class="p">,</span>  <span class="n">metavar</span><span class="o">=</span><span class="s2">"n_st"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span>
+    <span class="n">help</span><span class="o">=</span><span class="s2">"Number of stars included in the model. Default =10"</span><span class="p">,</span>
+    <span class="n">default</span><span class="o">=</span><span class="mi">10</span>
+  <span class="p">)</span>
+  
+  <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+    <span class="s2">"-f_st"</span><span class="p">,</span> <span class="n">metavar</span> <span class="o">=</span> <span class="s1">'f_scale_st'</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">float64</span><span class="p">,</span>
+    <span class="n">help</span><span class="o">=</span><span class="s2">"Scaling factor applied to the stellar population spectra (~S/N level). Default = 1.0"</span><span class="p">,</span>
+    <span class="n">default</span><span class="o">=</span><span class="mf">10.0</span>
+  <span class="p">)</span>
+  
+  <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+    <span class="s2">"-f_el"</span><span class="p">,</span> <span class="n">metavar</span> <span class="o">=</span> <span class="s1">'f_scale_el'</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">float64</span><span class="p">,</span>
+    <span class="n">help</span><span class="o">=</span><span class="s2">"Scaling factor applied to the emission lines with respect to the reference. Default = 1.0"</span><span class="p">,</span>
+    <span class="n">default</span><span class="o">=</span><span class="mf">1.0</span>
+  <span class="p">)</span>
+
+  <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+    <span class="s2">"-dap_fwhm"</span><span class="p">,</span> <span class="n">metavar</span> <span class="o">=</span> <span class="s1">'dap_fwhm'</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">float64</span><span class="p">,</span>
+    <span class="n">help</span><span class="o">=</span><span class="s2">"Scaling factor applied to input DAP non-parametric dispersion for the emission lines to transform to the sigma of a Gaussian. Default = 2.354"</span><span class="p">,</span>
+    <span class="n">default</span><span class="o">=</span><span class="mf">2.354</span>
+  <span class="p">)</span>
+
+  <span class="n">f_scale</span><span class="o">=</span><span class="mf">1e16</span>
+  <span class="c1">#label=f'sim_{n_sim}_{n_st}_{f_scale_st}_{f_scale_el}'</span>
+
+  <span class="c1">#</span>
+  <span class="c1"># Args to include in the YAML file</span>
+  <span class="c1">#</span>
+  <span class="c1"># lvmCFrame=f'data/lvmCFrame-{fileID}.fits'</span>
+  <span class="c1"># ref_file=f"output_ofelia_new/dap-rsp30-sn20-{fileID}.output.fits.gz"</span>
+  <span class="c1"># dap_file=f"output_ofelia_new/dap-rsp30-sn20-{fileID}.dap.fits.gz"</span>
+  
+  
+  
+  <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+    <span class="s2">"-d"</span><span class="p">,</span> <span class="s2">"--debug"</span><span class="p">,</span>
+    <span class="n">help</span><span class="o">=</span><span class="s2">"debugging mode. Defaults to false."</span><span class="p">,</span>
+    <span class="n">action</span><span class="o">=</span><span class="s2">"store_true"</span>
+  <span class="p">)</span>
+  
+  
+  
+  <span class="n">args</span> <span class="o">=</span> <span class="n">parser</span><span class="o">.</span><span class="n">parse_args</span><span class="p">(</span><span class="n">cmd_args</span><span class="p">)</span>
+  <span class="nb">print</span><span class="p">(</span><span class="n">cmd_args</span><span class="p">)</span>
+  <span class="nb">print</span><span class="p">(</span><span class="n">args</span><span class="p">)</span>
+  <span class="k">if</span> <span class="ow">not</span> <span class="n">args</span><span class="o">.</span><span class="n">debug</span><span class="p">:</span>
+    <span class="n">sys</span><span class="o">.</span><span class="n">excepthook</span> <span class="o">=</span> <span class="n">_no_traceback</span>
+  <span class="k">else</span><span class="p">:</span>
+    <span class="n">pprint</span><span class="p">(</span><span class="s2">"COMMAND LINE ARGUMENTS"</span><span class="p">)</span>
+    <span class="n">pprint</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">args</span><span class="si">}</span><span class="se">\n</span><span class="s2">"</span><span class="p">)</span>
+
+    
+  <span class="n">n_sim</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">n_sim</span>
+  <span class="n">n_st</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">n_st</span>
+  <span class="n">f_scale_st</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">f_st</span>
+  <span class="n">f_scale_el</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">f_el</span>
+  <span class="n">dap_fwhm</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">dap_fwhm</span>
+
+  <span class="c1">#</span>
+  <span class="c1"># Read the YAML file</span>
+  <span class="c1">#</span>
+  <span class="nb">print</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">config_yaml</span><span class="p">)</span>
+  <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">config_yaml</span><span class="p">,</span> <span class="s1">'r'</span><span class="p">)</span> <span class="k">as</span> <span class="n">yaml_file</span><span class="p">:</span>
+    <span class="n">dap_config_args</span> <span class="o">=</span> <span class="n">yaml</span><span class="o">.</span><span class="n">safe_load</span><span class="p">(</span><span class="n">yaml_file</span><span class="p">)</span>
+    <span class="c1">#</span>
+    <span class="c1"># We add the full list of arguments</span>
+    <span class="c1">#</span>
+  <span class="n">dict_param</span><span class="o">=</span><span class="p">{}</span>
+  <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">dap_config_args</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+    <span class="k">if</span><span class="p">(</span><span class="nb">isinstance</span><span class="p">(</span><span class="n">v</span><span class="p">,</span> <span class="nb">str</span><span class="p">)):</span>
+      <span class="n">v</span><span class="o">=</span><span class="n">v</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="s2">".."</span><span class="p">,</span><span class="n">dap_config_args</span><span class="p">[</span><span class="s1">'lvmdap_dir'</span><span class="p">])</span>
+      <span class="n">dict_param</span><span class="p">[</span><span class="n">k</span><span class="p">]</span><span class="o">=</span><span class="n">v</span>
+    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+      <span class="s1">'--'</span> <span class="o">+</span> <span class="n">k</span><span class="p">,</span> <span class="n">default</span><span class="o">=</span><span class="n">v</span>
+    <span class="p">)</span>
+
+  <span class="c1">#</span>
+  <span class="c1"># We transform it to a set of arguments</span>
+  <span class="c1">#</span>
+
+  <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+    <span class="s2">"--flux-scale"</span><span class="p">,</span> <span class="n">metavar</span><span class="o">=</span><span class="p">(</span><span class="s2">"min"</span><span class="p">,</span><span class="s2">"max"</span><span class="p">),</span> <span class="nb">type</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">float64</span><span class="p">,</span> <span class="n">nargs</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span>
+    <span class="n">help</span><span class="o">=</span><span class="s2">"scale of the flux in the input spectrum"</span><span class="p">,</span>
+    <span class="n">default</span><span class="o">=</span><span class="p">[</span><span class="o">-</span><span class="mi">1</span><span class="p">,</span> <span class="o">+</span><span class="mi">1</span><span class="p">]</span>
+  <span class="p">)</span>
+  
+  <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span>
+    <span class="s2">"--plot"</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">int64</span><span class="p">,</span>
+    <span class="n">help</span><span class="o">=</span><span class="s2">"whether to plot (1) or not (0, default) the fitting procedure. If 2, a plot of the result is store in a file without display on screen"</span><span class="p">,</span>
+    <span class="n">default</span><span class="o">=</span><span class="mi">0</span>
+  <span class="p">)</span>
+  
+  <span class="n">args</span> <span class="o">=</span> <span class="n">parser</span><span class="o">.</span><span class="n">parse_args</span><span class="p">(</span><span class="n">cmd_args</span><span class="p">)</span>
+
+  <span class="n">args</span><span class="o">.</span><span class="n">label</span><span class="o">=</span><span class="sa">f</span><span class="s1">'sim_</span><span class="si">{</span><span class="n">args</span><span class="o">.</span><span class="n">label</span><span class="si">}</span><span class="s1">_</span><span class="si">{</span><span class="n">n_sim</span><span class="si">}</span><span class="s1">_</span><span class="si">{</span><span class="n">n_st</span><span class="si">}</span><span class="s1">_</span><span class="si">{</span><span class="n">f_scale_st</span><span class="si">}</span><span class="s1">_</span><span class="si">{</span><span class="n">f_scale_el</span><span class="si">}</span><span class="s1">'</span>
+    
+
+
+  <span class="n">lvmCFrame</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">lvm_file</span>
+  <span class="n">ref_file</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">DAP_output_in</span>
+  <span class="n">dap_file</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">DAP_table_in</span>
+  
+  <span class="nb">print</span><span class="p">(</span><span class="s2">"##############################################"</span><span class="p">)</span>
+  <span class="nb">print</span><span class="p">(</span><span class="s2">"# Reading reference files..."</span><span class="p">)</span>
+  <span class="n">hdu_org</span><span class="o">=</span><span class="n">fits</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="n">lvmCFrame</span><span class="p">)</span>
+  <span class="n">hdu</span><span class="o">=</span><span class="n">fits</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="n">ref_file</span><span class="p">)</span>
+  <span class="n">tab_DAP</span><span class="o">=</span><span class="n">read_DAP_file</span><span class="p">(</span><span class="n">dap_file</span><span class="p">,</span><span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+  <span class="n">tab_DAP</span><span class="o">.</span><span class="n">sort</span><span class="p">(</span><span class="s1">'fiberid'</span><span class="p">)</span>
+  <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"# N.Spec. input: </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">tab_DAP</span><span class="p">)</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>                                
+  <span class="nb">print</span><span class="p">(</span><span class="s2">"# Done..."</span><span class="p">)</span>
+  <span class="nb">print</span><span class="p">(</span><span class="s2">"##############################################"</span><span class="p">)</span>
+  
+  
+  
+  <span class="n">tab_PT_org</span> <span class="o">=</span> <span class="n">read_PT</span><span class="p">(</span><span class="n">lvmCFrame</span><span class="p">,</span><span class="s1">'none'</span><span class="p">,</span><span class="n">ny_range</span><span class="o">=</span><span class="kc">None</span><span class="p">)</span>
+  <span class="c1">#hdu_org[0].header['dap_ver']=1.240208</span>
+  <span class="n">hdu_org</span><span class="p">[</span><span class="s1">'FLUX'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">=</span><span class="n">hdu_org</span><span class="p">[</span><span class="s1">'FLUX'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="n">tab_PT_org</span><span class="p">[</span><span class="s1">'mask'</span><span class="p">]]</span>
+  <span class="n">hdu_org</span><span class="p">[</span><span class="s1">'ERROR'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">=</span><span class="n">hdu_org</span><span class="p">[</span><span class="s1">'ERROR'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="n">tab_PT_org</span><span class="p">[</span><span class="s1">'mask'</span><span class="p">]]</span>
+  <span class="n">hdu_org</span><span class="p">[</span><span class="s1">'MASK'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">=</span><span class="n">hdu_org</span><span class="p">[</span><span class="s1">'MASK'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="n">tab_PT_org</span><span class="p">[</span><span class="s1">'mask'</span><span class="p">]]</span>
+  <span class="n">hdu_org</span><span class="p">[</span><span class="s1">'FWHM'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">=</span><span class="n">hdu_org</span><span class="p">[</span><span class="s1">'FWHM'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="n">tab_PT_org</span><span class="p">[</span><span class="s1">'mask'</span><span class="p">]]</span>
+  <span class="n">hdu_org</span><span class="p">[</span><span class="s1">'SKY'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">=</span><span class="n">hdu_org</span><span class="p">[</span><span class="s1">'SKY'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="n">tab_PT_org</span><span class="p">[</span><span class="s1">'mask'</span><span class="p">]]</span>
+  <span class="n">hdu_org</span><span class="p">[</span><span class="s1">'SKY_ERROR'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">=</span><span class="n">hdu_org</span><span class="p">[</span><span class="s1">'SKY_ERROR'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="n">tab_PT_org</span><span class="p">[</span><span class="s1">'mask'</span><span class="p">]]</span>
+  <span class="n">hdu_org</span><span class="p">[</span><span class="s1">'SLITMAP'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">=</span><span class="n">hdu_org</span><span class="p">[</span><span class="s1">'SLITMAP'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="n">tab_PT_org</span><span class="p">[</span><span class="s1">'mask'</span><span class="p">]]</span>
+  <span class="c1">#hdu_org.info()</span>
+  
+  <span class="n">pe_e</span><span class="o">=</span><span class="p">[]</span>
+  <span class="n">w_e</span><span class="o">=</span><span class="p">[]</span>
+  <span class="k">for</span> <span class="n">td_col</span> <span class="ow">in</span> <span class="n">tab_DAP</span><span class="o">.</span><span class="n">columns</span><span class="p">:</span>
+    <span class="k">if</span> <span class="p">((</span><span class="n">td_col</span><span class="o">.</span><span class="n">find</span><span class="p">(</span><span class="s2">"_pe_"</span><span class="p">)</span><span class="o">==-</span><span class="mi">1</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">td_col</span><span class="o">.</span><span class="n">find</span><span class="p">(</span><span class="s2">"e_flux_"</span><span class="p">)</span><span class="o">&gt;-</span><span class="mi">1</span><span class="p">)):</span>
+      <span class="n">l_name</span> <span class="o">=</span> <span class="n">td_col</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="s1">'e_flux_'</span><span class="p">,</span><span class="s1">''</span><span class="p">)</span>
+      <span class="n">w_name</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">l_name</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="s2">"_"</span><span class="p">)[</span><span class="o">-</span><span class="mi">1</span><span class="p">])</span>
+      <span class="n">pe_e</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">l_name</span><span class="p">)</span>
+      <span class="n">w_e</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">w_name</span><span class="p">)</span>
+  <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s1">'# Number of emission lines in the model: </span><span class="si">{</span><span class="nb">len</span><span class="p">(</span><span class="n">pe_e</span><span class="p">)</span><span class="si">}</span><span class="s1">'</span><span class="p">)</span>
+
+
+
+  <span class="n">hdu_org</span><span class="p">[</span><span class="s1">'FLUX'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">=</span><span class="n">hdu_org</span><span class="p">[</span><span class="s1">'FLUX'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="mi">0</span><span class="p">:</span><span class="n">n_sim</span><span class="p">,:]</span>
+  <span class="n">hdu_org</span><span class="p">[</span><span class="s1">'ERROR'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">=</span><span class="n">hdu_org</span><span class="p">[</span><span class="s1">'ERROR'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="mi">0</span><span class="p">:</span><span class="n">n_sim</span><span class="p">,:]</span>
+  <span class="n">hdu_org</span><span class="p">[</span><span class="s1">'MASK'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">=</span><span class="n">hdu_org</span><span class="p">[</span><span class="s1">'MASK'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="mi">0</span><span class="p">:</span><span class="n">n_sim</span><span class="p">,:]</span>
+  <span class="n">hdu_org</span><span class="p">[</span><span class="s1">'FWHM'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">=</span><span class="n">hdu_org</span><span class="p">[</span><span class="s1">'FWHM'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="mi">0</span><span class="p">:</span><span class="n">n_sim</span><span class="p">,:]</span>
+  <span class="n">hdu_org</span><span class="p">[</span><span class="s1">'SKY'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">=</span><span class="n">hdu_org</span><span class="p">[</span><span class="s1">'SKY'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="mi">0</span><span class="p">:</span><span class="n">n_sim</span><span class="p">,:]</span>
+  <span class="n">hdu_org</span><span class="p">[</span><span class="s1">'SKY_ERROR'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">=</span><span class="n">hdu_org</span><span class="p">[</span><span class="s1">'SKY_ERROR'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="mi">0</span><span class="p">:</span><span class="n">n_sim</span><span class="p">,:]</span>
+  <span class="n">hdu_org</span><span class="p">[</span><span class="s1">'SLITMAP'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">=</span><span class="n">hdu_org</span><span class="p">[</span><span class="s1">'SLITMAP'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="mi">0</span><span class="p">:</span><span class="n">n_sim</span><span class="p">]</span>
+  <span class="c1">#hdu_org.info()</span>
+  
+  <span class="c1">#print(hdu[0].data.shape)</span>
+  <span class="c1">#print(hdu[0].header["NAXIS1"])</span>
+  <span class="c1">#print(hdu[0].header["NAXIS2"])</span>
+  <span class="c1">#print(hdu[0].header["NAXIS3"])</span>
+  <span class="c1">#print(hdu[0].header["CRVAL1"])</span>
+  
+
+  <span class="n">wave</span> <span class="o">=</span> <span class="n">hdu</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">header</span><span class="p">[</span><span class="s2">"CRVAL1"</span><span class="p">]</span><span class="o">+</span><span class="n">hdu</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">header</span><span class="p">[</span><span class="s2">"CDELT1"</span><span class="p">]</span><span class="o">*</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">hdu</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">header</span><span class="p">[</span><span class="s2">"NAXIS1"</span><span class="p">]))</span><span class="c1">#-hdu[0].header["CRPIX1"])</span>
+
+
+
+  <span class="c1">#</span>
+  <span class="c1"># Create emission lines!</span>
+  <span class="c1">#</span>
+  <span class="n">spec2D_elines</span><span class="o">=</span><span class="mf">0.0</span><span class="o">*</span><span class="n">hdu_org</span><span class="p">[</span><span class="s1">'FLUX'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span>
+  <span class="k">for</span> <span class="n">i</span><span class="p">,</span><span class="n">spec2D_now</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">spec2D_elines</span><span class="p">):</span>
+    <span class="k">for</span> <span class="n">j</span><span class="p">,(</span><span class="n">pe_now</span><span class="p">,</span><span class="n">w_now</span><span class="p">)</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="nb">zip</span><span class="p">(</span><span class="n">pe_e</span><span class="p">,</span><span class="n">w_e</span><span class="p">)):</span>        
+      <span class="n">F</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">tab_DAP</span><span class="p">[</span><span class="sa">f</span><span class="s1">'flux_</span><span class="si">{</span><span class="n">pe_now</span><span class="si">}</span><span class="s1">'</span><span class="p">][</span><span class="n">i</span><span class="p">])</span>
+      <span class="n">D</span><span class="o">=</span><span class="n">tab_DAP</span><span class="p">[</span><span class="sa">f</span><span class="s1">'disp_</span><span class="si">{</span><span class="n">pe_now</span><span class="si">}</span><span class="s1">'</span><span class="p">][</span><span class="n">i</span><span class="p">]</span>
+      <span class="n">V</span><span class="o">=</span><span class="n">tab_DAP</span><span class="p">[</span><span class="sa">f</span><span class="s1">'vel_</span><span class="si">{</span><span class="n">pe_now</span><span class="si">}</span><span class="s1">'</span><span class="p">][</span><span class="n">i</span><span class="p">]</span>
+      <span class="n">spec_eline</span> <span class="o">=</span> <span class="n">eline</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span><span class="n">w_now</span><span class="p">,</span><span class="n">F</span><span class="p">,</span><span class="n">D</span><span class="p">,</span><span class="n">V</span><span class="p">,</span><span class="n">dap_fwhm</span><span class="o">=</span><span class="n">dap_fwhm</span><span class="p">)</span>
+      <span class="n">spec2D_now</span> <span class="o">+=</span> <span class="n">spec_eline</span>
+      
+  <span class="n">i_spec</span><span class="o">=</span><span class="mi">0</span>
+  <span class="n">org_spec</span> <span class="o">=</span> <span class="n">hdu</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span><span class="n">i_spec</span><span class="p">,:]</span>
+  <span class="n">mod_spec</span> <span class="o">=</span> <span class="n">hdu</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="mi">1</span><span class="p">,</span><span class="n">i_spec</span><span class="p">,:]</span>
+  <span class="n">res_spec</span> <span class="o">=</span> <span class="n">hdu</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="mi">4</span><span class="p">,</span><span class="n">i_spec</span><span class="p">,:]</span>
+  
+
+  <span class="c1"># OUTPUT NAMES ---------------------------------------------------------------------------------</span>
+  <span class="n">out_file_elines</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">output_path</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"elines_</span><span class="si">{</span><span class="n">args</span><span class="o">.</span><span class="n">label</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+  <span class="n">out_file_single</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">output_path</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"single_</span><span class="si">{</span><span class="n">args</span><span class="o">.</span><span class="n">label</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+  <span class="n">out_file_coeffs</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">output_path</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"coeffs_</span><span class="si">{</span><span class="n">args</span><span class="o">.</span><span class="n">label</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+  <span class="n">out_file_fit</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">output_path</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"sim_</span><span class="si">{</span><span class="n">args</span><span class="o">.</span><span class="n">label</span><span class="si">}</span><span class="s2">.fits"</span><span class="p">)</span>
+  <span class="n">out_file_ps</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">output_path</span><span class="p">,</span> <span class="n">args</span><span class="o">.</span><span class="n">label</span><span class="p">)</span>
+  <span class="n">out_file_stdout</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">output_path</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"log_</span><span class="si">{</span><span class="n">args</span><span class="o">.</span><span class="n">label</span><span class="si">}</span><span class="s2">.log"</span><span class="p">)</span>
+  
+
+
+  <span class="k">if</span> <span class="n">args</span><span class="o">.</span><span class="n">clear_outputs</span><span class="p">:</span>
+    <span class="n">clean_preview_results_files</span><span class="p">(</span><span class="n">out_file_ps</span><span class="p">,</span> <span class="n">out_file_elines</span><span class="p">,</span> <span class="n">out_file_single</span><span class="p">,</span> <span class="n">out_file_coeffs</span><span class="p">,</span> <span class="n">out_file_fit</span><span class="p">)</span>
+
+  <span class="n">seed</span> <span class="o">=</span> <span class="n">print_time</span><span class="p">(</span><span class="n">print_seed</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">get_time_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+  <span class="c1">#print(out_file_ps)</span>
+  <span class="c1">#</span>
+  <span class="c1"># Range of NL parameters</span>
+  <span class="c1">#</span>
+  <span class="n">a_redshift</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="mf">0.5</span><span class="o">*</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">redshift</span><span class="p">[</span><span class="mi">3</span><span class="p">]</span><span class="o">+</span><span class="n">args</span><span class="o">.</span><span class="n">redshift</span><span class="p">[</span><span class="mi">2</span><span class="p">]),</span><span class="mf">0.33</span><span class="o">*</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">redshift</span><span class="p">[</span><span class="mi">3</span><span class="p">]</span><span class="o">-</span><span class="n">args</span><span class="o">.</span><span class="n">redshift</span><span class="p">[</span><span class="mi">2</span><span class="p">]),</span> <span class="n">n_sim</span><span class="p">)</span>
+  <span class="n">a_sigma</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="mf">0.5</span><span class="o">*</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">sigma</span><span class="p">[</span><span class="mi">3</span><span class="p">]</span><span class="o">+</span><span class="n">args</span><span class="o">.</span><span class="n">sigma</span><span class="p">[</span><span class="mi">2</span><span class="p">]),</span><span class="mf">0.33</span><span class="o">*</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">sigma</span><span class="p">[</span><span class="mi">3</span><span class="p">]</span><span class="o">-</span><span class="n">args</span><span class="o">.</span><span class="n">sigma</span><span class="p">[</span><span class="mi">2</span><span class="p">]),</span> <span class="n">n_sim</span><span class="p">)</span>
+  <span class="n">a_AV</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="mf">0.5</span><span class="o">*</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">AV</span><span class="p">[</span><span class="mi">3</span><span class="p">]</span><span class="o">+</span><span class="n">args</span><span class="o">.</span><span class="n">AV</span><span class="p">[</span><span class="mi">2</span><span class="p">]),</span><span class="mf">0.33</span><span class="o">*</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">AV</span><span class="p">[</span><span class="mi">3</span><span class="p">]</span><span class="o">-</span><span class="n">args</span><span class="o">.</span><span class="n">AV</span><span class="p">[</span><span class="mi">2</span><span class="p">]),</span> <span class="n">n_sim</span><span class="p">)</span>
+  
+<span class="c1">#  sys.stdout = open(out_file_stdout, 'w')</span>
+  <span class="k">for</span> <span class="n">i_sim</span> <span class="ow">in</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">n_sim</span><span class="p">):</span>
+    <span class="n">random_map</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span><span class="mf">1.0</span><span class="p">,</span><span class="n">size</span><span class="o">=</span><span class="p">(</span><span class="n">hdu</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span><span class="n">hdu</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">2</span><span class="p">]))</span>
+    <span class="n">err_map</span><span class="o">=</span><span class="n">random_map</span><span class="o">*</span><span class="n">hdu</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="mi">4</span><span class="p">,:,:]</span>
+    <span class="n">random_index</span><span class="o">=</span><span class="n">hdu</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span><span class="o">*</span><span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">rand</span><span class="p">(</span><span class="n">hdu</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">2</span><span class="p">])</span>
+    <span class="n">random_index</span><span class="o">=</span><span class="n">random_index</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">int</span><span class="p">)</span>
+    <span class="n">err_spec</span><span class="o">=</span><span class="mf">0.0</span><span class="o">*</span><span class="n">res_spec</span>
+    <span class="n">err_spec_t</span><span class="o">=</span><span class="mf">0.0</span><span class="o">*</span><span class="n">res_spec</span>
+    <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">hdu</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">2</span><span class="p">]):</span>
+      <span class="n">err_spec</span><span class="p">[</span><span class="n">i</span><span class="p">]</span><span class="o">=</span><span class="n">err_map</span><span class="p">[</span><span class="n">random_index</span><span class="p">[</span><span class="n">i</span><span class="p">],</span><span class="n">i</span><span class="p">]</span>
+      <span class="c1">#</span>
+      <span class="c1"># Change this</span>
+      <span class="c1">#</span>
+      <span class="n">err_spec_t</span><span class="p">[</span><span class="n">i</span><span class="p">]</span><span class="o">=</span><span class="n">hdu</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="mi">4</span><span class="p">,:,:][</span><span class="n">random_index</span><span class="p">[</span><span class="n">i</span><span class="p">],</span><span class="n">i</span><span class="p">]</span>
+    <span class="n">err_spec_t</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">nan_to_num</span><span class="p">(</span><span class="n">err_spec_t</span><span class="p">,</span><span class="n">nan</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">nanmedian</span><span class="p">(</span><span class="n">err_spec_t</span><span class="p">))</span>
+    <span class="n">wl__w</span><span class="p">,</span> <span class="n">f__w</span><span class="p">,</span> <span class="n">ef__w</span> <span class="o">=</span> <span class="n">wave</span><span class="p">,</span> <span class="n">org_spec</span><span class="p">,</span> <span class="n">res_spec</span>
+<span class="c1">#    out_file = args.output_path+'/sim_junk.fits'</span>
+    <span class="n">out_file</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">output_path</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"sim_junk_</span><span class="si">{</span><span class="n">args</span><span class="o">.</span><span class="n">label</span><span class="si">}</span><span class="s2">.fits"</span><span class="p">)</span>
+    <span class="n">config_file</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">config_file</span>
+    <span class="n">rsp_hdu</span><span class="o">=</span><span class="n">fits</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">rsp_file</span><span class="p">)</span>
+    <span class="n">n_coeffs</span><span class="o">=</span><span class="n">rsp_hdu</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">header</span><span class="p">[</span><span class="s1">'NAXIS2'</span><span class="p">]</span>
+    <span class="n">coeffs_random</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">rand</span><span class="p">(</span><span class="n">n_coeffs</span><span class="p">)</span>
+    <span class="n">coeffs_select</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">n_coeffs</span><span class="p">)</span>
+    <span class="n">choice</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">choice</span><span class="p">(</span><span class="n">rsp_hdu</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">header</span><span class="p">[</span><span class="s1">'NAXIS2'</span><span class="p">],</span> <span class="n">n_st</span><span class="p">)</span>
+    <span class="n">coeffs_select</span><span class="p">[</span><span class="n">choice</span><span class="p">]</span><span class="o">=</span><span class="n">coeffs_random</span><span class="p">[</span><span class="n">choice</span><span class="p">]</span>
+    <span class="n">coeffs_input</span><span class="o">=</span><span class="n">coeffs_select</span><span class="o">/</span><span class="n">np</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">coeffs_select</span><span class="p">)</span>
+    <span class="n">model_spectra</span> <span class="o">=</span> <span class="p">[]</span>
+    
+    <span class="k">if</span> <span class="p">(</span><span class="n">i_sim</span><span class="o">==</span><span class="mi">0</span><span class="p">):</span>
+      <span class="n">SPS_master</span><span class="o">=</span><span class="kc">None</span>
+    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s1">'### (AV,redshift,sigma) : </span><span class="si">{</span><span class="n">a_AV</span><span class="p">[</span><span class="n">i_sim</span><span class="p">]</span><span class="si">}</span><span class="s1">,</span><span class="si">{</span><span class="n">a_redshift</span><span class="p">[</span><span class="n">i_sim</span><span class="p">]</span><span class="si">}</span><span class="s1">,</span><span class="si">{</span><span class="n">a_sigma</span><span class="p">[</span><span class="n">i_sim</span><span class="p">]</span><span class="si">}</span><span class="s1">'</span><span class="p">)</span>    
+    <span class="n">_</span><span class="p">,</span> <span class="n">SPS</span> <span class="o">=</span> <span class="n">model_rsp_elines_single_main</span><span class="p">(</span>
+      <span class="n">wl__w</span><span class="p">,</span> <span class="n">f__w</span><span class="p">,</span> <span class="n">ef__w</span><span class="p">,</span> <span class="n">args</span><span class="o">.</span><span class="n">rsp_file</span><span class="p">,</span>  <span class="n">config_file</span><span class="p">,</span> <span class="n">out_file</span><span class="p">,</span> <span class="n">ssp_nl_fit_file</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">rsp_file</span><span class="p">,</span>
+      <span class="n">w_min</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">w_range</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">w_max</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">w_range</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">nl_w_min</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">w_range_nl</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span>
+      <span class="n">nl_w_max</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">w_range_nl</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">mask_list</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">mask_file</span><span class="p">,</span>
+      <span class="nb">min</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">flux_scale</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="nb">max</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">flux_scale</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">elines_mask_file</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">emission_lines_file</span><span class="p">,</span>
+      <span class="n">fit_gas</span><span class="o">=</span><span class="ow">not</span> <span class="n">args</span><span class="o">.</span><span class="n">ignore_gas</span><span class="p">,</span> 
+      <span class="n">input_redshift</span><span class="o">=</span><span class="n">a_redshift</span><span class="p">[</span><span class="n">i_sim</span><span class="p">],</span> <span class="n">delta_redshift</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">redshift</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> 
+      <span class="n">min_redshift</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">redshift</span><span class="p">[</span><span class="mi">2</span><span class="p">],</span> <span class="n">max_redshift</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">redshift</span><span class="p">[</span><span class="mi">3</span><span class="p">],</span>
+      <span class="n">input_sigma</span><span class="o">=</span><span class="n">a_sigma</span><span class="p">[</span><span class="n">i_sim</span><span class="p">],</span> <span class="n">delta_sigma</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">sigma</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">min_sigma</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">sigma</span><span class="p">[</span><span class="mi">2</span><span class="p">],</span> <span class="n">max_sigma</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">sigma</span><span class="p">[</span><span class="mi">3</span><span class="p">],</span>
+      <span class="n">input_AV</span><span class="o">=</span><span class="n">a_AV</span><span class="p">[</span><span class="n">i_sim</span><span class="p">],</span> <span class="n">delta_AV</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">AV</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">min_AV</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">AV</span><span class="p">[</span><span class="mi">2</span><span class="p">],</span> <span class="n">max_AV</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">AV</span><span class="p">[</span><span class="mi">3</span><span class="p">],</span>
+      <span class="n">sigma_inst</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">sigma_inst</span><span class="p">,</span> <span class="n">plot</span><span class="o">=</span><span class="n">args</span><span class="o">.</span><span class="n">plot</span><span class="p">,</span> <span class="n">sps_class</span><span class="o">=</span><span class="n">StellarSynthesis</span><span class="p">,</span>
+      <span class="n">coeffs_input</span><span class="o">=</span><span class="n">coeffs_input</span><span class="p">,</span> <span class="n">SPS_master</span><span class="o">=</span><span class="n">SPS_master</span><span class="p">,</span>
+      <span class="n">lvmdap_dir</span><span class="o">=</span><span class="n">dap_config_args</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">'lvmdap_dir'</span><span class="p">)</span>
+    <span class="p">)</span>
+    <span class="n">SPS_master</span><span class="o">=</span><span class="n">SPS</span>
+    <span class="n">i</span><span class="o">=</span><span class="n">i_sim</span>
+    <span class="n">SPS</span><span class="o">.</span><span class="n">output_gas_emission</span><span class="p">(</span><span class="n">filename</span><span class="o">=</span><span class="n">out_file_elines</span><span class="p">,</span> <span class="n">spec_id</span><span class="o">=</span><span class="n">i</span><span class="p">)</span>
+    <span class="n">SPS</span><span class="o">.</span><span class="n">output_coeffs_MC</span><span class="p">(</span><span class="n">filename</span><span class="o">=</span><span class="n">out_file_coeffs</span><span class="p">,</span> <span class="n">write_header</span><span class="o">=</span><span class="n">i</span><span class="o">==</span><span class="mi">0</span><span class="p">)</span>
+    <span class="n">SPS</span><span class="o">.</span><span class="n">output</span><span class="p">(</span><span class="n">filename</span><span class="o">=</span><span class="n">out_file_ps</span><span class="p">,</span> <span class="n">write_header</span><span class="o">=</span><span class="n">i</span><span class="o">==</span><span class="mi">0</span><span class="p">,</span> <span class="n">block_plot</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+    <span class="n">hdu_org</span><span class="p">[</span><span class="s1">'FLUX'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">[</span><span class="n">i_sim</span><span class="p">,:]</span><span class="o">=</span><span class="n">SPS</span><span class="o">.</span><span class="n">spectra</span><span class="p">[</span><span class="s1">'model_min'</span><span class="p">]</span><span class="o">+</span><span class="n">err_spec_t</span><span class="o">/</span><span class="n">f_scale_st</span>
+    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s1">'### **** </span><span class="si">{</span><span class="n">i_sim</span><span class="si">}</span><span class="s1">/</span><span class="si">{</span><span class="n">n_sim</span><span class="si">}</span><span class="s1"> *****'</span><span class="p">)</span>
+
+  <span class="c1">#</span>
+  <span class="c1"># Add elines</span>
+  <span class="c1">#</span>
+  <span class="n">hdu_org</span><span class="p">[</span><span class="s1">'FLUX'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">=</span><span class="p">(</span><span class="n">f_scale_st</span><span class="o">*</span><span class="n">hdu_org</span><span class="p">[</span><span class="s1">'FLUX'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">+</span><span class="n">f_scale_el</span><span class="o">*</span><span class="n">spec2D_elines</span><span class="p">)</span><span class="o">/</span><span class="n">f_scale</span>
+  <span class="n">mean_error</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">nanmean</span><span class="p">(</span><span class="n">hdu_org</span><span class="p">[</span><span class="s1">'ERROR'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
+  <span class="c1">#hdu_org['ERROR'].data=0.001*np.abs(np.nan_to_num(hdu_org['FLUX']))</span>
+  <span class="n">hdu_org</span><span class="p">[</span><span class="s1">'ERROR'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">nan_to_num</span><span class="p">(</span><span class="n">hdu_org</span><span class="p">[</span><span class="s1">'ERROR'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">,</span><span class="n">nan</span><span class="o">=</span><span class="n">mean_error</span><span class="p">)</span><span class="c1">#/f_scale</span>
+  <span class="n">mean_flux</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">nanmean</span><span class="p">(</span><span class="n">hdu_org</span><span class="p">[</span><span class="s1">'FLUX'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
+  <span class="n">hdu_org</span><span class="p">[</span><span class="s1">'ERROR'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span> <span class="o">+=</span> <span class="p">(</span><span class="mf">0.7</span><span class="o">*</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">nan_to_num</span><span class="p">(</span><span class="n">hdu_org</span><span class="p">[</span><span class="s1">'FLUX'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">,</span><span class="n">nan</span><span class="o">=</span><span class="n">mean_flux</span><span class="p">))</span><span class="o">+</span><span class="mf">0.3</span><span class="o">*</span><span class="n">mean_flux</span><span class="p">)</span>
+  <span class="n">mean_error</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">nanmean</span><span class="p">(</span><span class="n">hdu_org</span><span class="p">[</span><span class="s1">'ERROR'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
+  <span class="n">hdu_org</span><span class="p">[</span><span class="s1">'ERROR'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span> <span class="o">*=</span> <span class="n">mean_flux</span><span class="o">/</span><span class="n">mean_error</span><span class="o">/</span><span class="n">f_scale_st</span>
+  
+  <span class="n">hdu_org</span><span class="o">.</span><span class="n">writeto</span><span class="p">(</span><span class="n">out_file_fit</span><span class="p">,</span><span class="n">overwrite</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+  <span class="c1">#sys.stdout = original_stdout</span>
+  <span class="nb">print</span><span class="p">(</span><span class="s2">"#############################"</span><span class="p">)</span>
+  <span class="nb">print</span><span class="p">(</span><span class="s1">'# Simulation done'</span><span class="p">)</span>
+  <span class="nb">print</span><span class="p">(</span><span class="s2">"#############################"</span><span class="p">)</span>
+  
+  
+  
+  
+  <span class="n">tab_PT</span> <span class="o">=</span> <span class="n">tab_PT_org</span><span class="p">[</span><span class="n">tab_PT_org</span><span class="p">[</span><span class="s1">'mask'</span><span class="p">]]</span>
+  <span class="n">tab_PT</span> <span class="o">=</span> <span class="n">tab_PT</span><span class="p">[</span><span class="mi">0</span><span class="p">:</span><span class="n">n_sim</span><span class="p">]</span>
+  <span class="n">tab_DAP</span> <span class="o">=</span> <span class="n">tab_DAP</span><span class="p">[</span><span class="mi">0</span><span class="p">:</span><span class="n">n_sim</span><span class="p">]</span>
+  <span class="n">tab_RSP</span><span class="o">=</span><span class="n">read_rsp</span><span class="p">(</span><span class="n">file_ssp</span><span class="o">=</span><span class="n">out_file_ps</span><span class="p">)</span>
+  <span class="n">tab_RSP</span><span class="o">.</span><span class="n">add_column</span><span class="p">(</span><span class="n">tab_PT</span><span class="p">[</span><span class="s1">'id'</span><span class="p">]</span><span class="o">.</span><span class="n">value</span><span class="p">,</span><span class="n">name</span><span class="o">=</span><span class="s1">'id'</span><span class="p">,</span><span class="n">index</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+  <span class="n">tab_COEFFS</span><span class="o">=</span><span class="n">read_coeffs_RSP</span><span class="p">(</span><span class="n">coeffs_file</span><span class="o">=</span><span class="n">out_file_coeffs</span><span class="p">)</span>
+  <span class="n">id_coeffs</span><span class="o">=</span><span class="p">[]</span>    
+  <span class="k">for</span> <span class="n">id_fib</span> <span class="ow">in</span> <span class="n">tab_COEFFS</span><span class="p">[</span><span class="s1">'id_fib'</span><span class="p">]:</span>
+    <span class="n">id_coeffs</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">tab_PT</span><span class="p">[</span><span class="s1">'id'</span><span class="p">]</span><span class="o">.</span><span class="n">value</span><span class="p">[</span><span class="n">id_fib</span><span class="p">])</span>
+  <span class="n">id_coeffs</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">id_coeffs</span><span class="p">)</span>
+  <span class="n">tab_COEFFS</span><span class="o">.</span><span class="n">add_column</span><span class="p">(</span><span class="n">id_coeffs</span><span class="p">,</span><span class="n">name</span><span class="o">=</span><span class="s1">'id'</span><span class="p">,</span><span class="n">index</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+
+  <span class="n">tab_PE</span><span class="o">=</span><span class="n">read_elines_RSP</span><span class="p">(</span><span class="n">elines_file</span><span class="o">=</span><span class="n">out_file_elines</span><span class="p">)</span>
+  <span class="n">id_elines</span><span class="o">=</span><span class="p">[]</span>    
+  <span class="k">for</span> <span class="n">id_fib</span> <span class="ow">in</span> <span class="n">tab_PE</span><span class="p">[</span><span class="s1">'id_fib'</span><span class="p">]:</span>
+    <span class="n">id_elines</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">tab_PT</span><span class="p">[</span><span class="s1">'id'</span><span class="p">]</span><span class="o">.</span><span class="n">value</span><span class="p">[</span><span class="n">id_fib</span><span class="p">])</span>
+  <span class="n">id_elines</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">id_elines</span><span class="p">)</span>
+  <span class="n">tab_PE</span><span class="o">.</span><span class="n">add_column</span><span class="p">(</span><span class="n">id_elines</span><span class="p">,</span><span class="n">name</span><span class="o">=</span><span class="s1">'id'</span><span class="p">,</span><span class="n">index</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+ 
+  <span class="c1">#</span>
+  <span class="c1"># Rename some entries!</span>
+  <span class="c1">#</span>
+  <span class="n">tab_RSP</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'Av'</span><span class="p">,</span><span class="s1">'Av_st'</span><span class="p">)</span>
+  <span class="n">tab_RSP</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'e_Av'</span><span class="p">,</span><span class="s1">'e_Av_st'</span><span class="p">)</span>
+  <span class="n">tab_RSP</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'z'</span><span class="p">,</span><span class="s1">'z_st'</span><span class="p">)</span>
+  <span class="n">tab_RSP</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'e_z'</span><span class="p">,</span><span class="s1">'e_z_st'</span><span class="p">)</span>
+  <span class="n">tab_RSP</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'disp'</span><span class="p">,</span><span class="s1">'disp_st'</span><span class="p">)</span>
+  <span class="n">tab_RSP</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'e_disp'</span><span class="p">,</span><span class="s1">'e_disp_st'</span><span class="p">)</span>
+  <span class="n">tab_RSP</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'flux'</span><span class="p">,</span><span class="s1">'flux_st'</span><span class="p">)</span>
+  <span class="n">tab_RSP</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'redshift'</span><span class="p">,</span><span class="s1">'redshift_st'</span><span class="p">)</span>
+  <span class="n">tab_RSP</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'med_flux'</span><span class="p">,</span><span class="s1">'med_flux_st'</span><span class="p">)</span>
+  <span class="n">tab_RSP</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'e_med_flux'</span><span class="p">,</span><span class="s1">'e_med_flux_st'</span><span class="p">)</span>
+  <span class="n">tab_RSP</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'sys_vel'</span><span class="p">,</span><span class="s1">'vel_st'</span><span class="p">)</span>
+  <span class="c1">#</span>
+  <span class="c1"># Parametric elines</span>
+  <span class="c1">#</span>
+  <span class="n">tab_PE</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'flux'</span><span class="p">,</span><span class="s1">'flux_pe'</span><span class="p">)</span>
+  <span class="n">tab_PE</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'e_flux'</span><span class="p">,</span><span class="s1">'e_flux_pe'</span><span class="p">)</span>
+  <span class="n">tab_PE</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'disp'</span><span class="p">,</span><span class="s1">'disp_pe'</span><span class="p">)</span>
+  <span class="n">tab_PE</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'e_disp'</span><span class="p">,</span><span class="s1">'e_disp_pe'</span><span class="p">)</span>
+  <span class="n">tab_PE</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'vel'</span><span class="p">,</span><span class="s1">'vel_pe'</span><span class="p">)</span>
+  <span class="n">tab_PE</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'e_vel'</span><span class="p">,</span><span class="s1">'e_vel_pe'</span><span class="p">)</span>
+  
+  <span class="c1">#</span>
+  <span class="c1"># id	id_fib	rsp	TEFF	LOGG	META	ALPHAM	COEFF	Min.Coeff	log(M/L)	AV	N.Coeff	Err.Coeff</span>
+  <span class="c1">#</span>
+  <span class="n">tab_COEFFS</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'rsp'</span><span class="p">,</span><span class="s1">'id_rsp'</span><span class="p">)</span>
+  <span class="n">tab_COEFFS</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'TEFF'</span><span class="p">,</span><span class="s1">'Teff_rsp'</span><span class="p">)</span>
+  <span class="n">tab_COEFFS</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'LOGG'</span><span class="p">,</span><span class="s1">'Log_g_rsp'</span><span class="p">)</span>
+  <span class="n">tab_COEFFS</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'META'</span><span class="p">,</span><span class="s1">'Fe_rsp'</span><span class="p">)</span>
+  <span class="n">tab_COEFFS</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'ALPHAM'</span><span class="p">,</span><span class="s1">'alpha_rsp'</span><span class="p">)</span>
+  <span class="n">tab_COEFFS</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'COEFF'</span><span class="p">,</span><span class="s1">'W_rsp'</span><span class="p">)</span>
+  <span class="n">tab_COEFFS</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'Min.Coeff'</span><span class="p">,</span><span class="s1">'min_W_rsp'</span><span class="p">)</span>
+  <span class="n">tab_COEFFS</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'log(M/L)'</span><span class="p">,</span><span class="s1">'log_ML_rsp'</span><span class="p">)</span>
+  <span class="n">tab_COEFFS</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'AV'</span><span class="p">,</span><span class="s1">'Av_rsp'</span><span class="p">)</span>
+  <span class="n">tab_COEFFS</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'N.Coeff'</span><span class="p">,</span><span class="s1">'n_W_rsp'</span><span class="p">)</span>
+  <span class="n">tab_COEFFS</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="s1">'Err.Coeff'</span><span class="p">,</span><span class="s1">'e_W_rsp'</span><span class="p">)</span>
+  
+    
+  <span class="c1">#</span>
+  <span class="c1"># order parametric emission line table</span>
+  <span class="c1">#</span>
+  <span class="n">a_wl</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">unique</span><span class="p">(</span><span class="n">tab_PE</span><span class="p">[</span><span class="s1">'wl'</span><span class="p">])</span>
+  <span class="nb">print</span><span class="p">(</span><span class="n">a_wl</span><span class="p">)</span>
+  <span class="n">I</span><span class="o">=</span><span class="mi">0</span>
+  <span class="k">for</span> <span class="n">wl_now</span> <span class="ow">in</span> <span class="n">a_wl</span><span class="p">:</span>
+    <span class="k">if</span> <span class="p">(</span><span class="n">wl_now</span><span class="o">&gt;</span><span class="mf">0.0</span><span class="p">):</span>
+      <span class="n">tab_PE_now</span><span class="o">=</span><span class="n">tab_PE</span><span class="p">[</span><span class="n">tab_PE</span><span class="p">[</span><span class="s1">'wl'</span><span class="p">]</span><span class="o">==</span><span class="n">wl_now</span><span class="p">]</span>
+      <span class="n">tab_PE_tmp</span><span class="o">=</span><span class="n">tab_PE_now</span><span class="p">[</span><span class="s1">'id'</span><span class="p">,</span><span class="s1">'flux_pe'</span><span class="p">,</span><span class="s1">'e_flux_pe'</span><span class="p">,</span><span class="s1">'disp_pe'</span><span class="p">,</span><span class="s1">'e_disp_pe'</span><span class="p">,</span><span class="s1">'vel_pe'</span><span class="p">,</span><span class="s1">'e_vel_pe'</span><span class="p">]</span>
+      <span class="k">for</span> <span class="n">cols</span> <span class="ow">in</span> <span class="n">tab_PE_tmp</span><span class="o">.</span><span class="n">colnames</span><span class="p">:</span>        
+        <span class="k">if</span> <span class="p">(</span><span class="n">cols</span> <span class="o">!=</span> <span class="s1">'id'</span><span class="p">):</span>
+          <span class="n">tab_PE_tmp</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="n">cols</span><span class="p">,</span><span class="sa">f</span><span class="s1">'</span><span class="si">{</span><span class="n">cols</span><span class="si">}</span><span class="s1">_</span><span class="si">{</span><span class="n">wl_now</span><span class="si">}</span><span class="s1">'</span><span class="p">)</span>
+        <span class="k">if</span> <span class="p">(</span><span class="n">I</span><span class="o">==</span><span class="mi">0</span><span class="p">):</span>
+          <span class="n">tab_PE_ord</span><span class="o">=</span><span class="n">tab_PE_tmp</span>
+        <span class="k">else</span><span class="p">:</span>
+          <span class="n">tab_PE_ord</span><span class="o">=</span><span class="n">tab_join</span><span class="p">(</span><span class="n">tab_PE_ord</span><span class="p">,</span><span class="n">tab_PE_tmp</span><span class="p">,</span><span class="n">keys</span><span class="o">=</span><span class="p">[</span><span class="s1">'id'</span><span class="p">],</span><span class="n">join_type</span><span class="o">=</span><span class="s1">'left'</span><span class="p">)</span>
+          <span class="n">I</span><span class="o">=</span><span class="n">I</span><span class="o">+</span><span class="mi">1</span>
+
+            
+  <span class="c1">#</span>
+  <span class="c1"># Order COEFFS table</span>
+  <span class="c1">#</span>
+  <span class="n">a_rsp</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">unique</span><span class="p">(</span><span class="n">tab_COEFFS</span><span class="p">[</span><span class="s1">'id_rsp'</span><span class="p">])</span>
+  <span class="k">for</span> <span class="n">I</span><span class="p">,</span><span class="n">rsp_now</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">a_rsp</span><span class="p">):</span>
+    <span class="n">tab_C_now</span><span class="o">=</span><span class="n">tab_COEFFS</span><span class="p">[</span><span class="n">tab_COEFFS</span><span class="p">[</span><span class="s1">'id_rsp'</span><span class="p">]</span><span class="o">==</span><span class="n">rsp_now</span><span class="p">]</span>
+    <span class="n">tab_C_tmp</span><span class="o">=</span><span class="n">tab_C_now</span><span class="p">[</span><span class="s1">'id'</span><span class="p">,</span><span class="s1">'Teff_rsp'</span><span class="p">,</span> <span class="s1">'Log_g_rsp'</span><span class="p">,</span> <span class="s1">'Fe_rsp'</span><span class="p">,</span>                        <span class="s1">'alpha_rsp'</span><span class="p">,</span> <span class="s1">'W_rsp'</span><span class="p">,</span> <span class="s1">'min_W_rsp'</span><span class="p">,</span>                        <span class="s1">'log_ML_rsp'</span><span class="p">,</span> <span class="s1">'Av_rsp'</span><span class="p">,</span> <span class="s1">'n_W_rsp'</span><span class="p">,</span> <span class="s1">'e_W_rsp'</span><span class="p">]</span>
+    <span class="k">for</span> <span class="n">cols</span> <span class="ow">in</span> <span class="n">tab_C_tmp</span><span class="o">.</span><span class="n">colnames</span><span class="p">:</span>        
+        <span class="k">if</span> <span class="p">(</span><span class="n">cols</span> <span class="o">!=</span> <span class="s1">'id'</span><span class="p">):</span>
+            <span class="n">tab_C_tmp</span><span class="o">.</span><span class="n">rename_column</span><span class="p">(</span><span class="n">cols</span><span class="p">,</span><span class="sa">f</span><span class="s1">'</span><span class="si">{</span><span class="n">cols</span><span class="si">}</span><span class="s1">_</span><span class="si">{</span><span class="n">rsp_now</span><span class="si">}</span><span class="s1">'</span><span class="p">)</span>
+    <span class="k">if</span> <span class="p">(</span><span class="n">I</span><span class="o">==</span><span class="mi">0</span><span class="p">):</span>
+        <span class="n">tab_C_ord</span><span class="o">=</span><span class="n">tab_C_tmp</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">tab_C_ord</span><span class="o">=</span><span class="n">tab_join</span><span class="p">(</span><span class="n">tab_C_ord</span><span class="p">,</span><span class="n">tab_C_tmp</span><span class="p">,</span><span class="n">keys</span><span class="o">=</span><span class="p">[</span><span class="s1">'id'</span><span class="p">],</span><span class="n">join_type</span><span class="o">=</span><span class="s1">'left'</span><span class="p">)</span>
+            
+
+
+  <span class="n">out_file_dap</span> <span class="o">=</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">join</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">output_path</span><span class="p">,</span> <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">args</span><span class="o">.</span><span class="n">label</span><span class="si">}</span><span class="s2">.dap.ecsv"</span><span class="p">)</span>
+  <span class="n">tab_DAP_sim</span><span class="o">=</span><span class="n">tab_DAP</span>
+  <span class="k">for</span> <span class="n">c_C_ord</span> <span class="ow">in</span> <span class="n">tab_C_ord</span><span class="o">.</span><span class="n">columns</span><span class="p">:</span>
+    <span class="n">tab_DAP_sim</span><span class="p">[</span><span class="n">c_C_ord</span><span class="p">]</span><span class="o">=</span><span class="n">tab_C_ord</span><span class="p">[</span><span class="n">c_C_ord</span><span class="p">]</span>
+  <span class="k">for</span> <span class="n">c_RSP</span> <span class="ow">in</span> <span class="n">tab_RSP</span><span class="o">.</span><span class="n">columns</span><span class="p">:</span>
+    <span class="n">tab_DAP_sim</span><span class="p">[</span><span class="n">c_RSP</span><span class="p">]</span><span class="o">=</span><span class="n">tab_RSP</span><span class="p">[</span><span class="n">c_RSP</span><span class="p">]</span>
+  <span class="n">tab_DAP_sim</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="n">out_file_dap</span><span class="p">,</span><span class="n">overwrite</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+
+  <span class="nb">print</span><span class="p">(</span><span class="s2">"####################################"</span><span class="p">)</span>
+  <span class="nb">print</span><span class="p">(</span><span class="s2">"# All done and storaged  ####################"</span><span class="p">)</span>
+  <span class="nb">print</span><span class="p">(</span><span class="s2">"####################################"</span><span class="p">)</span>
+
+  
+</pre></div>
+
+	  </div>
+	</div>
+      </div>
+      
+      
+      <footer>
+  
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>
+      &copy; Copyright 2023–2026, Sebastián F. Sánchez and the SDSS-V LVM Collaboration.
+    </p>
+  </div>
+
+  Built with <a href="http://sphinx-doc.org/">Sphinx</a> using a <a href="https://github.com/jucacrispim/sphinx_pdj_theme">theme</a> provided by <a href="https://poraodojuca.dev">Porão do Juca</a>.
+
+</footer>
+      
+
+      <div class="clearer"></div>
+    </div>
+  </div>
+
+</section>
+
+<nav data-toggle="wy-nav-shift" class="wy-nav-side">
+  <div class="wy-side-nav-search">
+    
+    <a href="../../../index.html" class="fa fa-home"> lvmdap </a>
+    
+    
+    <div id="logo-container">
+      <a href="../../../index.html">
+	<img src="../../../_static/LVMDAP_logo.svg"
+	     style="
+	     width:200px;
+	     height:200px;
+	    "
+	     />
+
+      </a>
+    </div>
+    
+    <div role="search">
+      
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+      
+    </div>
+  </div>
+
+  <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="main navigation">
+    
+
+    
+      
+      
+	  <p class="caption" role="heading"><span class="caption-text">Getting started</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../intro.html">Introduction</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../intro.html#outline-of-the-analysis-version-2-1-x">Outline of the analysis (version 2.1.X)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../intro.html#references">References</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../Installation.html">Installation</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../Installation.html#install-from-source">Install from source</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Installation.html#check-the-environment">Check the environment</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Installation.html#stellar-templates">Stellar templates</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Installation.html#configuration-paths">Configuration paths</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Installation.html#memory">Memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Installation.html#next-step">Next step</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../Quickstart.html">Quickstart</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../Quickstart.html#example-1-two-bundled-rss-spectra">Example 1: two bundled RSS spectra</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Quickstart.html#example-2-a-native-lvm-sframe-with-gaia">Example 2: a native LVM SFrame with Gaia</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Quickstart.html#example-3-a-3dcubegen-cube">Example 3: a 3DCubeGen cube</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Pipeline workflow</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../PipelineWorkflow.html">Pipeline workflow: overview</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#velocity-priors-before-the-run">0. Velocity priors (before the run)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#reading-the-input-and-the-mask">1. Reading the input and the mask</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#integrated-spectrum">2. Integrated spectrum</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#stellar-component">3. Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#gas-velocity-prepass">4. Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#emission-lines">5. Emission lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#two-kinematic-components-optional">6. Two kinematic components (optional)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#gaia-foreground-annotation-optional-2-1-4">7. Gaia foreground annotation (optional, 2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#products">8. Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../SetZ.html">Pipeline workflow: lvm-dap-yaml-set-z</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../SetZ.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SetZ.html#procedure">Procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SetZ.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SetZ.html#production-settings">Production settings</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SetZ.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../DapConf.html">Pipeline workflow: lvm-dap-conf</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../DapConf.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../DapConf.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../DapConf.html#stages">Stages</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../DapConf.html#threads-and-memory">Threads and memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../DapConf.html#reproducibility">Reproducibility</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../DapConf.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../LocalRunner.html">Running one exposure: lvm-dap-run (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalRunner.html#steps">Steps</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalRunner.html#pointing-types">Pointing types</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalRunner.html#products">Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../GaiaStarCleaning.html">Gaia star cleaning in the Magellanic Clouds (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../GaiaStarCleaning.html#background">Background</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GaiaStarCleaning.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GaiaStarCleaning.html#method">Method</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GaiaStarCleaning.html#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GaiaStarCleaning.html#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../LocalVolume.html">Local Volume galaxies (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalVolume.html#the-dr20-procedure">The DR20 procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalVolume.html#the-2-1-5-implementation">The 2.1.5 implementation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalVolume.html#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalVolume.html#differences-from-dr20">Differences from DR20</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalVolume.html#sky-lines">Sky lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalVolume.html#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../GenOutputModel.html">Pipeline Workflow: lvm-dap-gen-out-mod</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../GenOutputModel.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GenOutputModel.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GenOutputModel.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GenOutputModel.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GenOutputModel.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GenOutputModel.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../SimSpecRSP.html">Pipeline Workflow: lvm-dap-sim</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../SimSpecRSP.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SimSpecRSP.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SimSpecRSP.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SimSpecRSP.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SimSpecRSP.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SimSpecRSP.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../YAMLConfig.html">YAML configuration</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#rules">Rules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#paths-and-files">Paths and files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#input-and-output">Input and output</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#stellar-component">Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#integrated-spectrum-and-systemic-velocity">Integrated spectrum and systemic velocity</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#gas-velocity-prepass">Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#emission-line-estimators">Emission-line estimators</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#two-kinematic-components">Two kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#gaia-dr4-foreground-2-1-4">Gaia DR4 foreground (2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#gaia-star-cleaning-2-1-5-magellanic-clouds-only">Gaia star cleaning (2.1.5, Magellanic Clouds only)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#cubes">Cubes</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../InputFormat.html">Input RSS File Format</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#required-extensions">Required Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#optional-extensions">Optional Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#primary-hdu-header-keywords">Primary HDU Header Keywords</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#minimal-valid-file">Minimal Valid File</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#supported-input-formats">Supported Input Formats</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#heliocentric-correction">Heliocentric correction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#generic-rss-in-rss">Generic RSS (<code class="docutils literal notranslate"><span class="pre">--in_rss</span></code>)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#dcubegen-cubes-in-cube">3DCubeGen cubes (<code class="docutils literal notranslate"><span class="pre">--in-cube</span></code>)</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../Products.html">Data products</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../Products.html#output-profiles">Output profiles</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Products.html#kinematic-components">Kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Products.html#the-dap-file">The DAP file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Products.html#the-model-file">The MODEL file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Products.html#integrated-averaged-and-cube-products">Integrated, averaged and cube products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Products.html#reading-the-products">Reading the products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Products.html#the-info-extension">The INFO extension</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../CLI.html">Command-line programs</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../CLI.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CLI.html#products-and-models">Products and models</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CLI.html#cubes-and-other-instruments">Cubes and other instruments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CLI.html#earlier-versions">Earlier versions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CLI.html#viewers">Viewers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CLI.html#removed-in-2-1-5">Removed in 2.1.5</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../DirectoryStructure.html">Directory structure</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api.html">API Reference</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#core-modules">Core modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#utilities">Utilities</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#i-o">I/O</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#version-2-modules">Version 2 modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#additional-modules">Additional modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#command-line-modules">Command-line modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#archival-scripts">Archival scripts</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../CHANGELOG.html">Changelog</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#id1">2.1.5 (2026-12-14)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#id2">2.1.4 (2026-12-12)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#id3">2.1.3</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#id4">2.1.0 – 2.1.2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#and-the-changes-leading-to-2-1">2.0.1 and the changes leading to 2.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#id5">1.2.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#id6">1.1.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#id7">1.0.0</a></li>
+</ul>
+</li>
+</ul>
+
+      
+    
+  
+  
+  
+  
+  
+  
+  
+  
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+  
+
+  </div>
+
+  &nbsp;
+</nav>
+
+  </body>
+</html>

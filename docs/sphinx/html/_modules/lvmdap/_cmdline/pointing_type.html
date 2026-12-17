@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="../../../">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>lvmdap._cmdline.pointing_type &#8212; lvmdap 2.1.5+nspline documentation</title>
+      <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="../../../_static/css/pdj.css?v=4abe0d83" />
+
+<link rel="stylesheet" href="../../../_static/css/darker.css" type="text/css"
+      media="(prefers-color-scheme: dark)"/>
+    <link href='https://fonts.googleapis.com/css?family=Lato:400,700,400italic,700italic|Roboto+Slab:400,700|Inconsolata:400,700' rel='stylesheet' type='text/css'/>
+    <script src="../../../_static/documentation_options.js?v=ace34212"></script>
+    <script src="../../../_static/doctools.js?v=9bcbadda"></script>
+    <script src="../../../_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="../../../_static/js/pdj.js"></script>
+
+    <script type="module" src="../../../_static/js/dark-mode-toggle.js"></script>
+    <link rel="icon" href="../../../_static/LVMDAP_logo.ico"/>
+    <link rel="index" title="Index" href="../../../genindex.html" />
+    <link rel="search" title="Search" href="../../../search.html" /> 
+  </head>  <body class="wy-body-for-nav" role="document"> 
+<div class="menu-overlay"></div>
+<section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+
+  <nav class="wy-nav-top" id="barra-mobile" role="navigation" aria-label="top navigation">
+    <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+    <a href="#">lvmdap </a>
+  </nav>
+
+  <div class="wy-nav-content">
+    <div class="fundo-claro">
+    </div>
+    <div class="fundo-escuro">
+    </div>
+
+    <div class="rst-content">
+      <div role="navigation" aria-label="breadcrumbs navigation">
+      </div>
+      <div class="">
+
+	
+	<div id="content" class="hfeed entry-container hentry">
+      	  <div id="dark-mode-toggle-container">
+	    <dark-mode-toggle appearance="toggle" class="slider" dark="" light="">
+	    </dark-mode-toggle>
+	  </div>
+	  <div role="main">
+  <h1>Source code for lvmdap._cmdline.pointing_type</h1><div class="highlight"><pre>
+<span></span><span class="sd">"""Identify a Local Volume galaxy in an LVM exposure.</span>
+
+<span class="sd">The command provides the runner and scheduler with Cloud and Local Volume</span>
+<span class="sd">classifications and lookup provenance.</span>
+<span class="sd">"""</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">argparse</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">csv</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">fcntl</span><span class="w"> </span><span class="kn">import</span> <span class="n">LOCK_EX</span><span class="p">,</span> <span class="n">flock</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">math</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">sys</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">astropy.coordinates</span><span class="w"> </span><span class="kn">import</span> <span class="n">SkyCoord</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">astropy.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">fits</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">astropy</span><span class="w"> </span><span class="kn">import</span> <span class="n">units</span> <span class="k">as</span> <span class="n">u</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">astroquery.exceptions</span><span class="w"> </span><span class="kn">import</span> <span class="n">RemoteServiceError</span><span class="p">,</span> <span class="ne">TimeoutError</span> <span class="k">as</span> <span class="n">QueryTimeout</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pyvo.dal.exceptions</span><span class="w"> </span><span class="kn">import</span> <span class="n">DALServiceError</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">requests.exceptions</span><span class="w"> </span><span class="kn">import</span> <span class="n">RequestException</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">yaml</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap</span><span class="w"> </span><span class="kn">import</span> <span class="n">gaia_live</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap.gaia_velocity_lookup</span><span class="w"> </span><span class="kn">import</span> <span class="n">cloud_map_region</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap.simbad_lookup</span><span class="w"> </span><span class="kn">import</span> <span class="n">simbad_redshift_query</span>
+
+
+<span class="n">LEGACY</span> <span class="o">=</span> <span class="n">Path</span><span class="p">(</span><span class="vm">__file__</span><span class="p">)</span><span class="o">.</span><span class="n">resolve</span><span class="p">()</span><span class="o">.</span><span class="n">parents</span><span class="p">[</span><span class="mi">2</span><span class="p">]</span> <span class="o">/</span> <span class="s1">'_legacy'</span>
+<span class="n">SEED_CATALOG</span> <span class="o">=</span> <span class="n">LEGACY</span> <span class="o">/</span> <span class="s1">'lvm_LV_galaxies.csv'</span>
+<span class="n">GENERIC_YAML</span> <span class="o">=</span> <span class="n">LEGACY</span> <span class="o">/</span> <span class="s1">'lvm-dap_SN5_general_2.1.5.yaml'</span>
+
+
+<div class="viewcode-block" id="number">
+<a class="viewcode-back" href="../../../api.html#lvmdap._cmdline.pointing_type.number">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">number</span><span class="p">(</span><span class="n">value</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Convert a numeric catalogue value to a float.</span>
+
+<span class="sd">    Masked and unconvertible values are represented by NaN.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    value : str or number</span>
+<span class="sd">        Candidate numeric field from the pointing catalogue.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    float</span>
+<span class="sd">        Parsed numeric value or NaN when unavailable.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">ma</span><span class="o">.</span><span class="n">is_masked</span><span class="p">(</span><span class="n">value</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">math</span><span class="o">.</span><span class="n">nan</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">return</span> <span class="nb">float</span><span class="p">(</span><span class="n">value</span><span class="p">)</span>
+    <span class="k">except</span> <span class="p">(</span><span class="ne">TypeError</span><span class="p">,</span> <span class="ne">ValueError</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">math</span><span class="o">.</span><span class="n">nan</span></div>
+
+
+
+<div class="viewcode-block" id="lv_result">
+<a class="viewcode-back" href="../../../api.html#lvmdap._cmdline.pointing_type.lv_result">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">lv_result</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">redshift</span><span class="p">,</span> <span class="n">source</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Build the JSON-ready Local Volume classification.</span>
+
+<span class="sd">    Records the selected object name, redshift and lookup source.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    name : str</span>
+<span class="sd">        Matched Local Volume galaxy designation.</span>
+<span class="sd">    redshift : float</span>
+<span class="sd">        Dimensionless redshift used to relate rest and observed wavelengths.</span>
+<span class="sd">    source : str</span>
+<span class="sd">        Origin of the accepted galaxy redshift.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    dict</span>
+<span class="sd">        Classification fields and provenance for the pointing, or None without a service</span>
+<span class="sd">        match.</span>
+<span class="sd">    """</span>
+    <span class="k">return</span> <span class="nb">dict</span><span class="p">(</span><span class="nb">type</span><span class="o">=</span><span class="s1">'lv'</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="n">name</span><span class="p">,</span> <span class="n">redshift</span><span class="o">=</span><span class="n">redshift</span><span class="p">,</span> <span class="n">source</span><span class="o">=</span><span class="n">source</span><span class="p">)</span></div>
+
+
+
+<div class="viewcode-block" id="other_result">
+<a class="viewcode-back" href="../../../api.html#lvmdap._cmdline.pointing_type.other_result">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">other_result</span><span class="p">(</span><span class="n">source</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Build the JSON-ready ordinary-pointing classification.</span>
+
+<span class="sd">    Uses null name and redshift values with the supplied source.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    source : str</span>
+<span class="sd">        Lookup that classified the target outside the LV sample.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    dict</span>
+<span class="sd">        Classification fields and provenance for the pointing, or None without a service</span>
+<span class="sd">        match.</span>
+<span class="sd">    """</span>
+    <span class="k">return</span> <span class="nb">dict</span><span class="p">(</span><span class="nb">type</span><span class="o">=</span><span class="s1">'other'</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">redshift</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">source</span><span class="o">=</span><span class="n">source</span><span class="p">)</span></div>
+
+
+
+<div class="viewcode-block" id="in_table">
+<a class="viewcode-back" href="../../../api.html#lvmdap._cmdline.pointing_type.in_table">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">in_table</span><span class="p">(</span><span class="n">rows</span><span class="p">,</span> <span class="n">pointing</span><span class="p">,</span> <span class="n">radius</span><span class="p">,</span> <span class="n">z_max</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Find a matching Local Volume galaxy by sky position.</span>
+
+<span class="sd">    Filters the catalogue by radius and redshift and returns the smallest absolute redshift</span>
+<span class="sd">    match.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    rows : sequence</span>
+<span class="sd">        Local catalogue entries considered for this pointing.</span>
+<span class="sd">    pointing : SkyCoord</span>
+<span class="sd">        Sky position of the exposure center.</span>
+<span class="sd">    radius : float</span>
+<span class="sd">        Angular search radius in degrees.</span>
+<span class="sd">    z_max : float</span>
+<span class="sd">        Upper dimensionless redshift bound.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    dict or None</span>
+<span class="sd">        Classification fields for the qualifying table match with the lowest absolute</span>
+<span class="sd">        redshift, or None.</span>
+<span class="sd">    """</span>
+    <span class="n">candidates</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="k">for</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">rows</span><span class="p">:</span>
+        <span class="n">ra</span><span class="p">,</span> <span class="n">dec</span><span class="p">,</span> <span class="n">redshift</span> <span class="o">=</span> <span class="p">(</span><span class="n">number</span><span class="p">(</span><span class="n">row</span><span class="p">[</span><span class="n">key</span><span class="p">])</span> <span class="k">for</span> <span class="n">key</span> <span class="ow">in</span> <span class="p">(</span><span class="s1">'ra'</span><span class="p">,</span> <span class="s1">'dec'</span><span class="p">,</span> <span class="s1">'redshift'</span><span class="p">))</span>
+        <span class="k">if</span> <span class="p">(</span><span class="n">row</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">'is_lv'</span><span class="p">,</span> <span class="s1">''</span><span class="p">)</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span> <span class="o">==</span> <span class="s1">'false'</span> <span class="ow">or</span> <span class="ow">not</span> <span class="nb">abs</span><span class="p">(</span><span class="n">redshift</span><span class="p">)</span> <span class="o">&lt;</span> <span class="n">z_max</span>
+                <span class="ow">or</span> <span class="ow">not</span> <span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">ra</span><span class="p">)</span> <span class="ow">or</span> <span class="ow">not</span> <span class="nb">abs</span><span class="p">(</span><span class="n">dec</span><span class="p">)</span> <span class="o">&lt;=</span> <span class="mi">90</span> <span class="ow">or</span> <span class="p">(</span><span class="n">ra</span> <span class="o">==</span> <span class="mi">0</span> <span class="ow">and</span> <span class="n">dec</span> <span class="o">==</span> <span class="mi">0</span><span class="p">)):</span>
+            <span class="k">continue</span>
+        <span class="n">candidates</span><span class="o">.</span><span class="n">append</span><span class="p">((</span><span class="n">ra</span><span class="p">,</span> <span class="n">dec</span><span class="p">,</span> <span class="n">redshift</span><span class="p">,</span> <span class="n">row</span><span class="p">[</span><span class="s1">'name'</span><span class="p">]))</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">candidates</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">None</span>
+    <span class="n">ra</span><span class="p">,</span> <span class="n">dec</span><span class="p">,</span> <span class="n">redshift</span><span class="p">,</span> <span class="n">names</span> <span class="o">=</span> <span class="nb">zip</span><span class="p">(</span><span class="o">*</span><span class="n">candidates</span><span class="p">)</span>
+    <span class="n">within</span> <span class="o">=</span> <span class="n">pointing</span><span class="o">.</span><span class="n">separation</span><span class="p">(</span><span class="n">SkyCoord</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">ra</span><span class="p">,</span> <span class="nb">float</span><span class="p">),</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">dec</span><span class="p">,</span> <span class="nb">float</span><span class="p">),</span> <span class="n">unit</span><span class="o">=</span><span class="n">u</span><span class="o">.</span><span class="n">deg</span><span class="p">))</span><span class="o">.</span><span class="n">deg</span> <span class="o">&lt;=</span> <span class="n">radius</span>
+    <span class="n">matches</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">within</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">matches</span><span class="o">.</span><span class="n">size</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">None</span>
+    <span class="n">best</span> <span class="o">=</span> <span class="nb">min</span><span class="p">(</span><span class="n">matches</span><span class="p">,</span> <span class="n">key</span><span class="o">=</span><span class="k">lambda</span> <span class="n">i</span><span class="p">:</span> <span class="nb">abs</span><span class="p">(</span><span class="n">redshift</span><span class="p">[</span><span class="n">i</span><span class="p">]))</span>
+    <span class="k">return</span> <span class="n">lv_result</span><span class="p">(</span><span class="n">names</span><span class="p">[</span><span class="n">best</span><span class="p">],</span> <span class="n">redshift</span><span class="p">[</span><span class="n">best</span><span class="p">],</span> <span class="s1">'table'</span><span class="p">)</span></div>
+
+
+
+<div class="viewcode-block" id="in_services">
+<a class="viewcode-back" href="../../../api.html#lvmdap._cmdline.pointing_type.in_services">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">in_services</span><span class="p">(</span><span class="n">pointing</span><span class="p">,</span> <span class="n">radius</span><span class="p">,</span> <span class="n">z_max</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Find a qualifying galaxy using SIMBAD and NED.</span>
+
+<span class="sd">    Uses cone search positions and asks NED for unavailable SIMBAD redshifts.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    pointing : SkyCoord</span>
+<span class="sd">        Sky position of the exposure center.</span>
+<span class="sd">    radius : float</span>
+<span class="sd">        Angular search radius in degrees.</span>
+<span class="sd">    z_max : float</span>
+<span class="sd">        Upper dimensionless redshift bound.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    dict</span>
+<span class="sd">        Classification fields and provenance for the pointing, or None without a service</span>
+<span class="sd">        match.</span>
+<span class="sd">    """</span>
+    <span class="kn">from</span><span class="w"> </span><span class="nn">astroquery.ipac.ned</span><span class="w"> </span><span class="kn">import</span> <span class="n">Ned</span>
+
+    <span class="n">galaxies</span> <span class="o">=</span> <span class="n">simbad_redshift_query</span><span class="p">(</span>
+        <span class="s1">'query_region'</span><span class="p">,</span> <span class="n">pointing</span><span class="p">,</span> <span class="n">radius</span><span class="o">=</span><span class="n">radius</span> <span class="o">*</span> <span class="n">u</span><span class="o">.</span><span class="n">deg</span><span class="p">,</span> <span class="n">criteria</span><span class="o">=</span><span class="s2">"otype='G..'"</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="n">best</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="k">for</span> <span class="n">galaxy</span> <span class="ow">in</span> <span class="n">galaxies</span> <span class="k">if</span> <span class="n">galaxies</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="p">():</span>
+        <span class="n">name</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="n">galaxy</span><span class="p">[</span><span class="s1">'main_id'</span><span class="p">])</span>
+        <span class="n">redshift</span> <span class="o">=</span> <span class="n">number</span><span class="p">(</span><span class="n">galaxy</span><span class="p">[</span><span class="s1">'rvz_redshift'</span><span class="p">])</span>
+        <span class="n">source</span> <span class="o">=</span> <span class="s1">'simbad'</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">redshift</span><span class="p">):</span>
+            <span class="k">try</span><span class="p">:</span>
+                <span class="n">ned</span> <span class="o">=</span> <span class="n">Ned</span><span class="o">.</span><span class="n">query_object</span><span class="p">(</span><span class="n">name</span><span class="p">)</span>
+            <span class="k">except</span> <span class="n">RemoteServiceError</span> <span class="k">as</span> <span class="n">exc</span><span class="p">:</span>
+                <span class="n">message</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="n">exc</span><span class="p">)</span><span class="o">.</span><span class="n">casefold</span><span class="p">()</span>
+                <span class="k">if</span> <span class="s1">'no object found'</span> <span class="ow">in</span> <span class="n">message</span> <span class="ow">or</span> <span class="s1">'no objects found'</span> <span class="ow">in</span> <span class="n">message</span><span class="p">:</span>
+                    <span class="k">continue</span>
+                <span class="k">raise</span>
+            <span class="k">if</span> <span class="n">ned</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="ow">not</span> <span class="nb">len</span><span class="p">(</span><span class="n">ned</span><span class="p">):</span>
+                <span class="k">continue</span>
+            <span class="n">redshift</span> <span class="o">=</span> <span class="n">number</span><span class="p">(</span><span class="n">ned</span><span class="p">[</span><span class="s1">'Redshift'</span><span class="p">][</span><span class="mi">0</span><span class="p">])</span>
+            <span class="n">source</span> <span class="o">=</span> <span class="s1">'ned'</span>
+        <span class="k">if</span> <span class="nb">abs</span><span class="p">(</span><span class="n">redshift</span><span class="p">)</span> <span class="o">&lt;</span> <span class="n">z_max</span> <span class="ow">and</span> <span class="p">(</span><span class="n">best</span> <span class="ow">is</span> <span class="kc">None</span> <span class="ow">or</span> <span class="nb">abs</span><span class="p">(</span><span class="n">redshift</span><span class="p">)</span> <span class="o">&lt;</span> <span class="nb">abs</span><span class="p">(</span><span class="n">best</span><span class="p">[</span><span class="s1">'redshift'</span><span class="p">])):</span>
+            <span class="n">best</span> <span class="o">=</span> <span class="n">lv_result</span><span class="p">(</span><span class="n">name</span><span class="p">,</span> <span class="n">redshift</span><span class="p">,</span> <span class="n">source</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">best</span></div>
+
+
+
+<div class="viewcode-block" id="classify">
+<a class="viewcode-back" href="../../../api.html#lvmdap._cmdline.pointing_type.classify">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">classify</span><span class="p">(</span><span class="n">header</span><span class="p">,</span> <span class="n">cache</span><span class="p">,</span> <span class="n">radius</span><span class="p">,</span> <span class="n">z_max</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Classify the exposure from its header and available catalogue entries.</span>
+
+<span class="sd">    The local runner and scheduler use this classification to decide whether to prepare a</span>
+<span class="sd">    Local Volume refit.</span>
+
+<span class="sd">    Cloud footprints are resolved first, and a newly matched Local Volume galaxy is saved</span>
+<span class="sd">    under a catalogue lock.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    header : astropy.io.fits.Header</span>
+<span class="sd">        FITS header to read or update as stated below.</span>
+<span class="sd">    cache : str or pathlib.Path</span>
+<span class="sd">        Location of the catalogue cache or cached file.</span>
+<span class="sd">    radius : float</span>
+<span class="sd">        Angular search radius in degrees.</span>
+<span class="sd">    z_max : float</span>
+<span class="sd">        Upper dimensionless redshift bound.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    dict</span>
+<span class="sd">        Classification containing the type and, when available, the galaxy name, redshift</span>
+<span class="sd">        and source. An unavailable pointing carries a reason field.</span>
+<span class="sd">    """</span>
+    <span class="n">ra</span><span class="p">,</span> <span class="n">dec</span> <span class="o">=</span> <span class="p">(</span><span class="n">number</span><span class="p">(</span><span class="n">header</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">key</span><span class="p">))</span> <span class="k">for</span> <span class="n">key</span> <span class="ow">in</span> <span class="p">(</span><span class="s1">'POSCIRA'</span><span class="p">,</span> <span class="s1">'POSCIDE'</span><span class="p">))</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">ra</span><span class="p">)</span> <span class="ow">or</span> <span class="ow">not</span> <span class="nb">abs</span><span class="p">(</span><span class="n">dec</span><span class="p">)</span> <span class="o">&lt;=</span> <span class="mi">90</span><span class="p">:</span>
+        <span class="k">return</span> <span class="nb">dict</span><span class="p">(</span><span class="nb">type</span><span class="o">=</span><span class="s1">'other'</span><span class="p">,</span> <span class="n">reason</span><span class="o">=</span><span class="s1">'no pointing'</span><span class="p">)</span>
+    <span class="n">region</span> <span class="o">=</span> <span class="n">cloud_map_region</span><span class="p">(</span><span class="n">ra</span><span class="p">,</span> <span class="n">dec</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">region</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="nb">dict</span><span class="p">(</span><span class="nb">type</span><span class="o">=</span><span class="s1">'cloud'</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="n">region</span><span class="p">,</span> <span class="n">redshift</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">source</span><span class="o">=</span><span class="s1">'footprint'</span><span class="p">)</span>
+    <span class="n">pointing</span> <span class="o">=</span> <span class="n">SkyCoord</span><span class="p">(</span><span class="n">ra</span><span class="p">,</span> <span class="n">dec</span><span class="p">,</span> <span class="n">unit</span><span class="o">=</span><span class="n">u</span><span class="o">.</span><span class="n">deg</span><span class="p">)</span>
+    <span class="n">expnum</span> <span class="o">=</span> <span class="nb">str</span><span class="p">(</span><span class="n">header</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">'EXPOSURE'</span><span class="p">,</span> <span class="s1">''</span><span class="p">))</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span>
+    <span class="n">cache</span><span class="o">.</span><span class="n">parent</span><span class="o">.</span><span class="n">mkdir</span><span class="p">(</span><span class="n">parents</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">exist_ok</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="k">with</span> <span class="n">cache</span><span class="o">.</span><span class="n">with_suffix</span><span class="p">(</span><span class="n">cache</span><span class="o">.</span><span class="n">suffix</span> <span class="o">+</span> <span class="s1">'.lock'</span><span class="p">)</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="s1">'a'</span><span class="p">)</span> <span class="k">as</span> <span class="n">lock</span><span class="p">:</span>
+        <span class="n">flock</span><span class="p">(</span><span class="n">lock</span><span class="p">,</span> <span class="n">LOCK_EX</span><span class="p">)</span>
+        <span class="k">with</span> <span class="p">(</span><span class="n">cache</span> <span class="k">if</span> <span class="n">cache</span><span class="o">.</span><span class="n">is_file</span><span class="p">()</span> <span class="k">else</span> <span class="n">SEED_CATALOG</span><span class="p">)</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="n">newline</span><span class="o">=</span><span class="s1">''</span><span class="p">)</span> <span class="k">as</span> <span class="n">stream</span><span class="p">:</span>
+            <span class="n">reader</span> <span class="o">=</span> <span class="n">csv</span><span class="o">.</span><span class="n">DictReader</span><span class="p">(</span><span class="n">stream</span><span class="p">)</span>
+            <span class="n">rows</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">reader</span><span class="p">)</span>
+            <span class="n">fields</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">reader</span><span class="o">.</span><span class="n">fieldnames</span><span class="p">)</span>
+
+        <span class="k">for</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">rows</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">expnum</span> <span class="ow">and</span> <span class="n">row</span><span class="p">[</span><span class="s1">'expnum'</span><span class="p">]</span><span class="o">.</span><span class="n">strip</span><span class="p">()</span> <span class="o">==</span> <span class="n">expnum</span><span class="p">:</span>
+                <span class="n">redshift</span> <span class="o">=</span> <span class="n">number</span><span class="p">(</span><span class="n">row</span><span class="p">[</span><span class="s1">'redshift'</span><span class="p">])</span>
+                <span class="k">if</span> <span class="n">row</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">'is_lv'</span><span class="p">,</span> <span class="s1">''</span><span class="p">)</span><span class="o">.</span><span class="n">lower</span><span class="p">()</span> <span class="o">==</span> <span class="s1">'false'</span> <span class="ow">or</span> <span class="ow">not</span> <span class="nb">abs</span><span class="p">(</span><span class="n">redshift</span><span class="p">)</span> <span class="o">&lt;</span> <span class="n">z_max</span><span class="p">:</span>
+                    <span class="k">return</span> <span class="n">other_result</span><span class="p">(</span><span class="s1">'table'</span><span class="p">)</span>
+                <span class="k">return</span> <span class="n">lv_result</span><span class="p">(</span><span class="n">row</span><span class="p">[</span><span class="s1">'name'</span><span class="p">],</span> <span class="n">redshift</span><span class="p">,</span> <span class="s1">'table'</span><span class="p">)</span>
+
+        <span class="n">match</span> <span class="o">=</span> <span class="n">in_table</span><span class="p">(</span><span class="n">rows</span><span class="p">,</span> <span class="n">pointing</span><span class="p">,</span> <span class="n">radius</span><span class="p">,</span> <span class="n">z_max</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">match</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">match</span> <span class="o">=</span> <span class="n">in_services</span><span class="p">(</span><span class="n">pointing</span><span class="p">,</span> <span class="n">radius</span><span class="p">,</span> <span class="n">z_max</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">match</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">other_result</span><span class="p">(</span><span class="s1">'simbad'</span><span class="p">)</span>
+
+        <span class="k">if</span> <span class="s1">'is_lv'</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">fields</span><span class="p">:</span>
+            <span class="n">fields</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="s1">'is_lv'</span><span class="p">)</span>
+        <span class="n">rows</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="nb">dict</span><span class="p">(</span>
+            <span class="n">tileid</span><span class="o">=</span><span class="n">header</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">'TILE_ID'</span><span class="p">,</span> <span class="s1">''</span><span class="p">),</span> <span class="n">mjd</span><span class="o">=</span><span class="n">header</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">'MJD'</span><span class="p">,</span> <span class="s1">''</span><span class="p">),</span> <span class="n">expnum</span><span class="o">=</span><span class="n">expnum</span><span class="p">,</span>
+            <span class="n">exptime</span><span class="o">=</span><span class="n">header</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">'EXPTIME'</span><span class="p">,</span> <span class="s1">''</span><span class="p">),</span> <span class="n">dpos</span><span class="o">=</span><span class="n">header</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">'DPOS'</span><span class="p">,</span> <span class="s1">''</span><span class="p">),</span>
+            <span class="n">target</span><span class="o">=</span><span class="nb">str</span><span class="p">(</span><span class="n">header</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">'OBJECT'</span><span class="p">,</span> <span class="s1">''</span><span class="p">))</span><span class="o">.</span><span class="n">strip</span><span class="p">(),</span> <span class="n">ra</span><span class="o">=</span><span class="n">ra</span><span class="p">,</span> <span class="n">dec</span><span class="o">=</span><span class="n">dec</span><span class="p">,</span>
+            <span class="n">pa</span><span class="o">=</span><span class="n">header</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">'POSCIPA'</span><span class="p">,</span> <span class="n">header</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">'PA'</span><span class="p">,</span> <span class="s1">''</span><span class="p">)),</span> <span class="n">redshift</span><span class="o">=</span><span class="n">match</span><span class="p">[</span><span class="s1">'redshift'</span><span class="p">],</span>
+            <span class="n">e_redshift</span><span class="o">=</span><span class="s1">''</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="n">match</span><span class="p">[</span><span class="s1">'name'</span><span class="p">],</span> <span class="n">is_lv</span><span class="o">=</span><span class="s1">'true'</span><span class="p">,</span>
+        <span class="p">))</span>
+
+        <span class="k">def</span><span class="w"> </span><span class="nf">write</span><span class="p">(</span><span class="n">path</span><span class="p">):</span>
+<span class="w">            </span><span class="sd">"""Write the updated exposure catalogue to a temporary path.</span>
+
+<span class="sd">            The writer preserves the existing field names and appends the requested exposure row.</span>
+
+<span class="sd">            Parameters</span>
+<span class="sd">            ----------</span>
+<span class="sd">            path : str or pathlib.Path</span>
+<span class="sd">                File path read or written by this routine.</span>
+<span class="sd">            """</span>
+            <span class="k">with</span> <span class="n">path</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="s1">'w'</span><span class="p">,</span> <span class="n">newline</span><span class="o">=</span><span class="s1">''</span><span class="p">)</span> <span class="k">as</span> <span class="n">stream</span><span class="p">:</span>
+                <span class="n">writer</span> <span class="o">=</span> <span class="n">csv</span><span class="o">.</span><span class="n">DictWriter</span><span class="p">(</span><span class="n">stream</span><span class="p">,</span> <span class="n">fieldnames</span><span class="o">=</span><span class="n">fields</span><span class="p">)</span>
+                <span class="n">writer</span><span class="o">.</span><span class="n">writeheader</span><span class="p">()</span>
+                <span class="n">writer</span><span class="o">.</span><span class="n">writerows</span><span class="p">(</span><span class="n">rows</span><span class="p">)</span>
+
+        <span class="n">gaia_live</span><span class="o">.</span><span class="n">atomic_write</span><span class="p">(</span><span class="n">cache</span><span class="p">,</span> <span class="n">write</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">match</span></div>
+
+
+
+<div class="viewcode-block" id="main">
+<a class="viewcode-back" href="../../../api.html#lvmdap._cmdline.pointing_type.main">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">main</span><span class="p">(</span><span class="n">argv</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""The pointing classifier checks Cloud footprints before looking for a Local Volume target</span>
+<span class="sd">    or assigning the Galactic path.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    argv : sequence of str or None</span>
+<span class="sd">        Command-line tokens for this invocation. Defaults to ``None``.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    int</span>
+<span class="sd">        Zero on normal command completion.</span>
+
+<span class="sd">    Notes</span>
+<span class="sd">    -----</span>
+<span class="sd">    May print progress, diagnostics, or the result to the terminal.</span>
+<span class="sd">    """</span>
+    <span class="n">parser</span> <span class="o">=</span> <span class="n">argparse</span><span class="o">.</span><span class="n">ArgumentParser</span><span class="p">(</span><span class="n">description</span><span class="o">=</span><span class="vm">__doc__</span><span class="p">)</span>
+    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s1">'lvm_file'</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="n">Path</span><span class="p">)</span>
+    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s1">'--catalog-cache'</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="n">Path</span><span class="p">,</span> <span class="n">required</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s1">'--z-max'</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">float</span><span class="p">,</span> <span class="n">default</span><span class="o">=</span><span class="mf">0.0129</span><span class="p">)</span>
+    <span class="n">parser</span><span class="o">.</span><span class="n">add_argument</span><span class="p">(</span><span class="s1">'--radius-deg'</span><span class="p">,</span> <span class="nb">type</span><span class="o">=</span><span class="nb">float</span><span class="p">)</span>
+    <span class="n">args</span> <span class="o">=</span> <span class="n">parser</span><span class="o">.</span><span class="n">parse_args</span><span class="p">(</span><span class="n">argv</span><span class="p">)</span>
+    <span class="n">radius</span> <span class="o">=</span> <span class="n">args</span><span class="o">.</span><span class="n">radius_deg</span>
+    <span class="k">if</span> <span class="n">radius</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">with</span> <span class="n">GENERIC_YAML</span><span class="o">.</span><span class="n">open</span><span class="p">()</span> <span class="k">as</span> <span class="n">stream</span><span class="p">:</span>
+            <span class="n">radius</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">yaml</span><span class="o">.</span><span class="n">safe_load</span><span class="p">(</span><span class="n">stream</span><span class="p">)[</span><span class="s1">'gaia_radius'</span><span class="p">])</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">radius</span><span class="p">)</span> <span class="ow">or</span> <span class="n">radius</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="n">parser</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s1">'The search radius must be positive and finite'</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">math</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">z_max</span><span class="p">)</span> <span class="ow">or</span> <span class="n">args</span><span class="o">.</span><span class="n">z_max</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="n">parser</span><span class="o">.</span><span class="n">error</span><span class="p">(</span><span class="s1">'--z-max must be positive and finite'</span><span class="p">)</span>
+    <span class="n">header</span> <span class="o">=</span> <span class="n">fits</span><span class="o">.</span><span class="n">getheader</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">lvm_file</span><span class="o">.</span><span class="n">expanduser</span><span class="p">(),</span> <span class="mi">0</span><span class="p">)</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">result</span> <span class="o">=</span> <span class="n">classify</span><span class="p">(</span><span class="n">header</span><span class="p">,</span> <span class="n">args</span><span class="o">.</span><span class="n">catalog_cache</span><span class="o">.</span><span class="n">expanduser</span><span class="p">(),</span> <span class="n">radius</span><span class="p">,</span> <span class="n">args</span><span class="o">.</span><span class="n">z_max</span><span class="p">)</span>
+    <span class="k">except</span> <span class="p">(</span><span class="n">DALServiceError</span><span class="p">,</span> <span class="n">RequestException</span><span class="p">,</span> <span class="n">QueryTimeout</span><span class="p">,</span> <span class="n">RemoteServiceError</span><span class="p">)</span> <span class="k">as</span> <span class="n">exc</span><span class="p">:</span>
+        <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s1">'lvm-dap-pointing-type: SIMBAD/NED lookup failed: </span><span class="si">{</span><span class="n">exc</span><span class="si">}</span><span class="s1">'</span><span class="p">,</span> <span class="n">file</span><span class="o">=</span><span class="n">sys</span><span class="o">.</span><span class="n">stderr</span><span class="p">)</span>
+        <span class="n">result</span> <span class="o">=</span> <span class="n">other_result</span><span class="p">(</span><span class="s1">'none'</span><span class="p">)</span>
+        <span class="n">result</span><span class="p">[</span><span class="s1">'note'</span><span class="p">]</span> <span class="o">=</span> <span class="s1">'No LV table match; SIMBAD/NED unavailable; run as MW'</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">(</span><span class="n">result</span><span class="p">,</span> <span class="n">allow_nan</span><span class="o">=</span><span class="kc">False</span><span class="p">))</span>
+    <span class="k">return</span> <span class="mi">0</span></div>
+
+</pre></div>
+
+	  </div>
+	</div>
+      </div>
+      
+      
+      <footer>
+  
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>
+      &copy; Copyright 2023–2026, Sebastián F. Sánchez and the SDSS-V LVM Collaboration.
+    </p>
+  </div>
+
+  Built with <a href="http://sphinx-doc.org/">Sphinx</a> using a <a href="https://github.com/jucacrispim/sphinx_pdj_theme">theme</a> provided by <a href="https://poraodojuca.dev">Porão do Juca</a>.
+
+</footer>
+      
+
+      <div class="clearer"></div>
+    </div>
+  </div>
+
+</section>
+
+<nav data-toggle="wy-nav-shift" class="wy-nav-side">
+  <div class="wy-side-nav-search">
+    
+    <a href="../../../index.html" class="fa fa-home"> lvmdap </a>
+    
+    
+    <div id="logo-container">
+      <a href="../../../index.html">
+	<img src="../../../_static/LVMDAP_logo.svg"
+	     style="
+	     width:200px;
+	     height:200px;
+	    "
+	     />
+
+      </a>
+    </div>
+    
+    <div role="search">
+      
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+      
+    </div>
+  </div>
+
+  <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="main navigation">
+    
+
+    
+      
+      
+	  <p class="caption" role="heading"><span class="caption-text">Getting started</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../intro.html">Introduction</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../intro.html#outline-of-the-analysis-version-2-1-x">Outline of the analysis (version 2.1.X)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../intro.html#references">References</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../Installation.html">Installation</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../Installation.html#install-from-source">Install from source</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Installation.html#check-the-environment">Check the environment</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Installation.html#stellar-templates">Stellar templates</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Installation.html#configuration-paths">Configuration paths</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Installation.html#memory">Memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Installation.html#next-step">Next step</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../Quickstart.html">Quickstart</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../Quickstart.html#example-1-two-bundled-rss-spectra">Example 1: two bundled RSS spectra</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Quickstart.html#example-2-a-native-lvm-sframe-with-gaia">Example 2: a native LVM SFrame with Gaia</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Quickstart.html#example-3-a-3dcubegen-cube">Example 3: a 3DCubeGen cube</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Pipeline workflow</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../PipelineWorkflow.html">Pipeline workflow: overview</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#velocity-priors-before-the-run">0. Velocity priors (before the run)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#reading-the-input-and-the-mask">1. Reading the input and the mask</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#integrated-spectrum">2. Integrated spectrum</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#stellar-component">3. Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#gas-velocity-prepass">4. Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#emission-lines">5. Emission lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#two-kinematic-components-optional">6. Two kinematic components (optional)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#gaia-foreground-annotation-optional-2-1-4">7. Gaia foreground annotation (optional, 2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#products">8. Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../SetZ.html">Pipeline workflow: lvm-dap-yaml-set-z</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../SetZ.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SetZ.html#procedure">Procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SetZ.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SetZ.html#production-settings">Production settings</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SetZ.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../DapConf.html">Pipeline workflow: lvm-dap-conf</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../DapConf.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../DapConf.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../DapConf.html#stages">Stages</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../DapConf.html#threads-and-memory">Threads and memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../DapConf.html#reproducibility">Reproducibility</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../DapConf.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../LocalRunner.html">Running one exposure: lvm-dap-run (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalRunner.html#steps">Steps</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalRunner.html#pointing-types">Pointing types</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalRunner.html#products">Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../GaiaStarCleaning.html">Gaia star cleaning in the Magellanic Clouds (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../GaiaStarCleaning.html#background">Background</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GaiaStarCleaning.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GaiaStarCleaning.html#method">Method</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GaiaStarCleaning.html#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GaiaStarCleaning.html#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../LocalVolume.html">Local Volume galaxies (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalVolume.html#the-dr20-procedure">The DR20 procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalVolume.html#the-2-1-5-implementation">The 2.1.5 implementation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalVolume.html#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalVolume.html#differences-from-dr20">Differences from DR20</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalVolume.html#sky-lines">Sky lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalVolume.html#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../GenOutputModel.html">Pipeline Workflow: lvm-dap-gen-out-mod</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../GenOutputModel.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GenOutputModel.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GenOutputModel.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GenOutputModel.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GenOutputModel.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GenOutputModel.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../SimSpecRSP.html">Pipeline Workflow: lvm-dap-sim</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../SimSpecRSP.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SimSpecRSP.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SimSpecRSP.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SimSpecRSP.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SimSpecRSP.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SimSpecRSP.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../YAMLConfig.html">YAML configuration</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#rules">Rules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#paths-and-files">Paths and files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#input-and-output">Input and output</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#stellar-component">Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#integrated-spectrum-and-systemic-velocity">Integrated spectrum and systemic velocity</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#gas-velocity-prepass">Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#emission-line-estimators">Emission-line estimators</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#two-kinematic-components">Two kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#gaia-dr4-foreground-2-1-4">Gaia DR4 foreground (2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#gaia-star-cleaning-2-1-5-magellanic-clouds-only">Gaia star cleaning (2.1.5, Magellanic Clouds only)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#cubes">Cubes</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../InputFormat.html">Input RSS File Format</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#required-extensions">Required Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#optional-extensions">Optional Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#primary-hdu-header-keywords">Primary HDU Header Keywords</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#minimal-valid-file">Minimal Valid File</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#supported-input-formats">Supported Input Formats</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#heliocentric-correction">Heliocentric correction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#generic-rss-in-rss">Generic RSS (<code class="docutils literal notranslate"><span class="pre">--in_rss</span></code>)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#dcubegen-cubes-in-cube">3DCubeGen cubes (<code class="docutils literal notranslate"><span class="pre">--in-cube</span></code>)</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../Products.html">Data products</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../Products.html#output-profiles">Output profiles</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Products.html#kinematic-components">Kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Products.html#the-dap-file">The DAP file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Products.html#the-model-file">The MODEL file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Products.html#integrated-averaged-and-cube-products">Integrated, averaged and cube products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Products.html#reading-the-products">Reading the products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Products.html#the-info-extension">The INFO extension</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../CLI.html">Command-line programs</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../CLI.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CLI.html#products-and-models">Products and models</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CLI.html#cubes-and-other-instruments">Cubes and other instruments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CLI.html#earlier-versions">Earlier versions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CLI.html#viewers">Viewers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CLI.html#removed-in-2-1-5">Removed in 2.1.5</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../DirectoryStructure.html">Directory structure</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api.html">API Reference</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#core-modules">Core modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#utilities">Utilities</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#i-o">I/O</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#version-2-modules">Version 2 modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#additional-modules">Additional modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#command-line-modules">Command-line modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#archival-scripts">Archival scripts</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../CHANGELOG.html">Changelog</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#id1">2.1.5 (2026-12-14)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#id2">2.1.4 (2026-12-12)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#id3">2.1.3</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#id4">2.1.0 – 2.1.2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#and-the-changes-leading-to-2-1">2.0.1 and the changes leading to 2.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#id5">1.2.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#id6">1.1.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#id7">1.0.0</a></li>
+</ul>
+</li>
+</ul>
+
+      
+    
+  
+  
+  
+  
+  
+  
+  
+  
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+  
+
+  </div>
+
+  &nbsp;
+</nav>
+
+  </body>
+</html>

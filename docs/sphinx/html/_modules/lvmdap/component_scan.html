@@ -1,0 +1,636 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="../../">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>lvmdap.component_scan &#8212; lvmdap 2.1.5+nspline documentation</title>
+      <link rel="stylesheet" type="text/css" href="../../_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="../../_static/css/pdj.css?v=4abe0d83" />
+
+<link rel="stylesheet" href="../../_static/css/darker.css" type="text/css"
+      media="(prefers-color-scheme: dark)"/>
+    <link href='https://fonts.googleapis.com/css?family=Lato:400,700,400italic,700italic|Roboto+Slab:400,700|Inconsolata:400,700' rel='stylesheet' type='text/css'/>
+    <script src="../../_static/documentation_options.js?v=ace34212"></script>
+    <script src="../../_static/doctools.js?v=9bcbadda"></script>
+    <script src="../../_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="../../_static/js/pdj.js"></script>
+
+    <script type="module" src="../../_static/js/dark-mode-toggle.js"></script>
+    <link rel="icon" href="../../_static/LVMDAP_logo.ico"/>
+    <link rel="index" title="Index" href="../../genindex.html" />
+    <link rel="search" title="Search" href="../../search.html" /> 
+  </head>  <body class="wy-body-for-nav" role="document"> 
+<div class="menu-overlay"></div>
+<section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+
+  <nav class="wy-nav-top" id="barra-mobile" role="navigation" aria-label="top navigation">
+    <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+    <a href="#">lvmdap </a>
+  </nav>
+
+  <div class="wy-nav-content">
+    <div class="fundo-claro">
+    </div>
+    <div class="fundo-escuro">
+    </div>
+
+    <div class="rst-content">
+      <div role="navigation" aria-label="breadcrumbs navigation">
+      </div>
+      <div class="">
+
+	
+	<div id="content" class="hfeed entry-container hentry">
+      	  <div id="dark-mode-toggle-container">
+	    <dark-mode-toggle appearance="toggle" class="slider" dark="" light="">
+	    </dark-mode-toggle>
+	  </div>
+	  <div role="main">
+  <h1>Source code for lvmdap.component_scan</h1><div class="highlight"><pre>
+<span></span><span class="sd">"""Matched-filter component scan and line-confusion diagnostics.</span>
+
+<span class="sd">This stage compares strong-line templates over velocity grids and retains candidates</span>
+<span class="sd">separated at the local instrumental resolution.</span>
+<span class="sd">"""</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap.pek_tools</span><span class="w"> </span><span class="kn">import</span> <span class="n">print_progress_bar</span>
+
+<span class="n">C_KMS</span> <span class="o">=</span> <span class="mf">299792.458</span>
+<span class="n">HALPHA</span> <span class="o">=</span> <span class="mf">6562.85</span>
+
+
+<div class="viewcode-block" id="residual_error_floor">
+<a class="viewcode-back" href="../../api.html#lvmdap.component_scan.residual_error_floor">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">residual_error_floor</span><span class="p">(</span><span class="n">gas</span><span class="p">,</span> <span class="n">errors</span><span class="p">,</span> <span class="n">bad</span><span class="p">,</span> <span class="n">median_model</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Use the detector error unless at least 20 valid rows support a MAD.</span>
+
+<span class="sd">    The component scan guards against underestimated pixel errors by measuring the scatter of</span>
+<span class="sd">    residuals across fibers.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    gas : array-like</span>
+<span class="sd">        Gas flux density on the observed wavelength grid. The leading axis indexes spectra</span>
+<span class="sd">        when the routine consumes an RSS.</span>
+<span class="sd">    errors : array-like</span>
+<span class="sd">        One-sigma uncertainties matching the spectrum or RSS in flux-density units.</span>
+<span class="sd">    bad : array-like</span>
+<span class="sd">        Boolean array aligned with the spectral samples. True excludes a pixel. The leading</span>
+<span class="sd">        axis indexes spectra when the routine consumes an RSS.</span>
+<span class="sd">    median_model : array-like</span>
+<span class="sd">        Median continuum estimate in spectral flux-density units.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    array-like</span>
+<span class="sd">        Effective one-sigma noise per sample after applying the residual floor.</span>
+<span class="sd">    """</span>
+    <span class="n">effective</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">errors</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">,</span> <span class="n">copy</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">start</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">gas</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="mi">256</span><span class="p">):</span>
+        <span class="n">columns</span> <span class="o">=</span> <span class="nb">slice</span><span class="p">(</span><span class="n">start</span><span class="p">,</span> <span class="n">start</span> <span class="o">+</span> <span class="mi">256</span><span class="p">)</span>
+        <span class="n">residual</span> <span class="o">=</span> <span class="n">gas</span><span class="p">[:,</span> <span class="n">columns</span><span class="p">]</span> <span class="o">-</span> <span class="n">median_model</span><span class="p">[:,</span> <span class="n">columns</span><span class="p">]</span>
+        <span class="n">valid</span> <span class="o">=</span> <span class="o">~</span><span class="n">bad</span><span class="p">[:,</span> <span class="n">columns</span><span class="p">]</span> <span class="o">&amp;</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">residual</span><span class="p">)</span>
+        <span class="n">supported</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">count_nonzero</span><span class="p">(</span><span class="n">valid</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="mi">20</span>
+        <span class="n">values</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">valid</span><span class="p">[:,</span> <span class="n">supported</span><span class="p">],</span> <span class="n">residual</span><span class="p">[:,</span> <span class="n">supported</span><span class="p">],</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">)</span>
+        <span class="n">mad</span> <span class="o">=</span> <span class="mf">1.4826</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">nanmedian</span><span class="p">(</span>
+            <span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">values</span> <span class="o">-</span> <span class="n">np</span><span class="o">.</span><span class="n">nanmedian</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">)),</span> <span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+        <span class="n">block</span> <span class="o">=</span> <span class="n">effective</span><span class="p">[:,</span> <span class="n">columns</span><span class="p">]</span>
+        <span class="n">block</span><span class="p">[:,</span> <span class="n">supported</span><span class="p">]</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">maximum</span><span class="p">(</span><span class="n">block</span><span class="p">[:,</span> <span class="n">supported</span><span class="p">],</span> <span class="n">mad</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">effective</span></div>
+
+
+
+<div class="viewcode-block" id="matched_line_grid">
+<a class="viewcode-back" href="../../api.html#lvmdap.component_scan.matched_line_grid">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">matched_line_grid</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">signal</span><span class="p">,</span> <span class="n">error</span><span class="p">,</span> <span class="n">valid</span><span class="p">,</span> <span class="n">lsf</span><span class="p">,</span> <span class="n">rest</span><span class="p">,</span> <span class="n">grid</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Measure signed fluxes and uncertainties for each line and velocity.</span>
+
+<span class="sd">    The velocity scan compares candidate shifts using a matched profile for each strong</span>
+<span class="sd">    transition.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    wave : array-like</span>
+<span class="sd">        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the</span>
+<span class="sd">        associated spectrum.</span>
+<span class="sd">    signal : array-like</span>
+<span class="sd">        Sampled flux density on the input wavelength grid, in the input spectral units.</span>
+<span class="sd">    error : array-like</span>
+<span class="sd">        One-sigma error aligned with the flux samples, in the same flux-density units.</span>
+<span class="sd">    valid : array-like</span>
+<span class="sd">        Boolean array selecting usable spectral samples.</span>
+<span class="sd">    lsf : array-like</span>
+<span class="sd">        Instrumental Gaussian sigma in Å on the observed wavelength grid.</span>
+<span class="sd">    rest : array-like</span>
+<span class="sd">        Rest wavelength in Å for each fitted line.</span>
+<span class="sd">    grid : array-like</span>
+<span class="sd">        Trial radial velocities in km/s.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    tuple</span>
+<span class="sd">        Integrated line fluxes and one-sigma errors by transition and trial velocity.</span>
+<span class="sd">    """</span>
+    <span class="n">flux</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">full</span><span class="p">((</span><span class="nb">len</span><span class="p">(</span><span class="n">rest</span><span class="p">),</span> <span class="nb">len</span><span class="p">(</span><span class="n">grid</span><span class="p">)),</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">)</span>
+    <span class="n">uncertainty</span> <span class="o">=</span> <span class="n">flux</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
+    <span class="k">for</span> <span class="n">j</span><span class="p">,</span> <span class="n">wavelength</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">rest</span><span class="p">):</span>
+        <span class="n">centers</span> <span class="o">=</span> <span class="n">wavelength</span> <span class="o">*</span> <span class="p">(</span><span class="mi">1</span> <span class="o">+</span> <span class="n">grid</span> <span class="o">/</span> <span class="n">C_KMS</span><span class="p">)</span>
+        <span class="n">inst</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">interp</span><span class="p">(</span><span class="n">centers</span><span class="p">,</span> <span class="n">wave</span><span class="p">,</span> <span class="n">lsf</span><span class="p">,</span> <span class="n">left</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">,</span> <span class="n">right</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">)</span>
+        <span class="n">sigmas</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">hypot</span><span class="p">(</span><span class="n">inst</span><span class="p">,</span> <span class="n">centers</span> <span class="o">*</span> <span class="mi">20</span> <span class="o">/</span> <span class="n">C_KMS</span><span class="p">)</span>
+        <span class="n">usable</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">inst</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">inst</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">usable</span><span class="o">.</span><span class="n">any</span><span class="p">():</span>
+            <span class="k">continue</span>
+        <span class="n">lo</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">min</span><span class="p">(</span><span class="n">centers</span><span class="p">[</span><span class="n">usable</span><span class="p">]</span> <span class="o">-</span> <span class="mi">5</span> <span class="o">*</span> <span class="n">sigmas</span><span class="p">[</span><span class="n">usable</span><span class="p">])</span>
+        <span class="n">hi</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="n">centers</span><span class="p">[</span><span class="n">usable</span><span class="p">]</span> <span class="o">+</span> <span class="mi">5</span> <span class="o">*</span> <span class="n">sigmas</span><span class="p">[</span><span class="n">usable</span><span class="p">])</span>
+        <span class="n">core</span> <span class="o">=</span> <span class="p">(</span><span class="n">wave</span> <span class="o">&gt;=</span> <span class="n">lo</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">wave</span> <span class="o">&lt;=</span> <span class="n">hi</span><span class="p">)</span>
+        <span class="n">side</span> <span class="o">=</span> <span class="n">valid</span> <span class="o">&amp;</span> <span class="p">(((</span><span class="n">wave</span> <span class="o">&gt;=</span> <span class="n">lo</span> <span class="o">-</span> <span class="mi">40</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">wave</span> <span class="o">&lt;</span> <span class="n">lo</span><span class="p">))</span> <span class="o">|</span>
+                        <span class="p">((</span><span class="n">wave</span> <span class="o">&gt;</span> <span class="n">hi</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">wave</span> <span class="o">&lt;=</span> <span class="n">hi</span> <span class="o">+</span> <span class="mi">40</span><span class="p">)))</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">side</span><span class="o">.</span><span class="n">any</span><span class="p">():</span>
+            <span class="k">continue</span>
+        <span class="n">keep</span> <span class="o">=</span> <span class="n">valid</span><span class="p">[</span><span class="n">core</span><span class="p">]</span>
+        <span class="n">template</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="o">-</span><span class="mf">0.5</span> <span class="o">*</span> <span class="p">((</span><span class="n">wave</span><span class="p">[</span><span class="n">core</span><span class="p">]</span> <span class="o">-</span> <span class="n">centers</span><span class="p">[</span><span class="n">usable</span><span class="p">,</span> <span class="kc">None</span><span class="p">])</span> <span class="o">/</span>
+                                   <span class="n">sigmas</span><span class="p">[</span><span class="n">usable</span><span class="p">,</span> <span class="kc">None</span><span class="p">])</span><span class="o">**</span><span class="mi">2</span><span class="p">)</span>
+        <span class="n">template</span> <span class="o">/=</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="mi">2</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">pi</span><span class="p">)</span> <span class="o">*</span> <span class="n">sigmas</span><span class="p">[</span><span class="n">usable</span><span class="p">,</span> <span class="kc">None</span><span class="p">]</span>
+        <span class="n">square</span> <span class="o">=</span> <span class="n">template</span><span class="o">**</span><span class="mi">2</span>
+        <span class="n">weights</span> <span class="o">=</span> <span class="mi">1</span> <span class="o">/</span> <span class="n">error</span><span class="p">[</span><span class="n">core</span><span class="p">][</span><span class="n">keep</span><span class="p">]</span><span class="o">**</span><span class="mi">2</span>
+        <span class="n">denom</span> <span class="o">=</span> <span class="n">square</span><span class="p">[:,</span> <span class="n">keep</span><span class="p">]</span> <span class="o">@</span> <span class="n">weights</span>
+        <span class="n">coverage</span> <span class="o">=</span> <span class="n">square</span><span class="p">[:,</span> <span class="n">keep</span><span class="p">]</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="mf">0.60</span> <span class="o">*</span> <span class="n">square</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+        <span class="n">good</span> <span class="o">=</span> <span class="n">coverage</span> <span class="o">&amp;</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">denom</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">denom</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
+        <span class="n">index</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">usable</span><span class="p">)[</span><span class="n">good</span><span class="p">]</span>
+        <span class="n">values</span> <span class="o">=</span> <span class="n">signal</span><span class="p">[</span><span class="n">core</span><span class="p">][</span><span class="n">keep</span><span class="p">]</span> <span class="o">-</span> <span class="n">np</span><span class="o">.</span><span class="n">median</span><span class="p">(</span><span class="n">signal</span><span class="p">[</span><span class="n">side</span><span class="p">])</span>
+        <span class="n">flux</span><span class="p">[</span><span class="n">j</span><span class="p">,</span> <span class="n">index</span><span class="p">]</span> <span class="o">=</span> <span class="p">(</span><span class="n">template</span><span class="p">[</span><span class="n">good</span><span class="p">][:,</span> <span class="n">keep</span><span class="p">]</span> <span class="o">@</span> <span class="p">(</span><span class="n">values</span> <span class="o">*</span> <span class="n">weights</span><span class="p">))</span> <span class="o">/</span> <span class="n">denom</span><span class="p">[</span><span class="n">good</span><span class="p">]</span>
+        <span class="n">uncertainty</span><span class="p">[</span><span class="n">j</span><span class="p">,</span> <span class="n">index</span><span class="p">]</span> <span class="o">=</span> <span class="mi">1</span> <span class="o">/</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">denom</span><span class="p">[</span><span class="n">good</span><span class="p">])</span>
+    <span class="k">return</span> <span class="n">flux</span><span class="p">,</span> <span class="n">uncertainty</span></div>
+
+
+
+<div class="viewcode-block" id="doublet_consistency">
+<a class="viewcode-back" href="../../api.html#lvmdap.component_scan.doublet_consistency">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">doublet_consistency</span><span class="p">(</span><span class="n">rest</span><span class="p">,</span> <span class="n">flux</span><span class="p">,</span> <span class="n">error</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Reject overbright weak doublet members when both fluxes are measurable.</span>
+
+<span class="sd">    The scanner screens candidate peaks against the strengths of related doublet members.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    rest : array-like</span>
+<span class="sd">        Rest wavelength in Å for each fitted line.</span>
+<span class="sd">    flux : array-like</span>
+<span class="sd">        Flux density in the working units of the fit.</span>
+<span class="sd">    error : array-like</span>
+<span class="sd">        One-sigma error aligned with the flux samples, in the same flux-density units.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    ndarray of bool</span>
+<span class="sd">        Candidate velocities passing the doublet checks.</span>
+<span class="sd">    """</span>
+    <span class="n">valid</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span><span class="n">flux</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">bool</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">weak</span><span class="p">,</span> <span class="n">strong</span><span class="p">,</span> <span class="n">ratio</span> <span class="ow">in</span> <span class="p">((</span><span class="mf">6548.05</span><span class="p">,</span> <span class="mf">6583.45</span><span class="p">,</span> <span class="mf">3.05</span><span class="p">),</span> <span class="p">(</span><span class="mf">4958.91</span><span class="p">,</span> <span class="mf">5006.84</span><span class="p">,</span> <span class="mf">2.98</span><span class="p">)):</span>
+        <span class="n">w</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">rest</span> <span class="o">-</span> <span class="n">weak</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mf">0.05</span><span class="p">)</span>
+        <span class="n">s</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">rest</span> <span class="o">-</span> <span class="n">strong</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mf">0.05</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">w</span><span class="o">.</span><span class="n">size</span> <span class="ow">and</span> <span class="n">s</span><span class="o">.</span><span class="n">size</span><span class="p">:</span>
+            <span class="n">excess</span> <span class="o">=</span> <span class="n">flux</span><span class="p">[</span><span class="n">w</span><span class="p">[</span><span class="mi">0</span><span class="p">]]</span> <span class="o">-</span> <span class="n">flux</span><span class="p">[</span><span class="n">s</span><span class="p">[</span><span class="mi">0</span><span class="p">]]</span> <span class="o">/</span> <span class="n">ratio</span>
+            <span class="n">sigma</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">hypot</span><span class="p">(</span><span class="n">error</span><span class="p">[</span><span class="n">w</span><span class="p">[</span><span class="mi">0</span><span class="p">]],</span> <span class="n">error</span><span class="p">[</span><span class="n">s</span><span class="p">[</span><span class="mi">0</span><span class="p">]]</span> <span class="o">/</span> <span class="n">ratio</span><span class="p">)</span>
+            <span class="n">valid</span> <span class="o">&amp;=</span> <span class="o">~</span><span class="p">(</span><span class="n">excess</span> <span class="o">&gt;</span> <span class="mi">3</span> <span class="o">*</span> <span class="n">sigma</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">valid</span></div>
+
+
+
+<div class="viewcode-block" id="scan_components">
+<a class="viewcode-back" href="../../api.html#lvmdap.component_scan.scan_components">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">scan_components</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">gas</span><span class="p">,</span> <span class="n">errors</span><span class="p">,</span> <span class="n">bad</span><span class="p">,</span> <span class="n">lsf</span><span class="p">,</span> <span class="n">rest</span><span class="p">,</span> <span class="n">prior</span><span class="p">,</span> <span class="n">median_model</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span>
+                    <span class="n">half_range</span><span class="o">=</span><span class="mf">400.</span><span class="p">,</span> <span class="n">halpha_sn</span><span class="o">=</span><span class="mf">5.</span><span class="p">,</span> <span class="n">return_halpha_only</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">return_scores</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">windows</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Return up to three strong-line velocities, optionally with separate Hα-only peaks.</span>
+
+<span class="sd">    Before fitting the continuum, locate velocity systems whose emission could bias the</span>
+<span class="sd">    stellar fit.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    wave : array-like</span>
+<span class="sd">        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the</span>
+<span class="sd">        associated spectrum.</span>
+<span class="sd">    gas : array-like</span>
+<span class="sd">        Gas flux density on the observed wavelength grid.</span>
+<span class="sd">    errors : array-like</span>
+<span class="sd">        One-sigma uncertainties matching the spectrum or RSS in flux-density units.</span>
+<span class="sd">    bad : array-like</span>
+<span class="sd">        Boolean array aligned with the spectral samples. True excludes a pixel.</span>
+<span class="sd">    lsf : array-like</span>
+<span class="sd">        Instrumental Gaussian sigma in Å on the observed wavelength grid.</span>
+<span class="sd">    rest : array-like</span>
+<span class="sd">        Rest wavelength in Å for each fitted line.</span>
+<span class="sd">    prior : float</span>
+<span class="sd">        Center of the velocity scan in km/s.</span>
+<span class="sd">    median_model : array-like</span>
+<span class="sd">        Median continuum estimate in spectral flux-density units.</span>
+<span class="sd">    half_range : float</span>
+<span class="sd">        Search half-width in km/s. Defaults to ``400.0``.</span>
+<span class="sd">    halpha_sn : float</span>
+<span class="sd">        Minimum detection significance for Hα-only candidates. Defaults to ``5.0``.</span>
+<span class="sd">    return_halpha_only : bool</span>
+<span class="sd">        Include the requested candidate diagnostics with the scan result. Defaults to</span>
+<span class="sd">        ``False``.</span>
+<span class="sd">    return_scores : bool</span>
+<span class="sd">        Include the requested candidate diagnostics with the scan result. Defaults to</span>
+<span class="sd">        ``False``.</span>
+<span class="sd">    windows : sequence</span>
+<span class="sd">        Allowed velocity intervals in km/s. Defaults to ``None``.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    ndarray or tuple</span>
+<span class="sd">        Up to three velocities per fiber in km/s, shape (n_fiber, 3), padded with NaN.</span>
+<span class="sd">        Optional Hα-only and score arrays follow the same layout.</span>
+
+<span class="sd">    Raises</span>
+<span class="sd">    ------</span>
+<span class="sd">    ValueError</span>
+<span class="sd">        Reported for ``Invalid strong-line scan prior, range or Halpha threshold``,</span>
+<span class="sd">        ``Scored scan requires return_halpha_only``.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">half_range</span><span class="p">)</span> <span class="ow">and</span> <span class="n">half_range</span> <span class="o">&gt;=</span> <span class="mi">10</span> <span class="ow">and</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">prior</span><span class="p">)</span>
+            <span class="ow">and</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">halpha_sn</span><span class="p">)</span> <span class="ow">and</span> <span class="n">halpha_sn</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">):</span>
+        <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s1">'Invalid strong-line scan prior, range or Halpha threshold'</span><span class="p">)</span>
+    <span class="n">rest</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">rest</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">)</span>
+    <span class="n">components</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">full</span><span class="p">((</span><span class="nb">len</span><span class="p">(</span><span class="n">gas</span><span class="p">),</span> <span class="mi">3</span><span class="p">),</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">)</span>
+    <span class="n">halpha_only</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">full_like</span><span class="p">(</span><span class="n">components</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">)</span>
+    <span class="n">result</span> <span class="o">=</span> <span class="p">(</span><span class="n">components</span><span class="p">,</span> <span class="n">halpha_only</span><span class="p">)</span> <span class="k">if</span> <span class="n">return_halpha_only</span> <span class="k">else</span> <span class="n">components</span>
+    <span class="n">scores</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">full_like</span><span class="p">(</span><span class="n">components</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">)</span>
+    <span class="n">ha_scores</span> <span class="o">=</span> <span class="n">scores</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
+    <span class="k">if</span> <span class="n">return_scores</span><span class="p">:</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">return_halpha_only</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="ne">ValueError</span><span class="p">(</span><span class="s1">'Scored scan requires return_halpha_only'</span><span class="p">)</span>
+        <span class="n">result</span> <span class="o">=</span> <span class="p">(</span><span class="o">*</span><span class="n">result</span><span class="p">,</span> <span class="n">scores</span><span class="p">,</span> <span class="n">ha_scores</span><span class="p">)</span>
+    <span class="n">ha</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">flatnonzero</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">rest</span> <span class="o">-</span> <span class="n">HALPHA</span><span class="p">)</span> <span class="o">&lt;</span> <span class="mf">0.05</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">ha</span><span class="o">.</span><span class="n">size</span> <span class="o">==</span> <span class="mi">0</span><span class="p">:</span>
+        <span class="k">return</span> <span class="n">result</span>
+    <span class="k">if</span> <span class="n">windows</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">half_range</span> <span class="o">=</span> <span class="nb">max</span><span class="p">(</span><span class="n">half_range</span><span class="p">,</span> <span class="mi">15</span> <span class="o">+</span> <span class="nb">max</span><span class="p">(</span><span class="nb">abs</span><span class="p">(</span><span class="n">bound</span><span class="o">-</span><span class="n">prior</span><span class="p">)</span> <span class="k">for</span> <span class="n">window</span> <span class="ow">in</span> <span class="n">windows</span> <span class="k">for</span> <span class="n">bound</span> <span class="ow">in</span> <span class="n">window</span><span class="p">))</span>
+    <span class="n">offsets</span> <span class="o">=</span> <span class="mi">5</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="o">-</span><span class="nb">int</span><span class="p">(</span><span class="n">half_range</span> <span class="o">/</span> <span class="mi">5</span><span class="p">),</span> <span class="nb">int</span><span class="p">(</span><span class="n">half_range</span> <span class="o">/</span> <span class="mi">5</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span>
+    <span class="n">grid</span> <span class="o">=</span> <span class="n">prior</span> <span class="o">+</span> <span class="n">offsets</span>
+    <span class="n">partitions</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="k">if</span> <span class="n">windows</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">cloud</span><span class="p">,</span> <span class="n">mw</span> <span class="o">=</span> <span class="p">((</span><span class="n">grid</span> <span class="o">&gt;=</span> <span class="n">low</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">grid</span> <span class="o">&lt;=</span> <span class="n">high</span><span class="p">)</span> <span class="k">for</span> <span class="n">low</span><span class="p">,</span> <span class="n">high</span> <span class="ow">in</span> <span class="n">windows</span><span class="p">)</span>
+        <span class="n">partitions</span> <span class="o">=</span> <span class="p">(</span><span class="n">cloud</span> <span class="o">&amp;</span> <span class="o">~</span><span class="n">mw</span><span class="p">,</span> <span class="n">mw</span> <span class="o">&amp;</span> <span class="o">~</span><span class="n">cloud</span><span class="p">,</span> <span class="n">cloud</span> <span class="o">&amp;</span> <span class="n">mw</span><span class="p">)</span> <span class="o">+</span> <span class="p">(</span><span class="n">cloud</span> <span class="o">|</span> <span class="n">mw</span><span class="p">,)</span> <span class="o">*</span> <span class="mi">2</span>
+    <span class="n">invalid</span> <span class="o">=</span> <span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">bad</span><span class="p">,</span> <span class="nb">bool</span><span class="p">)</span> <span class="o">|</span> <span class="o">~</span><span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">gas</span><span class="p">)</span> <span class="o">|</span> <span class="o">~</span><span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">errors</span><span class="p">)</span>
+               <span class="o">|</span> <span class="p">(</span><span class="n">errors</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">)</span> <span class="o">|</span> <span class="o">~</span><span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">lsf</span><span class="p">)</span> <span class="o">|</span> <span class="p">(</span><span class="n">lsf</span> <span class="o">&lt;=</span> <span class="mi">0</span><span class="p">))</span>
+    <span class="n">effective</span> <span class="o">=</span> <span class="n">residual_error_floor</span><span class="p">(</span><span class="n">gas</span><span class="p">,</span> <span class="n">errors</span><span class="p">,</span> <span class="n">invalid</span><span class="p">,</span> <span class="n">median_model</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">gas</span><span class="p">)):</span>
+        <span class="n">flux</span><span class="p">,</span> <span class="n">err</span> <span class="o">=</span> <span class="n">matched_line_grid</span><span class="p">(</span>
+            <span class="n">wave</span><span class="p">,</span> <span class="n">gas</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">effective</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="o">~</span><span class="n">invalid</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">lsf</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">rest</span><span class="p">,</span> <span class="n">grid</span><span class="p">)</span>
+        <span class="n">sn</span> <span class="o">=</span> <span class="n">flux</span> <span class="o">/</span> <span class="n">err</span>
+        <span class="n">significant</span> <span class="o">=</span> <span class="n">sn</span> <span class="o">&gt;=</span> <span class="mi">3</span>
+        <span class="n">has_other</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">delete</span><span class="p">(</span><span class="n">significant</span><span class="p">,</span> <span class="n">ha</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">),</span> <span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+        <span class="n">eligible</span> <span class="o">=</span> <span class="p">(</span><span class="n">sn</span><span class="p">[</span><span class="n">ha</span><span class="p">[</span><span class="mi">0</span><span class="p">]]</span> <span class="o">&gt;=</span> <span class="n">halpha_sn</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">has_other</span> <span class="o">&amp;</span> <span class="n">doublet_consistency</span><span class="p">(</span><span class="n">rest</span><span class="p">,</span> <span class="n">flux</span><span class="p">,</span> <span class="n">err</span><span class="p">)</span>
+        <span class="n">eligible</span><span class="p">[:</span><span class="mi">2</span><span class="p">]</span> <span class="o">=</span> <span class="n">eligible</span><span class="p">[</span><span class="o">-</span><span class="mi">2</span><span class="p">:]</span> <span class="o">=</span> <span class="kc">False</span>
+        <span class="n">score</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">significant</span><span class="p">,</span> <span class="n">sn</span><span class="p">,</span> <span class="mf">0.</span><span class="p">)</span><span class="o">**</span><span class="mi">2</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+        <span class="c1"># Score maxima can extend across neighbouring grid points.</span>
+        <span class="n">peaks</span> <span class="o">=</span> <span class="p">(</span><span class="n">score</span> <span class="o">&gt;=</span> <span class="n">np</span><span class="o">.</span><span class="n">r_</span><span class="p">[</span><span class="n">np</span><span class="o">.</span><span class="n">inf</span><span class="p">,</span> <span class="n">score</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">]])</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">score</span> <span class="o">&gt;=</span> <span class="n">np</span><span class="o">.</span><span class="n">r_</span><span class="p">[</span><span class="n">score</span><span class="p">[</span><span class="mi">1</span><span class="p">:],</span> <span class="n">np</span><span class="o">.</span><span class="n">inf</span><span class="p">])</span>
+        <span class="n">eligible</span> <span class="o">&amp;=</span> <span class="n">peaks</span>
+        <span class="n">_pick_components</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">score</span><span class="p">,</span> <span class="n">eligible</span><span class="p">,</span> <span class="n">wave</span><span class="p">,</span> <span class="n">lsf</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">components</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">scores</span><span class="o">=</span><span class="n">scores</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">partitions</span><span class="o">=</span><span class="n">partitions</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">return_halpha_only</span><span class="p">:</span>
+            <span class="n">ha_score</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">sn</span><span class="p">[</span><span class="n">ha</span><span class="p">[</span><span class="mi">0</span><span class="p">]]),</span> <span class="n">sn</span><span class="p">[</span><span class="n">ha</span><span class="p">[</span><span class="mi">0</span><span class="p">]],</span> <span class="o">-</span><span class="n">np</span><span class="o">.</span><span class="n">inf</span><span class="p">)</span>
+            <span class="n">eligible</span> <span class="o">=</span> <span class="p">(</span><span class="n">ha_score</span> <span class="o">&gt;=</span> <span class="n">halpha_sn</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span>
+                <span class="n">ha_score</span> <span class="o">&gt;=</span> <span class="n">np</span><span class="o">.</span><span class="n">r_</span><span class="p">[</span><span class="n">np</span><span class="o">.</span><span class="n">inf</span><span class="p">,</span> <span class="n">ha_score</span><span class="p">[:</span><span class="o">-</span><span class="mi">1</span><span class="p">]])</span> <span class="o">&amp;</span> <span class="p">(</span>
+                <span class="n">ha_score</span> <span class="o">&gt;=</span> <span class="n">np</span><span class="o">.</span><span class="n">r_</span><span class="p">[</span><span class="n">ha_score</span><span class="p">[</span><span class="mi">1</span><span class="p">:],</span> <span class="n">np</span><span class="o">.</span><span class="n">inf</span><span class="p">])</span>
+            <span class="n">eligible</span><span class="p">[:</span><span class="mi">2</span><span class="p">]</span> <span class="o">=</span> <span class="n">eligible</span><span class="p">[</span><span class="o">-</span><span class="mi">2</span><span class="p">:]</span> <span class="o">=</span> <span class="kc">False</span>
+            <span class="n">_pick_components</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">ha_score</span><span class="p">,</span> <span class="n">eligible</span><span class="p">,</span> <span class="n">wave</span><span class="p">,</span> <span class="n">lsf</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">halpha_only</span><span class="p">[</span><span class="n">i</span><span class="p">],</span>
+                             <span class="n">exclude</span><span class="o">=</span><span class="n">components</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">scores</span><span class="o">=</span><span class="n">ha_scores</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">partitions</span><span class="o">=</span><span class="n">partitions</span><span class="p">)</span>
+        <span class="n">print_progress_bar</span><span class="p">(</span><span class="n">i</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">gas</span><span class="p">),</span> <span class="n">label</span><span class="o">=</span><span class="s1">'Strong-line component scan'</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">result</span></div>
+
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">_pick_components</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">score</span><span class="p">,</span> <span class="n">eligible</span><span class="p">,</span> <span class="n">wave</span><span class="p">,</span> <span class="n">lsf</span><span class="p">,</span> <span class="n">output</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">exclude</span><span class="o">=</span><span class="p">(),</span> <span class="n">scores</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">partitions</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Use the same velocity separation for all candidates.</span>
+
+<span class="sd">    The scan suppresses nearby duplicate detections while selecting distinct velocity systems.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    grid : array-like</span>
+<span class="sd">        Trial radial velocities in km/s.</span>
+<span class="sd">    score : array-like</span>
+<span class="sd">        Candidate significance on the velocity grid.</span>
+<span class="sd">    eligible : ndarray of bool</span>
+<span class="sd">        Candidate locations admitted or excluded from peak selection.</span>
+<span class="sd">    wave : array-like</span>
+<span class="sd">        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the</span>
+<span class="sd">        associated spectrum.</span>
+<span class="sd">    lsf : array-like</span>
+<span class="sd">        Instrumental Gaussian sigma in Å on the observed wavelength grid.</span>
+<span class="sd">    output : str or pathlib.Path</span>
+<span class="sd">        Exposure configuration path or output directory.</span>
+<span class="sd">    exclude : sequence</span>
+<span class="sd">        Already selected velocities in km/s used to suppress nearby candidates. Defaults to</span>
+<span class="sd">        ``()``.</span>
+<span class="sd">    scores : array-like</span>
+<span class="sd">        Output score per accepted velocity peak. Defaults to ``None``.</span>
+<span class="sd">    partitions : sequence</span>
+<span class="sd">        Search regions treated separately when choosing peaks. Defaults to ``None``.</span>
+
+<span class="sd">    Notes</span>
+<span class="sd">    -----</span>
+<span class="sd">    May modify ``output``, ``scores`` in place.</span>
+<span class="sd">    """</span>
+    <span class="k">def</span><span class="w"> </span><span class="nf">outside</span><span class="p">(</span><span class="n">velocity</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Test whether a trial velocity is separated from existing components.</span>
+
+<span class="sd">        Applies the candidate-separation rule using the shared wavelength and LSF inputs.</span>
+
+<span class="sd">        Parameters</span>
+<span class="sd">        ----------</span>
+<span class="sd">        velocity : float</span>
+<span class="sd">            Line-of-sight velocity in km/s.</span>
+
+<span class="sd">        Returns</span>
+<span class="sd">        -------</span>
+<span class="sd">        ndarray of bool</span>
+<span class="sd">            Trial velocities sufficiently separated from the accepted peak.</span>
+<span class="sd">        """</span>
+        <span class="n">center</span> <span class="o">=</span> <span class="n">HALPHA</span> <span class="o">*</span> <span class="p">(</span><span class="mi">1</span> <span class="o">+</span> <span class="n">velocity</span> <span class="o">/</span> <span class="n">C_KMS</span><span class="p">)</span>
+        <span class="n">width</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">hypot</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">interp</span><span class="p">(</span><span class="n">center</span><span class="p">,</span> <span class="n">wave</span><span class="p">,</span> <span class="n">lsf</span><span class="p">),</span> <span class="n">center</span> <span class="o">*</span> <span class="mi">20</span> <span class="o">/</span> <span class="n">C_KMS</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">grid</span> <span class="o">-</span> <span class="n">velocity</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mf">2.5</span> <span class="o">*</span> <span class="n">width</span> <span class="o">*</span> <span class="n">C_KMS</span> <span class="o">/</span> <span class="n">center</span>
+
+    <span class="k">for</span> <span class="n">velocity</span> <span class="ow">in</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">exclude</span><span class="p">)[</span><span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">exclude</span><span class="p">)]:</span>
+        <span class="n">eligible</span> <span class="o">&amp;=</span> <span class="n">outside</span><span class="p">(</span><span class="n">velocity</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">partitions</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">partitions</span> <span class="o">=</span> <span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">ones_like</span><span class="p">(</span><span class="n">eligible</span><span class="p">),)</span> <span class="o">*</span> <span class="nb">len</span><span class="p">(</span><span class="n">output</span><span class="p">)</span>
+    <span class="n">j</span> <span class="o">=</span> <span class="mi">0</span>
+    <span class="k">for</span> <span class="n">partition</span> <span class="ow">in</span> <span class="n">partitions</span><span class="p">:</span>
+        <span class="n">candidates</span> <span class="o">=</span> <span class="n">eligible</span> <span class="o">&amp;</span> <span class="n">partition</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">candidates</span><span class="o">.</span><span class="n">any</span><span class="p">():</span>
+            <span class="k">continue</span>
+        <span class="n">best</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">argmax</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">candidates</span><span class="p">,</span> <span class="n">score</span><span class="p">,</span> <span class="o">-</span><span class="n">np</span><span class="o">.</span><span class="n">inf</span><span class="p">))</span>
+        <span class="n">output</span><span class="p">[</span><span class="n">j</span><span class="p">]</span> <span class="o">=</span> <span class="n">grid</span><span class="p">[</span><span class="n">best</span><span class="p">]</span>
+        <span class="k">if</span> <span class="n">scores</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="n">scores</span><span class="p">[</span><span class="n">j</span><span class="p">]</span> <span class="o">=</span> <span class="n">score</span><span class="p">[</span><span class="n">best</span><span class="p">]</span>
+        <span class="n">eligible</span> <span class="o">&amp;=</span> <span class="n">outside</span><span class="p">(</span><span class="n">grid</span><span class="p">[</span><span class="n">best</span><span class="p">])</span>
+        <span class="n">j</span> <span class="o">+=</span> <span class="mi">1</span>
+        <span class="k">if</span> <span class="n">j</span> <span class="o">==</span> <span class="nb">len</span><span class="p">(</span><span class="n">output</span><span class="p">):</span>
+            <span class="k">break</span>
+</pre></div>
+
+	  </div>
+	</div>
+      </div>
+      
+      
+      <footer>
+  
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>
+      &copy; Copyright 2023–2026, Sebastián F. Sánchez and the SDSS-V LVM Collaboration.
+    </p>
+  </div>
+
+  Built with <a href="http://sphinx-doc.org/">Sphinx</a> using a <a href="https://github.com/jucacrispim/sphinx_pdj_theme">theme</a> provided by <a href="https://poraodojuca.dev">Porão do Juca</a>.
+
+</footer>
+      
+
+      <div class="clearer"></div>
+    </div>
+  </div>
+
+</section>
+
+<nav data-toggle="wy-nav-shift" class="wy-nav-side">
+  <div class="wy-side-nav-search">
+    
+    <a href="../../index.html" class="fa fa-home"> lvmdap </a>
+    
+    
+    <div id="logo-container">
+      <a href="../../index.html">
+	<img src="../../_static/LVMDAP_logo.svg"
+	     style="
+	     width:200px;
+	     height:200px;
+	    "
+	     />
+
+      </a>
+    </div>
+    
+    <div role="search">
+      
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+      
+    </div>
+  </div>
+
+  <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="main navigation">
+    
+
+    
+      
+      
+	  <p class="caption" role="heading"><span class="caption-text">Getting started</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../intro.html">Introduction</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../intro.html#outline-of-the-analysis-version-2-1-x">Outline of the analysis (version 2.1.X)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../intro.html#references">References</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../Installation.html">Installation</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#install-from-source">Install from source</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#check-the-environment">Check the environment</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#stellar-templates">Stellar templates</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#configuration-paths">Configuration paths</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#memory">Memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#next-step">Next step</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../Quickstart.html">Quickstart</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../Quickstart.html#example-1-two-bundled-rss-spectra">Example 1: two bundled RSS spectra</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Quickstart.html#example-2-a-native-lvm-sframe-with-gaia">Example 2: a native LVM SFrame with Gaia</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Quickstart.html#example-3-a-3dcubegen-cube">Example 3: a 3DCubeGen cube</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Pipeline workflow</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../PipelineWorkflow.html">Pipeline workflow: overview</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#velocity-priors-before-the-run">0. Velocity priors (before the run)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#reading-the-input-and-the-mask">1. Reading the input and the mask</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#integrated-spectrum">2. Integrated spectrum</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#stellar-component">3. Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#gas-velocity-prepass">4. Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#emission-lines">5. Emission lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#two-kinematic-components-optional">6. Two kinematic components (optional)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#gaia-foreground-annotation-optional-2-1-4">7. Gaia foreground annotation (optional, 2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#products">8. Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../SetZ.html">Pipeline workflow: lvm-dap-yaml-set-z</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../SetZ.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SetZ.html#procedure">Procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SetZ.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SetZ.html#production-settings">Production settings</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SetZ.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../DapConf.html">Pipeline workflow: lvm-dap-conf</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#stages">Stages</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#threads-and-memory">Threads and memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#reproducibility">Reproducibility</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../LocalRunner.html">Running one exposure: lvm-dap-run (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalRunner.html#steps">Steps</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalRunner.html#pointing-types">Pointing types</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalRunner.html#products">Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../GaiaStarCleaning.html">Gaia star cleaning in the Magellanic Clouds (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../GaiaStarCleaning.html#background">Background</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GaiaStarCleaning.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GaiaStarCleaning.html#method">Method</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GaiaStarCleaning.html#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GaiaStarCleaning.html#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../LocalVolume.html">Local Volume galaxies (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#the-dr20-procedure">The DR20 procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#the-2-1-5-implementation">The 2.1.5 implementation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#differences-from-dr20">Differences from DR20</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#sky-lines">Sky lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../GenOutputModel.html">Pipeline Workflow: lvm-dap-gen-out-mod</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../SimSpecRSP.html">Pipeline Workflow: lvm-dap-sim</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../YAMLConfig.html">YAML configuration</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#rules">Rules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#paths-and-files">Paths and files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#input-and-output">Input and output</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#stellar-component">Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#integrated-spectrum-and-systemic-velocity">Integrated spectrum and systemic velocity</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#gas-velocity-prepass">Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#emission-line-estimators">Emission-line estimators</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#two-kinematic-components">Two kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#gaia-dr4-foreground-2-1-4">Gaia DR4 foreground (2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#gaia-star-cleaning-2-1-5-magellanic-clouds-only">Gaia star cleaning (2.1.5, Magellanic Clouds only)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#cubes">Cubes</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../InputFormat.html">Input RSS File Format</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#required-extensions">Required Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#optional-extensions">Optional Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#primary-hdu-header-keywords">Primary HDU Header Keywords</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#minimal-valid-file">Minimal Valid File</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#supported-input-formats">Supported Input Formats</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#heliocentric-correction">Heliocentric correction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#generic-rss-in-rss">Generic RSS (<code class="docutils literal notranslate"><span class="pre">--in_rss</span></code>)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#dcubegen-cubes-in-cube">3DCubeGen cubes (<code class="docutils literal notranslate"><span class="pre">--in-cube</span></code>)</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../Products.html">Data products</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#output-profiles">Output profiles</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#kinematic-components">Kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#the-dap-file">The DAP file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#the-model-file">The MODEL file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#integrated-averaged-and-cube-products">Integrated, averaged and cube products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#reading-the-products">Reading the products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#the-info-extension">The INFO extension</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../CLI.html">Command-line programs</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#products-and-models">Products and models</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#cubes-and-other-instruments">Cubes and other instruments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#earlier-versions">Earlier versions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#viewers">Viewers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#removed-in-2-1-5">Removed in 2.1.5</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../DirectoryStructure.html">Directory structure</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../api.html">API Reference</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#core-modules">Core modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#utilities">Utilities</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#i-o">I/O</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#version-2-modules">Version 2 modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#additional-modules">Additional modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#command-line-modules">Command-line modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#archival-scripts">Archival scripts</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../CHANGELOG.html">Changelog</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id1">2.1.5 (2026-12-14)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id2">2.1.4 (2026-12-12)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id3">2.1.3</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id4">2.1.0 – 2.1.2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#and-the-changes-leading-to-2-1">2.0.1 and the changes leading to 2.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id5">1.2.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id6">1.1.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id7">1.0.0</a></li>
+</ul>
+</li>
+</ul>
+
+      
+    
+  
+  
+  
+  
+  
+  
+  
+  
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+  
+
+  </div>
+
+  &nbsp;
+</nav>
+
+  </body>
+</html>

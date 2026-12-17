@@ -1,0 +1,492 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="./">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <title>Local Volume galaxies (2.1.5) &#8212; lvmdap 2.1.5+nspline documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/pdj.css?v=4abe0d83" />
+
+<link rel="stylesheet" href="_static/css/darker.css" type="text/css"
+      media="(prefers-color-scheme: dark)"/>
+    <link href='https://fonts.googleapis.com/css?family=Lato:400,700,400italic,700italic|Roboto+Slab:400,700|Inconsolata:400,700' rel='stylesheet' type='text/css'/>
+    <script src="_static/documentation_options.js?v=ace34212"></script>
+    <script src="_static/doctools.js?v=9bcbadda"></script>
+    <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="_static/js/pdj.js"></script>
+
+    <script type="module" src="_static/js/dark-mode-toggle.js"></script>
+    <link rel="icon" href="_static/LVMDAP_logo.ico"/>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Pipeline Workflow: lvm-dap-gen-out-mod" href="GenOutputModel.html" />
+    <link rel="prev" title="Gaia star cleaning in the Magellanic Clouds (2.1.5)" href="GaiaStarCleaning.html" /> 
+  </head>  <body class="wy-body-for-nav" role="document"> 
+<div class="menu-overlay"></div>
+<section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+
+  <nav class="wy-nav-top" id="barra-mobile" role="navigation" aria-label="top navigation">
+    <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+    <a href="#">lvmdap </a>
+  </nav>
+
+  <div class="wy-nav-content">
+    <div class="fundo-claro">
+    </div>
+    <div class="fundo-escuro">
+    </div>
+
+    <div class="rst-content">
+      <div role="navigation" aria-label="breadcrumbs navigation">
+      </div>
+      <div class="">
+
+	
+	<div id="content" class="hfeed entry-container hentry">
+      	  <div id="dark-mode-toggle-container">
+	    <dark-mode-toggle appearance="toggle" class="slider" dark="" light="">
+	    </dark-mode-toggle>
+	  </div>
+	  <div role="main">
+  <section id="local-volume-galaxies-2-1-5">
+<h1>Local Volume galaxies (2.1.5)<a class="headerlink" href="#local-volume-galaxies-2-1-5" title="Link to this heading">¶</a></h1>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>New in 2.1.5. Run automatically by <code class="docutils literal notranslate"><span class="pre">lvm-dap-run</span></code> and the survey scheduler for
+Local Volume pointings (<a class="reference internal" href="LocalRunner.html"><span class="doc">Running one exposure: lvm-dap-run (2.1.5)</span></a>), or by hand as described here.</p>
+</div>
+<p>The DRP keeps the Milky Way foreground in every spectrum: foreground stars and the
+diffuse emission of the Milky Way ISM, which is a science target of LVM. For the
+galaxies of the Local Volume (about 1–2% of the LVM tiles) this foreground is
+superposed on the galaxy. The tool described here removes it and re-analyses the
+galaxy, keeping the Milky Way measurements.</p>
+<section id="the-dr20-procedure">
+<h2>The DR20 procedure<a class="headerlink" href="#the-dr20-procedure" title="Link to this heading">¶</a></h2>
+<p>DR20 (Section 7) describes an experimental procedure, applied to NGC 4945 and
+NGC 598:</p>
+<ol class="arabic simple">
+<li><p>mask the galaxy;</p></li>
+<li><p>model the Milky Way emission lines from the DAP analysis of the unmasked
+fibers, with an interpolation scheme;</p></li>
+<li><p>detect and subtract the foreground stars, by cross-match with Gaia DR3;</p></li>
+<li><p>re-run the standard DAP with the redshift range of the galaxy.</p></li>
+</ol>
+<p>DR20 distributes the results as <code class="docutils literal notranslate"><span class="pre">LV_dap-rsp108-sn20-EXPNUM.fits</span></code> next to the
+standard products.</p>
+</section>
+<section id="the-2-1-5-implementation">
+<h2>The 2.1.5 implementation<a class="headerlink" href="#the-2-1-5-implementation" title="Link to this heading">¶</a></h2>
+<p>The tool runs on the products of the standard analysis of one exposure
+(<code class="docutils literal notranslate"><span class="pre">lvm-dap-conf</span></code>, two components):</p>
+<div class="highlight-default notranslate"><div class="highlight"><pre><span></span><span class="n">lvm</span><span class="o">-</span><span class="n">dap</span><span class="o">-</span><span class="n">clean</span><span class="o">-</span><span class="n">st</span><span class="o">-</span><span class="n">mw</span> <span class="n">DAP_FILE</span> <span class="n">CONFIG_YAML</span> <span class="n">OUTPUT_DIR</span> <span class="o">--</span><span class="n">catalog</span><span class="o">-</span><span class="n">cache</span> <span class="n">CACHE</span><span class="o">.</span><span class="n">csv</span>
+</pre></div>
+</div>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">DAP_FILE</span></code>: the first-pass <code class="docutils literal notranslate"><span class="pre">LABEL.dap.fits[.gz]</span></code>; the <code class="docutils literal notranslate"><span class="pre">LABEL.model</span></code>
+file must be next to it (compact or full).</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">CONFIG_YAML</span></code>: the YAML of the first pass.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">OUTPUT_DIR</span></code>: where the cleaned frame and the new products are written. It
+must differ from the directory of the first pass.</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">--catalog-cache</span></code>: the target/redshift cache (see below).</p></li>
+</ul>
+<p>Steps:</p>
+<ol class="arabic">
+<li><p><strong>Target selection, from the</strong> <code class="docutils literal notranslate"><span class="pre">OBJECT</span></code> <strong>name.</strong> The cache starts as a copy
+of <code class="docutils literal notranslate"><span class="pre">_legacy/lvm_LV_galaxies.csv</span></code> (812 exposures of 76 galaxies). When run by
+<code class="docutils literal notranslate"><span class="pre">lvm-dap-run</span></code> or the scheduler, the galaxy found by <code class="docutils literal notranslate"><span class="pre">lvm-dap-pointing-type</span></code>
+(by position, <a class="reference internal" href="LocalRunner.html"><span class="doc">Running one exposure: lvm-dap-run (2.1.5)</span></a>) is passed to the tool as the only entry. A name found there uses its
+cached redshift. Other names are not Local Volume targets when they contain
+<code class="docutils literal notranslate"><span class="pre">MW</span></code>, <code class="docutils literal notranslate"><span class="pre">THORN</span></code>, <code class="docutils literal notranslate"><span class="pre">ORION</span></code>, <code class="docutils literal notranslate"><span class="pre">LMC</span></code> or <code class="docutils literal notranslate"><span class="pre">SMC</span></code>; a name with <code class="docutils literal notranslate"><span class="pre">NGC</span></code> must be
+classified as a galaxy by SIMBAD. The redshift comes from SIMBAD, or from NED
+when SIMBAD has none. Each new name is added to the cache, so it is queried
+once. For a non-target the tool stops with a message and does nothing.</p></li>
+<li><p><strong>Milky Way component.</strong> The whole <code class="docutils literal notranslate"><span class="pre">C01</span></code> or <code class="docutils literal notranslate"><span class="pre">C02</span></code> component, not fiber by
+fiber: in Cloud products, the component marked <code class="docutils literal notranslate"><span class="pre">MWRESULT</span></code>; otherwise the
+component at the lower redshift (smaller median |BEST Hα velocity|).</p></li>
+<li><p><strong>Milky Way emission removed.</strong> Each fiber’s own BEST emission-line model of
+that component (plane <code class="docutils literal notranslate"><span class="pre">gas_model_best_Cnn</span></code>) is subtracted from the observed
+spectrum; no stellar or continuum model is removed, and no interpolation
+between fibers is used. The error of each subtracted line is added:
+σ<sub>clean</sub>² = σ² + Σ<sub>lines</sub> (e<sub>flux</sub> × profile)².</p></li>
+<li><p><strong>Foreground stars.</strong> All Gaia stars of a Local Volume field are taken as
+Milky Way stars. The Gaia DR4 catalogue recorded by the first pass (Gaia cache)
+is used; without it the tool stops. A fiber with a star within 20″ is replaced
+by the median of the 10 nearest fibers without a star; its error is
+1.4826 × MAD / √N.</p></li>
+<li><p><strong>Cleaned frame.</strong> <code class="docutils literal notranslate"><span class="pre">OUTPUT_DIR/LABEL.clean.fits[.gz]</span></code> is a copy of the
+original lvmSFrame with the cleaned flux and error; LSF, MASK, SLITMAP and
+headers are kept, so the refit uses the same per-fiber LSF, mask and
+heliocentric correction as the first pass.</p></li>
+<li><p><strong>Refit.</strong> <code class="docutils literal notranslate"><span class="pre">lvm-dap-conf</span></code> is run on the cleaned frame with the first-pass YAML
+plus:</p>
+<ul class="simple">
+<li><p>one component (<code class="docutils literal notranslate"><span class="pre">secondary</span></code>, <code class="docutils literal notranslate"><span class="pre">multicomp_refine</span></code> and
+<code class="docutils literal notranslate"><span class="pre">multicomp_forced</span></code> false);</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">gas_prior_source:</span> <span class="pre">LV</span></code> and the galaxy redshift as prior;</p></li>
+<li><p>velocity range ±500 km/s around the galaxy (<code class="docutils literal notranslate"><span class="pre">redshift</span></code>, <code class="docutils literal notranslate"><span class="pre">auto_z_min</span></code>,
+<code class="docutils literal notranslate"><span class="pre">auto_z_max</span></code>, <code class="docutils literal notranslate"><span class="pre">gas_map_velocity_half_range_kms</span></code>);</p></li>
+<li><p>stellar dispersion up to 300 km/s in steps of 10 km/s;</p></li>
+<li><p>the fiber selection (<code class="docutils literal notranslate"><span class="pre">nx_range</span></code>, <code class="docutils literal notranslate"><span class="pre">ny_range</span></code>) of the first pass.</p></li>
+</ul>
+<p>The YAML is written as <code class="docutils literal notranslate"><span class="pre">OUTPUT_DIR/LABEL.yaml</span></code>.</p>
+</li>
+<li><p><strong>Milky Way kept as</strong> <code class="docutils literal notranslate"><span class="pre">C02</span></code>. After the refit, the emission-line tables of the
+Milky Way component of the first pass (NP, PM, PEK, BEST, as present) are copied
+into the new DAP file as <code class="docutils literal notranslate"><span class="pre">C02</span></code>, with unchanged values and <code class="docutils literal notranslate"><span class="pre">MW</span> <span class="pre">=</span> <span class="pre">True</span></code>. The
+subtracted model is added to the MODEL file as <code class="docutils literal notranslate"><span class="pre">gas_model_best_C02</span></code>.</p></li>
+</ol>
+</section>
+<section id="products">
+<h2>Products<a class="headerlink" href="#products" title="Link to this heading">¶</a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">OUTPUT_DIR/LABEL.dap.fits[.gz]</span></code> and <code class="docutils literal notranslate"><span class="pre">LABEL.model.fits[.gz]</span></code>, with the usual
+names (no <code class="docutils literal notranslate"><span class="pre">LV_</span></code> prefix):</p>
+<ul class="simple">
+<li><p><code class="docutils literal notranslate"><span class="pre">C01</span></code>: the galaxy (refit of the cleaned spectra);</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">C02</span></code>: the Milky Way, measured in the first pass;</p></li>
+<li><p>primary header: <code class="docutils literal notranslate"><span class="pre">MWRESULT</span> <span class="pre">=</span> <span class="pre">2</span></code>, <code class="docutils literal notranslate"><span class="pre">MWSRC</span></code> (first-pass DAP file), <code class="docutils literal notranslate"><span class="pre">MWCOMP</span></code>
+(its Milky Way component number);</p></li>
+<li><p><code class="docutils literal notranslate"><span class="pre">PT['second']</span></code> = 1 for the fibers where the Milky Way model was subtracted.</p></li>
+</ul>
+<p><code class="docutils literal notranslate"><span class="pre">org_spec</span></code> of the new MODEL file is the observed spectrum (the <code class="docutils literal notranslate"><span class="pre">org_spec</span></code> of
+the first pass), so that the galaxy model plus <code class="docutils literal notranslate"><span class="pre">gas_model_best_C02</span></code> can be
+compared with the data. <code class="docutils literal notranslate"><span class="pre">res_joint_spec</span></code> (full profile) is
+<code class="docutils literal notranslate"><span class="pre">org_spec</span></code> − <code class="docutils literal notranslate"><span class="pre">mod_joint_spec</span></code> − <code class="docutils literal notranslate"><span class="pre">gas_model_best_C02</span></code>. The other planes
+(<code class="docutils literal notranslate"><span class="pre">model_spec</span></code>, <code class="docutils literal notranslate"><span class="pre">mod_joint_spec</span></code>, <code class="docutils literal notranslate"><span class="pre">gas_spec</span></code>, <code class="docutils literal notranslate"><span class="pre">no_gas_spec</span></code>, the <code class="docutils literal notranslate"><span class="pre">C01</span></code>
+models) describe the refit of the galaxy. In the fibers replaced because of a Gaia
+star, <code class="docutils literal notranslate"><span class="pre">org_spec</span></code> contains the star and so does the residual. The cleaned spectrum
+that was refitted is <code class="docutils literal notranslate"><span class="pre">LABEL.clean.fits[.gz]</span></code>.</p>
+<p>When run by <code class="docutils literal notranslate"><span class="pre">lvm-dap-run</span></code> or the scheduler, the first pass is kept next to the
+official products with the prefix <code class="docutils literal notranslate"><span class="pre">preliminar_</span></code> (<a class="reference internal" href="LocalRunner.html"><span class="doc">Running one exposure: lvm-dap-run (2.1.5)</span></a>).</p>
+</section>
+<section id="differences-from-dr20">
+<h2>Differences from DR20<a class="headerlink" href="#differences-from-dr20" title="Link to this heading">¶</a></h2>
+<ul class="simple">
+<li><p>The Milky Way emission is each fiber’s own BEST model, not an interpolation
+over the unmasked fibers; the galaxy is not masked.</p></li>
+<li><p>Gaia DR4 (cache of the first pass) instead of Gaia DR3.</p></li>
+<li><p>The Milky Way measurements are kept as <code class="docutils literal notranslate"><span class="pre">C02</span></code> of the new products.</p></li>
+<li><p>Product names are not changed.</p></li>
+</ul>
+</section>
+<section id="sky-lines">
+<h2>Sky lines<a class="headerlink" href="#sky-lines" title="Link to this heading">¶</a></h2>
+<p>The ±500 km/s refit window can include residuals of night-sky lines. In the test
+on IC 1613 (exposure 3489) the OH line at 6553.59 Å was fitted as Hα at about
+−430 km/s in 25 fibers. In 2.1.5 this line is in the sky list
+(<code class="docutils literal notranslate"><span class="pre">_legacy/emission_lines_sky.LVM</span></code>, <a class="reference internal" href="YAMLConfig.html"><span class="doc">YAML configuration</span></a>), and the final test has no
+such detections. The list also masks the OH lines at 6544.07 and 6577.32 Å, which
+coincide with [N II] 6548 and 6583 at about −200 and −280 km/s; for IC 1613
+(−253 km/s) part of [N II] 6583 is masked, and the fit uses the remaining pixels.</p>
+</section>
+<section id="test">
+<h2>Test<a class="headerlink" href="#test" title="Link to this heading">¶</a></h2>
+<p>IC 1613 (exposure 3489, 276 fibers), with the 2.1.5 test build. First pass: Milky Way
+Hα at −8 km/s (274 fibers) and IC 1613 at −254 km/s (28 fibers with S/N &gt; 3). After
+the Milky Way removal and the refit, IC 1613 Hα is detected in 35 fibers; 9 star
+fibers were replaced. The test of the final 2.1.5 version (single-component refit,
+<code class="docutils literal notranslate"><span class="pre">C02</span></code> archive, new sky list) is pending.</p>
+</section>
+</section>
+
+
+	  </div>
+	</div>
+      </div>
+      
+      
+      <footer>
+  
+  <div class="rst-footer-buttons" role="navigation" aria-label="footer navigation">
+    
+    <a href="GenOutputModel.html" class="btn btn-neutral float-right" title="Pipeline Workflow: lvm-dap-gen-out-mod">Next <span class="fa fa-arrow-circle-right"></span></a>
+    
+    
+    <a href="GaiaStarCleaning.html" class="btn btn-neutral" title="Gaia star cleaning in the Magellanic Clouds (2.1.5)"><span class="fa fa-arrow-circle-left"></span>Previous</a>
+    
+  </div>
+  
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>
+      &copy; Copyright 2023–2026, Sebastián F. Sánchez and the SDSS-V LVM Collaboration.
+    </p>
+  </div>
+
+  Built with <a href="http://sphinx-doc.org/">Sphinx</a> using a <a href="https://github.com/jucacrispim/sphinx_pdj_theme">theme</a> provided by <a href="https://poraodojuca.dev">Porão do Juca</a>.
+
+</footer>
+      
+
+      <div class="clearer"></div>
+    </div>
+  </div>
+
+</section>
+
+<nav data-toggle="wy-nav-shift" class="wy-nav-side">
+  <div class="wy-side-nav-search">
+    
+    <a href="index.html" class="fa fa-home"> lvmdap </a>
+    
+    
+    <div id="logo-container">
+      <a href="index.html">
+	<img src="_static/LVMDAP_logo.svg"
+	     style="
+	     width:200px;
+	     height:200px;
+	    "
+	     />
+
+      </a>
+    </div>
+    
+    <div role="search">
+      
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+      
+    </div>
+  </div>
+
+  <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="main navigation">
+    
+
+    
+      
+      
+	  <p class="caption" role="heading"><span class="caption-text">Getting started</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="intro.html">Introduction</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="intro.html#outline-of-the-analysis-version-2-1-x">Outline of the analysis (version 2.1.X)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="intro.html#references">References</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="Installation.html">Installation</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="Installation.html#install-from-source">Install from source</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Installation.html#check-the-environment">Check the environment</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Installation.html#stellar-templates">Stellar templates</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Installation.html#configuration-paths">Configuration paths</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Installation.html#memory">Memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Installation.html#next-step">Next step</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="Quickstart.html">Quickstart</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="Quickstart.html#example-1-two-bundled-rss-spectra">Example 1: two bundled RSS spectra</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Quickstart.html#example-2-a-native-lvm-sframe-with-gaia">Example 2: a native LVM SFrame with Gaia</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Quickstart.html#example-3-a-3dcubegen-cube">Example 3: a 3DCubeGen cube</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Pipeline workflow</span></p>
+<ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="PipelineWorkflow.html">Pipeline workflow: overview</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="PipelineWorkflow.html#velocity-priors-before-the-run">0. Velocity priors (before the run)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="PipelineWorkflow.html#reading-the-input-and-the-mask">1. Reading the input and the mask</a></li>
+<li class="toctree-l2"><a class="reference internal" href="PipelineWorkflow.html#integrated-spectrum">2. Integrated spectrum</a></li>
+<li class="toctree-l2"><a class="reference internal" href="PipelineWorkflow.html#stellar-component">3. Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="PipelineWorkflow.html#gas-velocity-prepass">4. Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="PipelineWorkflow.html#emission-lines">5. Emission lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="PipelineWorkflow.html#two-kinematic-components-optional">6. Two kinematic components (optional)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="PipelineWorkflow.html#gaia-foreground-annotation-optional-2-1-4">7. Gaia foreground annotation (optional, 2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="PipelineWorkflow.html#products">8. Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="SetZ.html">Pipeline workflow: lvm-dap-yaml-set-z</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="SetZ.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="SetZ.html#procedure">Procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="SetZ.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="SetZ.html#production-settings">Production settings</a></li>
+<li class="toctree-l2"><a class="reference internal" href="SetZ.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="DapConf.html">Pipeline workflow: lvm-dap-conf</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="DapConf.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="DapConf.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="DapConf.html#stages">Stages</a></li>
+<li class="toctree-l2"><a class="reference internal" href="DapConf.html#threads-and-memory">Threads and memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="DapConf.html#reproducibility">Reproducibility</a></li>
+<li class="toctree-l2"><a class="reference internal" href="DapConf.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="LocalRunner.html">Running one exposure: lvm-dap-run (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="LocalRunner.html#steps">Steps</a></li>
+<li class="toctree-l2"><a class="reference internal" href="LocalRunner.html#pointing-types">Pointing types</a></li>
+<li class="toctree-l2"><a class="reference internal" href="LocalRunner.html#products">Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="GaiaStarCleaning.html">Gaia star cleaning in the Magellanic Clouds (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="GaiaStarCleaning.html#background">Background</a></li>
+<li class="toctree-l2"><a class="reference internal" href="GaiaStarCleaning.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="GaiaStarCleaning.html#method">Method</a></li>
+<li class="toctree-l2"><a class="reference internal" href="GaiaStarCleaning.html#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="GaiaStarCleaning.html#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Local Volume galaxies (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#the-dr20-procedure">The DR20 procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#the-2-1-5-implementation">The 2.1.5 implementation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#differences-from-dr20">Differences from DR20</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#sky-lines">Sky lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="GenOutputModel.html">Pipeline Workflow: lvm-dap-gen-out-mod</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="GenOutputModel.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="GenOutputModel.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="GenOutputModel.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="GenOutputModel.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="GenOutputModel.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="GenOutputModel.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="SimSpecRSP.html">Pipeline Workflow: lvm-dap-sim</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="SimSpecRSP.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="SimSpecRSP.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="SimSpecRSP.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="SimSpecRSP.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="SimSpecRSP.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="SimSpecRSP.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="YAMLConfig.html">YAML configuration</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#rules">Rules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#paths-and-files">Paths and files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#input-and-output">Input and output</a></li>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#stellar-component">Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#integrated-spectrum-and-systemic-velocity">Integrated spectrum and systemic velocity</a></li>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#gas-velocity-prepass">Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#emission-line-estimators">Emission-line estimators</a></li>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#two-kinematic-components">Two kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#gaia-dr4-foreground-2-1-4">Gaia DR4 foreground (2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#gaia-star-cleaning-2-1-5-magellanic-clouds-only">Gaia star cleaning (2.1.5, Magellanic Clouds only)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#cubes">Cubes</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="InputFormat.html">Input RSS File Format</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="InputFormat.html#required-extensions">Required Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="InputFormat.html#optional-extensions">Optional Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="InputFormat.html#primary-hdu-header-keywords">Primary HDU Header Keywords</a></li>
+<li class="toctree-l2"><a class="reference internal" href="InputFormat.html#minimal-valid-file">Minimal Valid File</a></li>
+<li class="toctree-l2"><a class="reference internal" href="InputFormat.html#supported-input-formats">Supported Input Formats</a></li>
+<li class="toctree-l2"><a class="reference internal" href="InputFormat.html#heliocentric-correction">Heliocentric correction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="InputFormat.html#generic-rss-in-rss">Generic RSS (<code class="docutils literal notranslate"><span class="pre">--in_rss</span></code>)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="InputFormat.html#dcubegen-cubes-in-cube">3DCubeGen cubes (<code class="docutils literal notranslate"><span class="pre">--in-cube</span></code>)</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="Products.html">Data products</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="Products.html#output-profiles">Output profiles</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Products.html#kinematic-components">Kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Products.html#the-dap-file">The DAP file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Products.html#the-model-file">The MODEL file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Products.html#integrated-averaged-and-cube-products">Integrated, averaged and cube products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Products.html#reading-the-products">Reading the products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Products.html#the-info-extension">The INFO extension</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="CLI.html">Command-line programs</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="CLI.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CLI.html#products-and-models">Products and models</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CLI.html#cubes-and-other-instruments">Cubes and other instruments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CLI.html#earlier-versions">Earlier versions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CLI.html#viewers">Viewers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CLI.html#removed-in-2-1-5">Removed in 2.1.5</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="DirectoryStructure.html">Directory structure</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">API Reference</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="api.html#core-modules">Core modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api.html#utilities">Utilities</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api.html#i-o">I/O</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api.html#version-2-modules">Version 2 modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api.html#additional-modules">Additional modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api.html#command-line-modules">Command-line modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api.html#archival-scripts">Archival scripts</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="CHANGELOG.html">Changelog</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="CHANGELOG.html#id1">2.1.5 (2026-12-14)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CHANGELOG.html#id2">2.1.4 (2026-12-12)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CHANGELOG.html#id3">2.1.3</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CHANGELOG.html#id4">2.1.0 – 2.1.2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CHANGELOG.html#and-the-changes-leading-to-2-1">2.0.1 and the changes leading to 2.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CHANGELOG.html#id5">1.2.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CHANGELOG.html#id6">1.1.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CHANGELOG.html#id7">1.0.0</a></li>
+</ul>
+</li>
+</ul>
+
+      
+    
+  
+  
+  <div>
+    <h3><a href="index.html">Table of Contents</a></h3>
+    <ul>
+<li><a class="reference internal" href="#">Local Volume galaxies (2.1.5)</a><ul>
+<li><a class="reference internal" href="#the-dr20-procedure">The DR20 procedure</a></li>
+<li><a class="reference internal" href="#the-2-1-5-implementation">The 2.1.5 implementation</a></li>
+<li><a class="reference internal" href="#products">Products</a></li>
+<li><a class="reference internal" href="#differences-from-dr20">Differences from DR20</a></li>
+<li><a class="reference internal" href="#sky-lines">Sky lines</a></li>
+<li><a class="reference internal" href="#test">Test</a></li>
+</ul>
+</li>
+</ul>
+
+  </div>
+  
+  
+  <div>
+    <h4>Previous topic</h4>
+    <p class="topless"><a href="GaiaStarCleaning.html"
+                          title="previous chapter">Gaia star cleaning in the Magellanic Clouds (2.1.5)</a></p>
+  </div>
+  <div>
+    <h4>Next topic</h4>
+    <p class="topless"><a href="GenOutputModel.html"
+                          title="next chapter">Pipeline Workflow: lvm-dap-gen-out-mod</a></p>
+  </div>
+  
+  
+  <div role="note" aria-label="source link">
+    <h3>This Page</h3>
+    <ul class="this-page-menu">
+      <li><a href="_sources/LocalVolume.rst.txt"
+            rel="nofollow">Show Source</a></li>
+    </ul>
+   </div>
+  
+  
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+  
+
+  </div>
+
+  &nbsp;
+</nav>
+
+  </body>
+</html>

@@ -1,0 +1,601 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="../../../">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>lvmdap.modelling.ingredients &#8212; lvmdap 2.1.5+nspline documentation</title>
+      <link rel="stylesheet" type="text/css" href="../../../_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="../../../_static/css/pdj.css?v=4abe0d83" />
+
+<link rel="stylesheet" href="../../../_static/css/darker.css" type="text/css"
+      media="(prefers-color-scheme: dark)"/>
+    <link href='https://fonts.googleapis.com/css?family=Lato:400,700,400italic,700italic|Roboto+Slab:400,700|Inconsolata:400,700' rel='stylesheet' type='text/css'/>
+    <script src="../../../_static/documentation_options.js?v=ace34212"></script>
+    <script src="../../../_static/doctools.js?v=9bcbadda"></script>
+    <script src="../../../_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="../../../_static/js/pdj.js"></script>
+
+    <script type="module" src="../../../_static/js/dark-mode-toggle.js"></script>
+    <link rel="icon" href="../../../_static/LVMDAP_logo.ico"/>
+    <link rel="index" title="Index" href="../../../genindex.html" />
+    <link rel="search" title="Search" href="../../../search.html" /> 
+  </head>  <body class="wy-body-for-nav" role="document"> 
+<div class="menu-overlay"></div>
+<section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+
+  <nav class="wy-nav-top" id="barra-mobile" role="navigation" aria-label="top navigation">
+    <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+    <a href="#">lvmdap </a>
+  </nav>
+
+  <div class="wy-nav-content">
+    <div class="fundo-claro">
+    </div>
+    <div class="fundo-escuro">
+    </div>
+
+    <div class="rst-content">
+      <div role="navigation" aria-label="breadcrumbs navigation">
+      </div>
+      <div class="">
+
+	
+	<div id="content" class="hfeed entry-container hentry">
+      	  <div id="dark-mode-toggle-container">
+	    <dark-mode-toggle appearance="toggle" class="slider" dark="" light="">
+	    </dark-mode-toggle>
+	  </div>
+	  <div role="main">
+  <h1>Source code for lvmdap.modelling.ingredients</h1><div class="highlight"><pre>
+<span></span>
+<span class="sd">"""Read and transform stellar template spectra.</span>
+
+<span class="sd">Stellar synthesis uses the tabulated spectra and parameters to build</span>
+<span class="sd">wavelength-shifted, broadened, reddened templates and summarize their populations.</span>
+<span class="sd">"""</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">astropy.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">fits</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap.pyFIT3D.modelling.dust</span><span class="w"> </span><span class="kn">import</span> <span class="n">spec_apply_dust</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap.pyFIT3D.common.stats</span><span class="w"> </span><span class="kn">import</span> <span class="n">shift_convolve</span>
+
+<div class="viewcode-block" id="StellarModels">
+<a class="viewcode-back" href="../../../api.html#lvmdap.modelling.ingredients.StellarModels">[docs]</a>
+<span class="k">class</span><span class="w"> </span><span class="nc">StellarModels</span><span class="p">(</span><span class="nb">object</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Represent a loaded RSP template library.</span>
+
+<span class="sd">    The class retains copied template fluxes, headers and parameters and evaluates the</span>
+<span class="sd">    synthesis templates on the requested grid.</span>
+<span class="sd">    """</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">filename</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Load a FITS stellar template library and its parameter table.</span>
+
+<span class="sd">        Opens the FITS file temporarily, copies the required data, and derives the wavelength</span>
+<span class="sd">        grid and mass-to-light factors.</span>
+
+<span class="sd">        Parameters</span>
+<span class="sd">        ----------</span>
+<span class="sd">        filename : str or pathlib.Path</span>
+<span class="sd">            File path read or written by this routine.</span>
+<span class="sd">        """</span>
+        <span class="k">with</span> <span class="n">fits</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="n">filename</span><span class="p">,</span> <span class="n">memmap</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span> <span class="k">as</span> <span class="n">rsp</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">header</span> <span class="o">=</span> <span class="n">rsp</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">header</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">flux_models</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">rsp</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">params</span> <span class="o">=</span> <span class="n">rsp</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
+
+        <span class="bp">self</span><span class="o">.</span><span class="n">n_wave</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">header</span><span class="p">[</span><span class="s2">"NAXIS1"</span><span class="p">]</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">n_models</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">header</span><span class="p">[</span><span class="s2">"NAXIS2"</span><span class="p">]</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">wavenorm</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">header</span><span class="p">[</span><span class="s2">"WAVENORM"</span><span class="p">]</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">wavelength</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">get_wavelength</span><span class="p">()</span>
+
+        <span class="bp">self</span><span class="o">.</span><span class="n">teff_models</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">params</span><span class="p">[</span><span class="s2">"TEFF"</span><span class="p">]</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">logg_models</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">params</span><span class="p">[</span><span class="s2">"LOGG"</span><span class="p">]</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">meta_models</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">params</span><span class="p">[</span><span class="s2">"MET"</span><span class="p">]</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">alph_models</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">params</span><span class="p">[</span><span class="s2">"ALPHAM"</span><span class="p">]</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">mass_to_light</span> <span class="o">=</span> <span class="mi">1</span> <span class="o">/</span> <span class="bp">self</span><span class="o">.</span><span class="n">params</span><span class="p">[</span><span class="s2">"FNORM"</span><span class="p">]</span>
+        <span class="k">except</span> <span class="ne">KeyError</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">mass_to_light</span> <span class="o">=</span> <span class="mi">1</span> <span class="o">/</span> <span class="bp">self</span><span class="o">.</span><span class="n">params</span><span class="p">[</span><span class="s2">"NORM"</span><span class="p">]</span>
+
+<div class="viewcode-block" id="StellarModels.get_wavelength">
+<a class="viewcode-back" href="../../../api.html#lvmdap.modelling.ingredients.StellarModels.get_wavelength">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">get_wavelength</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">mask</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Creates wavelength array from FITS header. Applies a mask to</span>
+<span class="sd">        wavelengths if `mask` is set.</span>
+
+<span class="sd">        Loading a template library requires a common spectral grid for the later redshift and</span>
+<span class="sd">        convolution steps.</span>
+
+<span class="sd">        Parameters</span>
+<span class="sd">        ----------</span>
+<span class="sd">        mask : array_like, optional</span>
+<span class="sd">            Masked wavelengths.</span>
+<span class="sd">            Defaults to ``None``.</span>
+
+<span class="sd">        Returns</span>
+<span class="sd">        -------</span>
+<span class="sd">        array_like</span>
+<span class="sd">            Template wavelengths in Å, restricted to the selected samples when masked.</span>
+<span class="sd">        """</span>
+        <span class="n">crval</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">header</span><span class="p">[</span><span class="s2">"CRVAL1"</span><span class="p">]</span>
+        <span class="n">cdelt</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">header</span><span class="p">[</span><span class="s2">"CDELT1"</span><span class="p">]</span>
+        <span class="n">crpix</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">header</span><span class="p">[</span><span class="s2">"CRPIX1"</span><span class="p">]</span>
+        <span class="n">pixels</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">n_wave</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span> <span class="o">-</span> <span class="n">crpix</span>
+        <span class="n">w</span> <span class="o">=</span> <span class="n">crval</span> <span class="o">+</span> <span class="n">cdelt</span><span class="o">*</span><span class="n">pixels</span>
+        <span class="k">if</span> <span class="n">mask</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">w</span>
+        <span class="k">return</span> <span class="n">w</span><span class="p">[</span><span class="n">mask</span><span class="p">]</span></div>
+
+
+<div class="viewcode-block" id="StellarModels.moments_from_coeffs">
+<a class="viewcode-back" href="../../../api.html#lvmdap.modelling.ingredients.StellarModels.moments_from_coeffs">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">moments_from_coeffs</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coeffs</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Compute luminosity- and mass-weighted stellar properties.</span>
+
+<span class="sd">        Nonfinite coefficients are set to zero, and an all-zero normalization yields zero</span>
+<span class="sd">        values by the existing convention.</span>
+
+<span class="sd">        Parameters</span>
+<span class="sd">        ----------</span>
+<span class="sd">        coeffs : array-like</span>
+<span class="sd">            Weight per stellar template in library order.</span>
+
+<span class="sd">        Returns</span>
+<span class="sd">        -------</span>
+<span class="sd">        tuple</span>
+<span class="sd">            Light- and mass-weighted temperature, surface gravity, metallicity and alpha</span>
+<span class="sd">            enhancement.</span>
+<span class="sd">        """</span>
+        <span class="n">coeffs</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">coeffs</span><span class="p">)</span>
+        <span class="n">coeffs</span><span class="p">[</span><span class="o">~</span><span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">coeffs</span><span class="p">)]</span> <span class="o">=</span> <span class="mi">0</span>
+        <span class="k">if</span> <span class="p">(</span><span class="n">coeffs</span> <span class="o">==</span> <span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">():</span>
+            <span class="n">teff</span><span class="p">,</span> <span class="n">logg</span><span class="p">,</span> <span class="n">meta</span><span class="p">,</span> <span class="n">alph</span><span class="p">,</span> <span class="n">teff_mass</span><span class="p">,</span> <span class="n">logg_mass</span><span class="p">,</span> <span class="n">meta_mass</span><span class="p">,</span> <span class="n">alph_mass</span> <span class="o">=</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">coeffs_normed</span> <span class="o">=</span> <span class="n">coeffs</span><span class="o">/</span><span class="n">coeffs</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span>
+            <span class="n">teff</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">coeffs_normed</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">teff_models</span><span class="p">)</span>
+            <span class="n">logg</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">coeffs_normed</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">logg_models</span><span class="p">)</span>
+            <span class="n">meta</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">coeffs_normed</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">meta_models</span><span class="p">)</span>
+            <span class="n">alph</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">coeffs_normed</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">alph_models</span><span class="p">)</span>
+
+            <span class="n">coeffs_normed_mass</span> <span class="o">=</span> <span class="n">coeffs</span><span class="o">/</span><span class="n">np</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">coeffs</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">mass_to_light</span><span class="p">)</span>
+            <span class="n">teff_mass</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">coeffs_normed_mass</span><span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">mass_to_light</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">teff_models</span><span class="p">)</span>
+            <span class="n">logg_mass</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">coeffs_normed_mass</span><span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">mass_to_light</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">logg_models</span><span class="p">)</span>
+            <span class="n">meta_mass</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">coeffs_normed_mass</span><span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">mass_to_light</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">meta_models</span><span class="p">)</span>
+            <span class="n">alph_mass</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">coeffs_normed_mass</span><span class="o">*</span><span class="bp">self</span><span class="o">.</span><span class="n">mass_to_light</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">alph_models</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">teff</span><span class="p">,</span> <span class="n">logg</span><span class="p">,</span> <span class="n">meta</span><span class="p">,</span> <span class="n">alph</span><span class="p">,</span> <span class="n">teff_mass</span><span class="p">,</span> <span class="n">logg_mass</span><span class="p">,</span> <span class="n">meta_mass</span><span class="p">,</span> <span class="n">alph_mass</span></div>
+
+
+<div class="viewcode-block" id="StellarModels.get_model_from_coeffs">
+<a class="viewcode-back" href="../../../api.html#lvmdap.modelling.ingredients.StellarModels.get_model_from_coeffs">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">get_model_from_coeffs</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">coeffs</span><span class="p">,</span> <span class="n">wavelength</span><span class="p">,</span> <span class="n">sigma</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">redshift</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">AV</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">sigma_inst</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">R_V</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">extlaw</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">return_tZ</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Shift and convolves stellar template model fluxes (i.e. `self.flux_models`) to</span>
+<span class="sd">        wavelengths `wave_obs` using `sigma` and `sigma_inst`. After this,</span>
+<span class="sd">        applies dust extinction to the stellar templates following the extinction law</span>
+<span class="sd">        `extlaw` with `AV` attenuance. At the end, returns the stellar template model</span>
+<span class="sd">        spectra using `coeffs`.</span>
+
+<span class="sd">        Not called within lvmdap.</span>
+
+<span class="sd">        Parameters</span>
+<span class="sd">        ----------</span>
+<span class="sd">        coeffs : array_like</span>
+<span class="sd">            Coefficients of each stellar template model. If `fit` is True get coeffs from fit.</span>
+<span class="sd">        wavelength : array_like</span>
+<span class="sd">            Wavelenghts at observed frame. if `fit` is True uses the one set by</span>
+<span class="sd">            `fit_kwargs`.</span>
+<span class="sd">        sigma : float or None</span>
+<span class="sd">            Velocity dispersion (i.e. sigma) at observed frame.</span>
+<span class="sd">            If the sigma is not set None, is used `cf.sigma`.</span>
+<span class="sd">            Defaults to ``None``.</span>
+<span class="sd">        redshift : float or None</span>
+<span class="sd">            Redshift of the Observed frame. If the `redshift` is None, is used `cf.redshift`.</span>
+<span class="sd">            Defaults to ``None``.</span>
+<span class="sd">        AV : float or array_like</span>
+<span class="sd">            Dust extinction in mag.</span>
+
+<span class="sd">            TODO: If AV is an array, will create an (n_AV, n_wave) array of dust spectra.</span>
+<span class="sd">            Defaults to ``None``.</span>
+<span class="sd">        sigma_inst : float or None</span>
+<span class="sd">            Sigma instrumental. If the `sigma_inst` is None, is used `self.sigma_inst`.</span>
+<span class="sd">            Defaults to ``None``.</span>
+<span class="sd">        R_V : float, optional</span>
+<span class="sd">            Selective extinction parameter (roughly "slope"). Default value 3.1.</span>
+<span class="sd">        extlaw : str {"CCM", "CAL"}, optional</span>
+<span class="sd">            Which extinction function to use.</span>
+<span class="sd">            CCM will call `Cardelli_extlaw`.</span>
+<span class="sd">            CAL will call `Calzetti_extlaw`.</span>
+<span class="sd">            Default value is CCM.</span>
+<span class="sd">        return_tZ : bool, optional</span>
+<span class="sd">            Also returns the age and metallicity for the model.</span>
+<span class="sd">            Defaults to ``False``.</span>
+
+<span class="sd">        Returns</span>
+<span class="sd">        -------</span>
+<span class="sd">        array_like</span>
+<span class="sd">            stellar template model spectrum created by coeffs.</span>
+
+<span class="sd">        list of floats</span>
+<span class="sd">            Only returned if `return_tZ` is True.</span>
+
+<span class="sd">            The list carries:</span>
+<span class="sd">            [t_LW, Z_LW, t_MW, Z_MW]</span>
+<span class="sd">            Age, metallicity light- and mass-weighted.</span>
+
+<span class="sd">        Notes</span>
+<span class="sd">        -----</span>
+<span class="sd">        May modify ``coeffs`` in place.</span>
+<span class="sd">        """</span>
+        <span class="n">coeffs</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">coeffs</span><span class="p">)</span>
+        <span class="n">coeffs</span><span class="p">[</span><span class="o">~</span><span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">coeffs</span><span class="p">)]</span> <span class="o">=</span> <span class="mi">0</span>
+        <span class="k">if</span> <span class="p">(</span><span class="n">coeffs</span> <span class="o">==</span> <span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">all</span><span class="p">():</span>
+            <span class="n">model</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="n">wavelength</span><span class="o">.</span><span class="n">size</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">to_observed</span><span class="p">(</span><span class="n">wavelength</span><span class="p">,</span> <span class="n">sigma_inst</span><span class="o">=</span><span class="n">sigma_inst</span><span class="p">,</span> <span class="n">sigma</span><span class="o">=</span><span class="n">sigma</span><span class="p">,</span> <span class="n">redshift</span><span class="o">=</span><span class="n">redshift</span><span class="p">,</span> <span class="n">coeffs</span><span class="o">=</span><span class="n">coeffs</span><span class="p">)</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">apply_dust_to_flux_models_obsframe</span><span class="p">(</span><span class="n">wavelength</span><span class="o">/</span><span class="p">(</span><span class="mi">1</span> <span class="o">+</span> <span class="n">redshift</span><span class="p">),</span> <span class="n">AV</span><span class="p">,</span> <span class="n">R_V</span><span class="o">=</span><span class="n">R_V</span><span class="p">,</span> <span class="n">extlaw</span><span class="o">=</span><span class="n">extlaw</span><span class="p">)</span>
+            <span class="n">model</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">dot</span><span class="p">(</span><span class="n">coeffs</span><span class="p">[</span><span class="n">coeffs</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">],</span> <span class="bp">self</span><span class="o">.</span><span class="n">flux_models_obsframe_dust</span><span class="p">)</span>
+
+        <span class="k">if</span> <span class="n">return_tZ</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">model</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">moments_from_coeffs</span><span class="p">(</span><span class="n">coeffs</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">model</span></div>
+
+
+<div class="viewcode-block" id="StellarModels.to_observed">
+<a class="viewcode-back" href="../../../api.html#lvmdap.modelling.ingredients.StellarModels.to_observed">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">to_observed</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">wavelength</span><span class="p">,</span> <span class="n">sigma_inst</span><span class="p">,</span> <span class="n">sigma</span><span class="p">,</span> <span class="n">redshift</span><span class="p">,</span> <span class="n">coeffs</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Shift and convolves `self.flux_models` to wavelengths `wavelength` using `sigma`</span>
+<span class="sd">        and `sigma_inst`.</span>
+
+<span class="sd">        The synthesis fit samples broadened templates on the observed wavelength grid before</span>
+<span class="sd">        fitting their weights.</span>
+
+<span class="sd">        Parameters</span>
+<span class="sd">        ----------</span>
+<span class="sd">        wavelength : array_like</span>
+<span class="sd">            Wavelenghts at observed frame.</span>
+<span class="sd">        sigma_inst : float</span>
+<span class="sd">            Sigma instrumental defined by user in the program call.</span>
+<span class="sd">        sigma : float</span>
+<span class="sd">            Sigma of the Observed frame.</span>
+<span class="sd">        redshift : float</span>
+<span class="sd">            Redshift of the Observed frame.</span>
+
+<span class="sd">        coeffs : array-like</span>
+<span class="sd">            Weight per stellar template in library order. Defaults to ``None``.</span>
+<span class="sd">        """</span>
+        <span class="k">if</span> <span class="n">coeffs</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+
+            <span class="c1">#</span>
+            <span class="c1"># SFS: Bug found 21.03.25</span>
+            <span class="c1">#</span>
+            <span class="n">flux_models_obsframe</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">([</span>
+<span class="c1">#                shift_convolve(wavelength, self.wavelength, self.flux_models[i], redshift, sigma_inst, sigma)</span>
+                <span class="n">shift_convolve</span><span class="p">(</span><span class="n">wavelength</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">wavelength</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">flux_models</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">redshift</span><span class="p">,</span> <span class="n">sigma</span><span class="p">,</span> <span class="n">sigma_inst</span><span class="p">)</span>
+                <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">n_models</span><span class="p">)</span>
+            <span class="p">])</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="c1"># generates a dictionary with i_tZ as key and the coeff as the dict[i_tZ] = coeff</span>
+            <span class="n">tZcoeff_dict</span> <span class="o">=</span> <span class="p">{</span><span class="n">i</span><span class="p">:</span> <span class="n">c</span> <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">c</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">coeffs</span><span class="p">)</span> <span class="k">if</span> <span class="n">c</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">}</span>
+            <span class="n">flux_models_obsframe</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">([</span>
+<span class="c1">#                shift_convolve(wavelength, self.wavelength, self.flux_models[i], redshift,</span>
+<span class="c1">#                               sigma_inst, sigma)</span>
+                <span class="n">shift_convolve</span><span class="p">(</span><span class="n">wavelength</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">wavelength</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">flux_models</span><span class="p">[</span><span class="n">i</span><span class="p">],</span> <span class="n">redshift</span><span class="p">,</span>
+                               <span class="n">sigma</span><span class="p">,</span> <span class="n">sigma_inst</span><span class="p">)</span>
+                <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="n">tZcoeff_dict</span><span class="o">.</span><span class="n">keys</span><span class="p">()</span>
+            <span class="p">])</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">flux_models_obsframe</span> <span class="o">=</span> <span class="n">flux_models_obsframe</span>
+        <span class="n">m</span> <span class="o">=</span> <span class="n">flux_models_obsframe</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">&gt;</span> <span class="mi">0</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">_msk_wavelength_obsframe</span> <span class="o">=</span> <span class="n">wavelength</span><span class="p">[</span><span class="n">m</span><span class="p">]</span></div>
+
+
+    <span class="c1"># POSSIBLE BUG: to apply the *internal* dust extinction in the observed frame is incorrect</span>
+<div class="viewcode-block" id="StellarModels.apply_dust_to_flux_models_obsframe">
+<a class="viewcode-back" href="../../../api.html#lvmdap.modelling.ingredients.StellarModels.apply_dust_to_flux_models_obsframe">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">apply_dust_to_flux_models_obsframe</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">wavelength_rest_frame</span><span class="p">,</span> <span class="n">AV</span><span class="p">,</span> <span class="n">R_V</span><span class="o">=</span><span class="mf">3.1</span><span class="p">,</span> <span class="n">extlaw</span><span class="o">=</span><span class="s2">"CCM"</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Apply dust attenuation to the transformed template array.</span>
+
+<span class="sd">        Uses the supplied rest-frame wavelengths in Å and saves the attenuated array on the</span>
+<span class="sd">        instance.</span>
+
+<span class="sd">        Parameters</span>
+<span class="sd">        ----------</span>
+<span class="sd">        wavelength_rest_frame : array-like</span>
+<span class="sd">            Rest-frame wavelength of each template pixel in Å.</span>
+<span class="sd">        AV : float</span>
+<span class="sd">            V-band attenuation in magnitudes.</span>
+<span class="sd">        R_V : float</span>
+<span class="sd">            Ratio of total to selective extinction. Defaults to ``3.1``.</span>
+<span class="sd">        extlaw : str</span>
+<span class="sd">            Attenuation law used to redden the templates. Defaults to ``'CCM'``.</span>
+<span class="sd">        """</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">flux_models_obsframe_dust</span> <span class="o">=</span> <span class="n">spec_apply_dust</span><span class="p">(</span>
+            <span class="n">wavelength_rest_frame</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">flux_models_obsframe</span><span class="p">,</span> <span class="n">AV</span><span class="p">,</span> <span class="n">R_V</span><span class="o">=</span><span class="n">R_V</span><span class="p">,</span> <span class="n">extlaw</span><span class="o">=</span><span class="n">extlaw</span>
+        <span class="p">)</span></div>
+
+
+<div class="viewcode-block" id="StellarModels.apply_dust_to_flux_models">
+<a class="viewcode-back" href="../../../api.html#lvmdap.modelling.ingredients.StellarModels.apply_dust_to_flux_models">[docs]</a>
+    <span class="k">def</span><span class="w"> </span><span class="nf">apply_dust_to_flux_models</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">wavelength_rest_frame</span><span class="p">,</span> <span class="n">AV</span><span class="p">,</span> <span class="n">R_V</span><span class="o">=</span><span class="mf">3.1</span><span class="p">,</span> <span class="n">extlaw</span><span class="o">=</span><span class="s2">"CCM"</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Apply dust attenuation to the native template spectra.</span>
+
+<span class="sd">        This variant applies attenuation to the library grid. Not called within lvmdap.</span>
+
+<span class="sd">        Uses the configured extinction law and records the attenuated library on the instance.</span>
+
+<span class="sd">        Parameters</span>
+<span class="sd">        ----------</span>
+<span class="sd">        wavelength_rest_frame : array-like</span>
+<span class="sd">            Rest-frame wavelength of each template pixel in Å.</span>
+<span class="sd">        AV : float</span>
+<span class="sd">            V-band attenuation in magnitudes.</span>
+<span class="sd">        R_V : float</span>
+<span class="sd">            Ratio of total to selective extinction. Defaults to ``3.1``.</span>
+<span class="sd">        extlaw : str</span>
+<span class="sd">            Attenuation law used to redden the templates. Defaults to ``'CCM'``.</span>
+<span class="sd">        """</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">flux_models_dust</span> <span class="o">=</span> <span class="n">spec_apply_dust</span><span class="p">(</span>
+            <span class="n">wavelength_rest_frame</span><span class="p">,</span> <span class="bp">self</span><span class="o">.</span><span class="n">flux_models</span><span class="p">,</span> <span class="n">AV</span><span class="p">,</span> <span class="n">R_V</span><span class="o">=</span><span class="n">R_V</span><span class="p">,</span> <span class="n">extlaw</span><span class="o">=</span><span class="n">extlaw</span>
+        <span class="p">)</span></div>
+</div>
+
+</pre></div>
+
+	  </div>
+	</div>
+      </div>
+      
+      
+      <footer>
+  
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>
+      &copy; Copyright 2023–2026, Sebastián F. Sánchez and the SDSS-V LVM Collaboration.
+    </p>
+  </div>
+
+  Built with <a href="http://sphinx-doc.org/">Sphinx</a> using a <a href="https://github.com/jucacrispim/sphinx_pdj_theme">theme</a> provided by <a href="https://poraodojuca.dev">Porão do Juca</a>.
+
+</footer>
+      
+
+      <div class="clearer"></div>
+    </div>
+  </div>
+
+</section>
+
+<nav data-toggle="wy-nav-shift" class="wy-nav-side">
+  <div class="wy-side-nav-search">
+    
+    <a href="../../../index.html" class="fa fa-home"> lvmdap </a>
+    
+    
+    <div id="logo-container">
+      <a href="../../../index.html">
+	<img src="../../../_static/LVMDAP_logo.svg"
+	     style="
+	     width:200px;
+	     height:200px;
+	    "
+	     />
+
+      </a>
+    </div>
+    
+    <div role="search">
+      
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+      
+    </div>
+  </div>
+
+  <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="main navigation">
+    
+
+    
+      
+      
+	  <p class="caption" role="heading"><span class="caption-text">Getting started</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../intro.html">Introduction</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../intro.html#outline-of-the-analysis-version-2-1-x">Outline of the analysis (version 2.1.X)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../intro.html#references">References</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../Installation.html">Installation</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../Installation.html#install-from-source">Install from source</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Installation.html#check-the-environment">Check the environment</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Installation.html#stellar-templates">Stellar templates</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Installation.html#configuration-paths">Configuration paths</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Installation.html#memory">Memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Installation.html#next-step">Next step</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../Quickstart.html">Quickstart</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../Quickstart.html#example-1-two-bundled-rss-spectra">Example 1: two bundled RSS spectra</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Quickstart.html#example-2-a-native-lvm-sframe-with-gaia">Example 2: a native LVM SFrame with Gaia</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Quickstart.html#example-3-a-3dcubegen-cube">Example 3: a 3DCubeGen cube</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Pipeline workflow</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../PipelineWorkflow.html">Pipeline workflow: overview</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#velocity-priors-before-the-run">0. Velocity priors (before the run)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#reading-the-input-and-the-mask">1. Reading the input and the mask</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#integrated-spectrum">2. Integrated spectrum</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#stellar-component">3. Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#gas-velocity-prepass">4. Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#emission-lines">5. Emission lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#two-kinematic-components-optional">6. Two kinematic components (optional)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#gaia-foreground-annotation-optional-2-1-4">7. Gaia foreground annotation (optional, 2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../PipelineWorkflow.html#products">8. Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../SetZ.html">Pipeline workflow: lvm-dap-yaml-set-z</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../SetZ.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SetZ.html#procedure">Procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SetZ.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SetZ.html#production-settings">Production settings</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SetZ.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../DapConf.html">Pipeline workflow: lvm-dap-conf</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../DapConf.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../DapConf.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../DapConf.html#stages">Stages</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../DapConf.html#threads-and-memory">Threads and memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../DapConf.html#reproducibility">Reproducibility</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../DapConf.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../LocalRunner.html">Running one exposure: lvm-dap-run (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalRunner.html#steps">Steps</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalRunner.html#pointing-types">Pointing types</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalRunner.html#products">Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../GaiaStarCleaning.html">Gaia star cleaning in the Magellanic Clouds (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../GaiaStarCleaning.html#background">Background</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GaiaStarCleaning.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GaiaStarCleaning.html#method">Method</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GaiaStarCleaning.html#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GaiaStarCleaning.html#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../LocalVolume.html">Local Volume galaxies (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalVolume.html#the-dr20-procedure">The DR20 procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalVolume.html#the-2-1-5-implementation">The 2.1.5 implementation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalVolume.html#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalVolume.html#differences-from-dr20">Differences from DR20</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalVolume.html#sky-lines">Sky lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../LocalVolume.html#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../GenOutputModel.html">Pipeline Workflow: lvm-dap-gen-out-mod</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../GenOutputModel.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GenOutputModel.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GenOutputModel.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GenOutputModel.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GenOutputModel.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../GenOutputModel.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../SimSpecRSP.html">Pipeline Workflow: lvm-dap-sim</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../SimSpecRSP.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SimSpecRSP.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SimSpecRSP.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SimSpecRSP.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SimSpecRSP.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../SimSpecRSP.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../YAMLConfig.html">YAML configuration</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#rules">Rules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#paths-and-files">Paths and files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#input-and-output">Input and output</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#stellar-component">Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#integrated-spectrum-and-systemic-velocity">Integrated spectrum and systemic velocity</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#gas-velocity-prepass">Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#emission-line-estimators">Emission-line estimators</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#two-kinematic-components">Two kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#gaia-dr4-foreground-2-1-4">Gaia DR4 foreground (2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#gaia-star-cleaning-2-1-5-magellanic-clouds-only">Gaia star cleaning (2.1.5, Magellanic Clouds only)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../YAMLConfig.html#cubes">Cubes</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../InputFormat.html">Input RSS File Format</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#required-extensions">Required Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#optional-extensions">Optional Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#primary-hdu-header-keywords">Primary HDU Header Keywords</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#minimal-valid-file">Minimal Valid File</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#supported-input-formats">Supported Input Formats</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#heliocentric-correction">Heliocentric correction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#generic-rss-in-rss">Generic RSS (<code class="docutils literal notranslate"><span class="pre">--in_rss</span></code>)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../InputFormat.html#dcubegen-cubes-in-cube">3DCubeGen cubes (<code class="docutils literal notranslate"><span class="pre">--in-cube</span></code>)</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../Products.html">Data products</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../Products.html#output-profiles">Output profiles</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Products.html#kinematic-components">Kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Products.html#the-dap-file">The DAP file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Products.html#the-model-file">The MODEL file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Products.html#integrated-averaged-and-cube-products">Integrated, averaged and cube products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Products.html#reading-the-products">Reading the products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../Products.html#the-info-extension">The INFO extension</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../CLI.html">Command-line programs</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../CLI.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CLI.html#products-and-models">Products and models</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CLI.html#cubes-and-other-instruments">Cubes and other instruments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CLI.html#earlier-versions">Earlier versions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CLI.html#viewers">Viewers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CLI.html#removed-in-2-1-5">Removed in 2.1.5</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../DirectoryStructure.html">Directory structure</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../api.html">API Reference</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#core-modules">Core modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#utilities">Utilities</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#i-o">I/O</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#version-2-modules">Version 2 modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#additional-modules">Additional modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#command-line-modules">Command-line modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../api.html#archival-scripts">Archival scripts</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../CHANGELOG.html">Changelog</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#id1">2.1.5 (2026-12-14)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#id2">2.1.4 (2026-12-12)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#id3">2.1.3</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#id4">2.1.0 – 2.1.2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#and-the-changes-leading-to-2-1">2.0.1 and the changes leading to 2.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#id5">1.2.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#id6">1.1.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../CHANGELOG.html#id7">1.0.0</a></li>
+</ul>
+</li>
+</ul>
+
+      
+    
+  
+  
+  
+  
+  
+  
+  
+  
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+  
+
+  </div>
+
+  &nbsp;
+</nav>
+
+  </body>
+</html>

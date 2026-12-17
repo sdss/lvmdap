@@ -1,0 +1,533 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="./">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <title>Pipeline workflow: overview &#8212; lvmdap 2.1.5+nspline documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="_static/css/pdj.css?v=4abe0d83" />
+
+<link rel="stylesheet" href="_static/css/darker.css" type="text/css"
+      media="(prefers-color-scheme: dark)"/>
+    <link href='https://fonts.googleapis.com/css?family=Lato:400,700,400italic,700italic|Roboto+Slab:400,700|Inconsolata:400,700' rel='stylesheet' type='text/css'/>
+    <script src="_static/documentation_options.js?v=ace34212"></script>
+    <script src="_static/doctools.js?v=9bcbadda"></script>
+    <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script async="async" src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
+    <script src="_static/js/pdj.js"></script>
+
+    <script type="module" src="_static/js/dark-mode-toggle.js"></script>
+    <link rel="icon" href="_static/LVMDAP_logo.ico"/>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Pipeline workflow: lvm-dap-yaml-set-z" href="SetZ.html" />
+    <link rel="prev" title="Quickstart" href="Quickstart.html" /> 
+  </head>  <body class="wy-body-for-nav" role="document"> 
+<div class="menu-overlay"></div>
+<section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+
+  <nav class="wy-nav-top" id="barra-mobile" role="navigation" aria-label="top navigation">
+    <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+    <a href="#">lvmdap </a>
+  </nav>
+
+  <div class="wy-nav-content">
+    <div class="fundo-claro">
+    </div>
+    <div class="fundo-escuro">
+    </div>
+
+    <div class="rst-content">
+      <div role="navigation" aria-label="breadcrumbs navigation">
+      </div>
+      <div class="">
+
+	
+	<div id="content" class="hfeed entry-container hentry">
+      	  <div id="dark-mode-toggle-container">
+	    <dark-mode-toggle appearance="toggle" class="slider" dark="" light="">
+	    </dark-mode-toggle>
+	  </div>
+	  <div role="main">
+  <section id="pipeline-workflow-overview">
+<h1>Pipeline workflow: overview<a class="headerlink" href="#pipeline-workflow-overview" title="Link to this heading">¶</a></h1>
+<p>This page describes the analysis of one exposure by <code class="docutils literal notranslate"><span class="pre">lvm-dap-conf</span></code> in
+version 2.1.X. The methods are described in detail in the 2.1 article
+(sections given in brackets); the configuration keys are listed in
+<a class="reference internal" href="YAMLConfig.html"><span class="doc">YAML configuration</span></a>. The programs have their own pages: <a class="reference internal" href="SetZ.html"><span class="doc">Pipeline workflow: lvm-dap-yaml-set-z</span></a> (step 0),
+<a class="reference internal" href="DapConf.html"><span class="doc">Pipeline workflow: lvm-dap-conf</span></a> (steps 1–8), <a class="reference internal" href="GenOutputModel.html"><span class="doc">Pipeline Workflow: lvm-dap-gen-out-mod</span></a> and <a class="reference internal" href="SimSpecRSP.html"><span class="doc">Pipeline Workflow: lvm-dap-sim</span></a>.</p>
+<p>The per-fiber core is unchanged with respect to Paper I:</p>
+<ol class="arabic simple">
+<li><p>the non-linear stellar parameters (velocity, dispersion, attenuation) are
+derived with a small RSP library;</p></li>
+<li><p>a first parametric model of the strongest emission lines is subtracted;</p></li>
+<li><p>the stellar continuum is decomposed with a larger RSP library at fixed
+non-linear parameters;</p></li>
+<li><p>the emission lines are measured on the gas-only spectrum.</p></li>
+</ol>
+<p>Version 2 adds the steps before and after this core described below.</p>
+<section id="velocity-priors-before-the-run">
+<h2>0. Velocity priors (before the run)<a class="headerlink" href="#velocity-priors-before-the-run" title="Link to this heading">¶</a></h2>
+<p><code class="docutils literal notranslate"><span class="pre">lvm-dap-yaml-set-z</span></code> writes the priors of the pointing into the YAML file
+(§4.2). It reads the Gaia radial-velocity map (<code class="docutils literal notranslate"><span class="pre">_legacy/gaia_rv_map.fits</span></code>,
+HEALPix N<sub>side</sub> = 128) at the pointing centre and converts the
+heliocentric velocity to the observed frame:</p>
+<div class="math notranslate nohighlight">
+\[z_0 = (\bar v_{\rm Gaia} - v_{\rm hel}) / c ,\]</div>
+<p>with v<sub>hel</sub> the DRP heliocentric correction (<code class="docutils literal notranslate"><span class="pre">HVCOR</span></code>, keyword
+<code class="docutils literal notranslate"><span class="pre">HIERARCH</span> <span class="pre">WAVE</span> <span class="pre">HELIORV_SCI</span></code>). The stellar redshift range is
+z<sub>0</sub> ± n<sub>σ</sub> max(σ<sub>Gaia</sub>, 20 km/s)/c.</p>
+<p>The gas window depends on the location:</p>
+<ul class="simple">
+<li><p>Milky Way and Local Group galaxies other than the Magellanic Clouds: centred
+on the Gaia velocity, with a half-range of 2σ<sub>Gaia</sub> limited to
+40–100 km/s (<code class="docutils literal notranslate"><span class="pre">gas_regions.yaml</span></code>);</p></li>
+<li><p>LMC, SMC and Magellanic Bridge (2.1.4): two windows from the merged Gaia DR4
+map. The Cloud component (C01) is at the map velocity ± clip(2σ, 40, 100)
+km/s and the Milky Way component (C02) at −60 to +80 km/s, both converted to
+the observed frame.</p></li>
+</ul>
+<p>The gas prior and window are written as <code class="docutils literal notranslate"><span class="pre">gas_prior_redshift</span></code>,
+<code class="docutils literal notranslate"><span class="pre">gas_map_velocity_half_range_kms</span></code> and <code class="docutils literal notranslate"><span class="pre">gas_prior_source</span></code>. Without them, the
+gas window falls back to ±300 km/s around the stellar prior; every production
+configuration should therefore be processed with <code class="docutils literal notranslate"><span class="pre">lvm-dap-yaml-set-z</span></code>.</p>
+</section>
+<section id="reading-the-input-and-the-mask">
+<h2>1. Reading the input and the mask<a class="headerlink" href="#reading-the-input-and-the-mask" title="Link to this heading">¶</a></h2>
+<p>The input (LVM SFrame, generic RSS, LVM simulation or 3DCubeGen cube; see
+<a class="reference internal" href="InputFormat.html"><span class="doc">Input RSS File Format</span></a>) is read and one mask per fiber and wavelength is built from
+(§8.1):</p>
+<ul class="simple">
+<li><p>the DRP pixel mask;</p></li>
+<li><p>the configured wavelength ranges (for example, the arm junctions);</p></li>
+<li><p>windows around the sky lines, optionally scaled with the local LSF;</p></li>
+<li><p>samples with a non-finite or non-positive LSF.</p></li>
+</ul>
+<p>The same mask is applied in every later step. Masked samples that are repaired
+by interpolation to keep the numerical routines finite carry zero weight in
+every fit. The products store the input mask (<code class="docutils literal notranslate"><span class="pre">MASK</span></code>) and the effective mask
+(<code class="docutils literal notranslate"><span class="pre">BADPIX</span></code>).</p>
+</section>
+<section id="integrated-spectrum">
+<h2>2. Integrated spectrum<a class="headerlink" href="#integrated-spectrum" title="Link to this heading">¶</a></h2>
+<p>The valid fibers are co-added with inverse-variance weights and the result is
+analysed with the full procedure (§4). It gives:</p>
+<ul class="simple">
+<li><p>the stellar systemic velocity, anchored on Ca II H and K: a linked Gaussian
+fit gives the starting value, and the RSP fit leaves the velocity free within
+±``velocity_tolerance``/3;</p></li>
+<li><p>the gas systemic velocity, from the emission peaks between [N II] 6548 and
+[S II] 6731 matched to the reference lines (<code class="docutils literal notranslate"><span class="pre">GASZINT</span></code>). Without enough
+matched lines it falls back to the prior;</p></li>
+<li><p>the integrated line ratios used to weight the line identification in the
+fibers.</p></li>
+</ul>
+<p>He II 6560 (126 km/s from Hα) and [O I] 6300 (sky) are never used in the
+redshift searches. The results are written to the <code class="docutils literal notranslate"><span class="pre">m_LABEL</span></code> products.</p>
+</section>
+<section id="stellar-component">
+<h2>3. Stellar component<a class="headerlink" href="#stellar-component" title="Link to this heading">¶</a></h2>
+<p>Fibers whose mean flux in the window of the non-linear fit (3890–4050 Å,
+redshifted) exceeds <code class="docutils literal notranslate"><span class="pre">SN_CUT</span></code> times its mean error are fitted individually
+(§5). For the other fibers, the stellar parameters and RSP coefficients are
+interpolated on the sky with a two-dimensional spline, and the stellar model is
+rebuilt from them. The production RSP libraries are derived from DESI DR1 (342
+templates for the decomposition and 36 for the non-linear fit; §5.3).</p>
+</section>
+<section id="gas-velocity-prepass">
+<h2>4. Gas-velocity prepass<a class="headerlink" href="#gas-velocity-prepass" title="Link to this heading">¶</a></h2>
+<p>Each fiber receives a velocity seed for the line fits (§6;
+<code class="docutils literal notranslate"><span class="pre">gas_map_enabled</span></code>):</p>
+<ol class="arabic simple">
+<li><p><strong>Peaks.</strong> Emission peaks are detected in the continuum-subtracted spectrum
+within <code class="docutils literal notranslate"><span class="pre">gas_map_wave_min</span></code>–<code class="docutils literal notranslate"><span class="pre">gas_map_wave_max</span></code> (rest frame), extended by
+the search range (<code class="docutils literal notranslate"><span class="pre">gas_map_velocity_half_range_kms</span></code>, 300 km/s by default).</p></li>
+<li><p><strong>Identification.</strong> Every peak is an Hα candidate (S/N ≥ <code class="docutils literal notranslate"><span class="pre">gas_map_sn_cut</span></code>)
+whose score is supported by the other strong lines, weighted by the
+integrated line ratios. Only the configured strong lines can define a
+velocity; He II 6560 and [O I] 6300 never do.</p></li>
+<li><p><strong>Spatial regularisation.</strong> A seed that differs from those of its
+<code class="docutils literal notranslate"><span class="pre">gas_map_spatial_neighbors</span></code> nearest neighbours both in velocity and in flux
+is rejected and replaced by interpolation; the stellar velocity is the last
+fallback.</p></li>
+</ol>
+<p>The line fits explore ±``gas_map_spatial_fit_fraction`` × <code class="docutils literal notranslate"><span class="pre">velocity_tolerance</span></code>
+around the seed. A seed offset from the true velocity by more than this
+half-width cannot be recovered. The diagnostics of each fiber are written to
+<code class="docutils literal notranslate"><span class="pre">GAS_SPATIAL_SEED</span></code>. <code class="docutils literal notranslate"><span class="pre">gas_map_fixed_velocity</span></code> (false by default) fixes the
+velocity at the seed.</p>
+</section>
+<section id="emission-lines">
+<h2>5. Emission lines<a class="headerlink" href="#emission-lines" title="Link to this heading">¶</a></h2>
+<p>The lines are measured on the gas-only spectrum, computed with the stellar
+model of the fiber itself (§7):</p>
+<ul class="simple">
+<li><p><strong>PM</strong>: Gaussian fits of the strongest lines of the pointing (up to ten lines
+with S/N &gt; 10 in the integrated fit), initialised at the seed; the other lines
+of each group are solved with linear amplitudes at fixed kinematics.</p></li>
+<li><p><strong>NP</strong>: non-parametric moments of every line of the catalogue, plus the
+flux-weighted velocity of each group (<code class="docutils literal notranslate"><span class="pre">vel_w</span></code>).</p></li>
+<li><p><strong>PEK</strong> (<code class="docutils literal notranslate"><span class="pre">fit_PEK</span></code>): groups of lines (span ≤ <code class="docutils literal notranslate"><span class="pre">pek_max_cluster_span</span></code>,
+adjacent lines closer than <code class="docutils literal notranslate"><span class="pre">pek_max_adjacent_distance</span></code>) fitted with a common
+velocity and intrinsic dispersion and LSF-convolved Gaussians. By default the
+fit starts at the NP group velocity (<code class="docutils literal notranslate"><span class="pre">pek_velocity_start:</span> <span class="pre">np_weighted</span></code>).</p></li>
+<li><p><strong>BEST</strong>: for each fiber and group, the estimator with the lowest reduced χ²
+on a common set of pixels.</p></li>
+</ul>
+<p>The residual continuum left in the gas-only spectrum is modelled with an
+inverse-variance weighted smoothing spline. Its scale is 25 Å when
+<code class="docutils literal notranslate"><span class="pre">smooth_method</span></code> is omitted from the YAML file. When <code class="docutils literal notranslate"><span class="pre">smooth_method:</span> <span class="pre">wspline</span></code>
+is written explicitly, the scale is <code class="docutils literal notranslate"><span class="pre">n_medium</span></code> (in Å). <code class="docutils literal notranslate"><span class="pre">smooth_method:</span> <span class="pre">spline</span></code> restores the earlier continuum.
+Unmeasurable quantities are NaN, and fluxes keep their sign.</p>
+</section>
+<section id="two-kinematic-components-optional">
+<h2>6. Two kinematic components (optional)<a class="headerlink" href="#two-kinematic-components-optional" title="Link to this heading">¶</a></h2>
+<p>With <code class="docutils literal notranslate"><span class="pre">secondary:</span> <span class="pre">true</span></code> (which requires <code class="docutils literal notranslate"><span class="pre">multicomp_continuum_mask:</span> <span class="pre">true</span></code>)
+(article appendix “Strategy for fields with several kinematic components”):</p>
+<ol class="arabic simple">
+<li><p>Before the stellar fit, the spectra are scanned for the strong lines with a
+matched filter within ±400 km/s of the prior. The primary component is the
+candidate closest to the gas seed within the primary window; the secondary is
+the best-scoring candidate separated from it by more than 2.5 times the line
+width. The lines of all detected components are excluded from the stellar
+fit.</p></li>
+<li><p>In the fibers with a second component, each component is fitted on the
+observed spectrum minus the BEST model of the other (with its uncertainty
+added to the errors), within ±33 km/s of its scan velocity. Coincident lines
+are refitted jointly with the [O II] and [S II] doublet ratios bounded to
+their physical ranges (<code class="docutils literal notranslate"><span class="pre">rbound</span></code>).</p></li>
+<li><p>When the components are closer than 250 km/s, a bounded joint fit of both
+refines them (Step 3; <code class="docutils literal notranslate"><span class="pre">REFINE_QA</span></code>).</p></li>
+<li><p>The second component is also force-fitted in all fibers
+(<code class="docutils literal notranslate"><span class="pre">multicomp_forced</span></code>, on with <code class="docutils literal notranslate"><span class="pre">secondary</span></code>) at the median kinematics of the
+nearby detections (<code class="docutils literal notranslate"><span class="pre">FORCED_SEC</span></code>).</p></li>
+<li><p>Optionally (<code class="docutils literal notranslate"><span class="pre">do_pilot_fit</span></code>, off by default) the second component is fitted
+once before the primary.</p></li>
+</ol>
+<p>The components are stored as <code class="docutils literal notranslate"><span class="pre">C01</span></code> and <code class="docutils literal notranslate"><span class="pre">C02</span></code>; the header keyword
+<code class="docutils literal notranslate"><span class="pre">MWRESULT</span></code> and the table keyword <code class="docutils literal notranslate"><span class="pre">MW</span></code> identify the Galactic one. The
+sequential treatment is valid for components separated by more than about
+150–200 km/s; more than two components are not considered.</p>
+</section>
+<section id="gaia-foreground-annotation-optional-2-1-4">
+<h2>7. Gaia foreground annotation (optional, 2.1.4)<a class="headerlink" href="#gaia-foreground-annotation-optional-2-1-4" title="Link to this heading">¶</a></h2>
+<p>With <code class="docutils literal notranslate"><span class="pre">gaia_foreground:</span> <span class="pre">true</span></code>, the Gaia DR4 stars of the field
+(G &lt; <code class="docutils literal notranslate"><span class="pre">gaia_star_gmax</span></code>) are read from a cache or queried and matched to the
+fibers. Their spectra are predicted from the fitted RSP templates and scaled
+with the BP and RP photometry, giving for each fiber the fraction of the fitted
+stellar continuum due to these stars (<code class="docutils literal notranslate"><span class="pre">gaia_frac</span></code>) and its Milky Way weight.
+The annotation is written to the products and does not change any fit.</p>
+</section>
+<section id="products">
+<h2>8. Products<a class="headerlink" href="#products" title="Link to this heading">¶</a></h2>
+<p>The DAP and MODEL files of the fibers, the integrated spectrum (<code class="docutils literal notranslate"><span class="pre">m_</span></code>) and the
+average (<code class="docutils literal notranslate"><span class="pre">avg_</span></code>) are written in the selected output profile (see
+<a class="reference internal" href="Products.html"><span class="doc">Data products</span></a>). The <code class="docutils literal notranslate"><span class="pre">INFO</span></code> extension records the configuration of the run.</p>
+</section>
+</section>
+
+
+	  </div>
+	</div>
+      </div>
+      
+      
+      <footer>
+  
+  <div class="rst-footer-buttons" role="navigation" aria-label="footer navigation">
+    
+    <a href="SetZ.html" class="btn btn-neutral float-right" title="Pipeline workflow: lvm-dap-yaml-set-z">Next <span class="fa fa-arrow-circle-right"></span></a>
+    
+    
+    <a href="Quickstart.html" class="btn btn-neutral" title="Quickstart"><span class="fa fa-arrow-circle-left"></span>Previous</a>
+    
+  </div>
+  
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>
+      &copy; Copyright 2023–2026, Sebastián F. Sánchez and the SDSS-V LVM Collaboration.
+    </p>
+  </div>
+
+  Built with <a href="http://sphinx-doc.org/">Sphinx</a> using a <a href="https://github.com/jucacrispim/sphinx_pdj_theme">theme</a> provided by <a href="https://poraodojuca.dev">Porão do Juca</a>.
+
+</footer>
+      
+
+      <div class="clearer"></div>
+    </div>
+  </div>
+
+</section>
+
+<nav data-toggle="wy-nav-shift" class="wy-nav-side">
+  <div class="wy-side-nav-search">
+    
+    <a href="index.html" class="fa fa-home"> lvmdap </a>
+    
+    
+    <div id="logo-container">
+      <a href="index.html">
+	<img src="_static/LVMDAP_logo.svg"
+	     style="
+	     width:200px;
+	     height:200px;
+	    "
+	     />
+
+      </a>
+    </div>
+    
+    <div role="search">
+      
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+      
+    </div>
+  </div>
+
+  <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="main navigation">
+    
+
+    
+      
+      
+	  <p class="caption" role="heading"><span class="caption-text">Getting started</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="intro.html">Introduction</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="intro.html#outline-of-the-analysis-version-2-1-x">Outline of the analysis (version 2.1.X)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="intro.html#references">References</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="Installation.html">Installation</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="Installation.html#install-from-source">Install from source</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Installation.html#check-the-environment">Check the environment</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Installation.html#stellar-templates">Stellar templates</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Installation.html#configuration-paths">Configuration paths</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Installation.html#memory">Memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Installation.html#next-step">Next step</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="Quickstart.html">Quickstart</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="Quickstart.html#example-1-two-bundled-rss-spectra">Example 1: two bundled RSS spectra</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Quickstart.html#example-2-a-native-lvm-sframe-with-gaia">Example 2: a native LVM SFrame with Gaia</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Quickstart.html#example-3-a-3dcubegen-cube">Example 3: a 3DCubeGen cube</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Pipeline workflow</span></p>
+<ul class="current">
+<li class="toctree-l1 current"><a class="current reference internal" href="#">Pipeline workflow: overview</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#velocity-priors-before-the-run">0. Velocity priors (before the run)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#reading-the-input-and-the-mask">1. Reading the input and the mask</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#integrated-spectrum">2. Integrated spectrum</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#stellar-component">3. Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#gas-velocity-prepass">4. Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#emission-lines">5. Emission lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#two-kinematic-components-optional">6. Two kinematic components (optional)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#gaia-foreground-annotation-optional-2-1-4">7. Gaia foreground annotation (optional, 2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#products">8. Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="SetZ.html">Pipeline workflow: lvm-dap-yaml-set-z</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="SetZ.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="SetZ.html#procedure">Procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="SetZ.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="SetZ.html#production-settings">Production settings</a></li>
+<li class="toctree-l2"><a class="reference internal" href="SetZ.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="DapConf.html">Pipeline workflow: lvm-dap-conf</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="DapConf.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="DapConf.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="DapConf.html#stages">Stages</a></li>
+<li class="toctree-l2"><a class="reference internal" href="DapConf.html#threads-and-memory">Threads and memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="DapConf.html#reproducibility">Reproducibility</a></li>
+<li class="toctree-l2"><a class="reference internal" href="DapConf.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="LocalRunner.html">Running one exposure: lvm-dap-run (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="LocalRunner.html#steps">Steps</a></li>
+<li class="toctree-l2"><a class="reference internal" href="LocalRunner.html#pointing-types">Pointing types</a></li>
+<li class="toctree-l2"><a class="reference internal" href="LocalRunner.html#products">Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="GaiaStarCleaning.html">Gaia star cleaning in the Magellanic Clouds (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="GaiaStarCleaning.html#background">Background</a></li>
+<li class="toctree-l2"><a class="reference internal" href="GaiaStarCleaning.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="GaiaStarCleaning.html#method">Method</a></li>
+<li class="toctree-l2"><a class="reference internal" href="GaiaStarCleaning.html#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="GaiaStarCleaning.html#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="LocalVolume.html">Local Volume galaxies (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="LocalVolume.html#the-dr20-procedure">The DR20 procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="LocalVolume.html#the-2-1-5-implementation">The 2.1.5 implementation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="LocalVolume.html#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="LocalVolume.html#differences-from-dr20">Differences from DR20</a></li>
+<li class="toctree-l2"><a class="reference internal" href="LocalVolume.html#sky-lines">Sky lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="LocalVolume.html#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="GenOutputModel.html">Pipeline Workflow: lvm-dap-gen-out-mod</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="GenOutputModel.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="GenOutputModel.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="GenOutputModel.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="GenOutputModel.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="GenOutputModel.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="GenOutputModel.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="SimSpecRSP.html">Pipeline Workflow: lvm-dap-sim</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="SimSpecRSP.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="SimSpecRSP.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="SimSpecRSP.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="SimSpecRSP.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="SimSpecRSP.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="SimSpecRSP.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="YAMLConfig.html">YAML configuration</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#rules">Rules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#paths-and-files">Paths and files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#input-and-output">Input and output</a></li>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#stellar-component">Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#integrated-spectrum-and-systemic-velocity">Integrated spectrum and systemic velocity</a></li>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#gas-velocity-prepass">Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#emission-line-estimators">Emission-line estimators</a></li>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#two-kinematic-components">Two kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#gaia-dr4-foreground-2-1-4">Gaia DR4 foreground (2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#gaia-star-cleaning-2-1-5-magellanic-clouds-only">Gaia star cleaning (2.1.5, Magellanic Clouds only)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="YAMLConfig.html#cubes">Cubes</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="InputFormat.html">Input RSS File Format</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="InputFormat.html#required-extensions">Required Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="InputFormat.html#optional-extensions">Optional Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="InputFormat.html#primary-hdu-header-keywords">Primary HDU Header Keywords</a></li>
+<li class="toctree-l2"><a class="reference internal" href="InputFormat.html#minimal-valid-file">Minimal Valid File</a></li>
+<li class="toctree-l2"><a class="reference internal" href="InputFormat.html#supported-input-formats">Supported Input Formats</a></li>
+<li class="toctree-l2"><a class="reference internal" href="InputFormat.html#heliocentric-correction">Heliocentric correction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="InputFormat.html#generic-rss-in-rss">Generic RSS (<code class="docutils literal notranslate"><span class="pre">--in_rss</span></code>)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="InputFormat.html#dcubegen-cubes-in-cube">3DCubeGen cubes (<code class="docutils literal notranslate"><span class="pre">--in-cube</span></code>)</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="Products.html">Data products</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="Products.html#output-profiles">Output profiles</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Products.html#kinematic-components">Kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Products.html#the-dap-file">The DAP file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Products.html#the-model-file">The MODEL file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Products.html#integrated-averaged-and-cube-products">Integrated, averaged and cube products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Products.html#reading-the-products">Reading the products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="Products.html#the-info-extension">The INFO extension</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="CLI.html">Command-line programs</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="CLI.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CLI.html#products-and-models">Products and models</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CLI.html#cubes-and-other-instruments">Cubes and other instruments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CLI.html#earlier-versions">Earlier versions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CLI.html#viewers">Viewers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CLI.html#removed-in-2-1-5">Removed in 2.1.5</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="DirectoryStructure.html">Directory structure</a></li>
+<li class="toctree-l1"><a class="reference internal" href="api.html">API Reference</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="api.html#core-modules">Core modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api.html#utilities">Utilities</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api.html#i-o">I/O</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api.html#version-2-modules">Version 2 modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api.html#additional-modules">Additional modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api.html#command-line-modules">Command-line modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="api.html#archival-scripts">Archival scripts</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="CHANGELOG.html">Changelog</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="CHANGELOG.html#id1">2.1.5 (2026-12-14)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CHANGELOG.html#id2">2.1.4 (2026-12-12)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CHANGELOG.html#id3">2.1.3</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CHANGELOG.html#id4">2.1.0 – 2.1.2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CHANGELOG.html#and-the-changes-leading-to-2-1">2.0.1 and the changes leading to 2.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CHANGELOG.html#id5">1.2.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CHANGELOG.html#id6">1.1.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="CHANGELOG.html#id7">1.0.0</a></li>
+</ul>
+</li>
+</ul>
+
+      
+    
+  
+  
+  <div>
+    <h3><a href="index.html">Table of Contents</a></h3>
+    <ul>
+<li><a class="reference internal" href="#">Pipeline workflow: overview</a><ul>
+<li><a class="reference internal" href="#velocity-priors-before-the-run">0. Velocity priors (before the run)</a></li>
+<li><a class="reference internal" href="#reading-the-input-and-the-mask">1. Reading the input and the mask</a></li>
+<li><a class="reference internal" href="#integrated-spectrum">2. Integrated spectrum</a></li>
+<li><a class="reference internal" href="#stellar-component">3. Stellar component</a></li>
+<li><a class="reference internal" href="#gas-velocity-prepass">4. Gas-velocity prepass</a></li>
+<li><a class="reference internal" href="#emission-lines">5. Emission lines</a></li>
+<li><a class="reference internal" href="#two-kinematic-components-optional">6. Two kinematic components (optional)</a></li>
+<li><a class="reference internal" href="#gaia-foreground-annotation-optional-2-1-4">7. Gaia foreground annotation (optional, 2.1.4)</a></li>
+<li><a class="reference internal" href="#products">8. Products</a></li>
+</ul>
+</li>
+</ul>
+
+  </div>
+  
+  
+  <div>
+    <h4>Previous topic</h4>
+    <p class="topless"><a href="Quickstart.html"
+                          title="previous chapter">Quickstart</a></p>
+  </div>
+  <div>
+    <h4>Next topic</h4>
+    <p class="topless"><a href="SetZ.html"
+                          title="next chapter">Pipeline workflow: lvm-dap-yaml-set-z</a></p>
+  </div>
+  
+  
+  <div role="note" aria-label="source link">
+    <h3>This Page</h3>
+    <ul class="this-page-menu">
+      <li><a href="_sources/PipelineWorkflow.rst.txt"
+            rel="nofollow">Show Source</a></li>
+    </ul>
+   </div>
+  
+  
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+  
+
+  </div>
+
+  &nbsp;
+</nav>
+
+  </body>
+</html>

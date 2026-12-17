@@ -1,0 +1,905 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="../../">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>lvmdap.gaia_photometry &#8212; lvmdap 2.1.5+nspline documentation</title>
+      <link rel="stylesheet" type="text/css" href="../../_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="../../_static/css/pdj.css?v=4abe0d83" />
+
+<link rel="stylesheet" href="../../_static/css/darker.css" type="text/css"
+      media="(prefers-color-scheme: dark)"/>
+    <link href='https://fonts.googleapis.com/css?family=Lato:400,700,400italic,700italic|Roboto+Slab:400,700|Inconsolata:400,700' rel='stylesheet' type='text/css'/>
+    <script src="../../_static/documentation_options.js?v=ace34212"></script>
+    <script src="../../_static/doctools.js?v=9bcbadda"></script>
+    <script src="../../_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="../../_static/js/pdj.js"></script>
+
+    <script type="module" src="../../_static/js/dark-mode-toggle.js"></script>
+    <link rel="icon" href="../../_static/LVMDAP_logo.ico"/>
+    <link rel="index" title="Index" href="../../genindex.html" />
+    <link rel="search" title="Search" href="../../search.html" /> 
+  </head>  <body class="wy-body-for-nav" role="document"> 
+<div class="menu-overlay"></div>
+<section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+
+  <nav class="wy-nav-top" id="barra-mobile" role="navigation" aria-label="top navigation">
+    <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+    <a href="#">lvmdap </a>
+  </nav>
+
+  <div class="wy-nav-content">
+    <div class="fundo-claro">
+    </div>
+    <div class="fundo-escuro">
+    </div>
+
+    <div class="rst-content">
+      <div role="navigation" aria-label="breadcrumbs navigation">
+      </div>
+      <div class="">
+
+	
+	<div id="content" class="hfeed entry-container hentry">
+      	  <div id="dark-mode-toggle-container">
+	    <dark-mode-toggle appearance="toggle" class="slider" dark="" light="">
+	    </dark-mode-toggle>
+	  </div>
+	  <div role="main">
+  <h1>Source code for lvmdap.gaia_photometry</h1><div class="highlight"><pre>
+<span></span><span class="sd">"""Predict stellar flux density from DR4 BP/RP and the approved spectral shapes.</span>
+
+<span class="sd">Gaia annotation and star subtraction use the RSP templates, passband integration,</span>
+<span class="sd">reddening and continuum estimates provided here.</span>
+<span class="sd">"""</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">functools</span><span class="w"> </span><span class="kn">import</span> <span class="n">lru_cache</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">warnings</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">astropy.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">fits</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">lvmdap</span><span class="w"> </span><span class="kn">import</span> <span class="n">gaia_stars</span> <span class="k">as</span> <span class="n">gs</span>
+
+<span class="c1"># Official DR4 v3.5 electron-rate conversions, Table 5.1. Use the archive</span>
+<span class="c1"># v3.4 zero points to recover the same electron rates from stored magnitudes.</span>
+<span class="n">ZERO</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">25.3313</span><span class="p">,</span> <span class="mf">24.7747</span><span class="p">])</span>
+<span class="n">TO_DAP</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">3.08514e-21</span><span class="p">,</span> <span class="mf">1.59466e-21</span><span class="p">])</span> <span class="o">*</span> <span class="mf">1e18</span>
+<span class="n">HC_OVER_K_ANGSTROM</span> <span class="o">=</span> <span class="mf">1.438776877e8</span>
+
+
+<div class="viewcode-block" id="passbands">
+<a class="viewcode-back" href="../../api.html#lvmdap.gaia_photometry.passbands">[docs]</a>
+<span class="nd">@lru_cache</span><span class="p">(</span><span class="n">maxsize</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">passbands</span><span class="p">():</span>
+<span class="w">    </span><span class="sd">"""Load the Gaia BP and RP response curves.</span>
+
+<span class="sd">    These tabulated responses are used for synthetic fluxes and spectral scaling.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    tuple</span>
+<span class="sd">        Wavelength grid of length n_wave in Å and passband response curves on that grid.</span>
+<span class="sd">    """</span>
+    <span class="n">data</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">loadtxt</span><span class="p">(</span><span class="n">Path</span><span class="p">(</span><span class="vm">__file__</span><span class="p">)</span><span class="o">.</span><span class="n">with_name</span><span class="p">(</span><span class="s1">'etc'</span><span class="p">)</span><span class="o">/</span><span class="s1">'gaia_dr4_bp_rp.dat'</span><span class="p">)</span>
+    <span class="n">wave</span> <span class="o">=</span> <span class="n">data</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">]</span> <span class="o">*</span> <span class="mi">10</span>
+    <span class="n">response</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">data</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">:]</span> <span class="o">==</span> <span class="mf">99.99</span><span class="p">,</span> <span class="mf">0.</span><span class="p">,</span> <span class="n">data</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">:])</span><span class="o">.</span><span class="n">T</span>
+    <span class="k">return</span> <span class="n">wave</span><span class="p">,</span> <span class="n">response</span></div>
+
+
+
+<div class="viewcode-block" id="scale_shape">
+<a class="viewcode-back" href="../../api.html#lvmdap.gaia_photometry.scale_shape">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">scale_shape</span><span class="p">(</span><span class="n">observed</span><span class="p">,</span> <span class="n">synthetic</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Solve a linear wavelength multiplier for two passbands.</span>
+
+<span class="sd">    The scale matches positive synthetic fluxes to the observed bands. Not called within</span>
+<span class="sd">    lvmdap.</span>
+
+<span class="sd">    The solution maps the synthetic BP/RP responses to the observed constraints.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    observed : array-like</span>
+<span class="sd">        Measured BP and RP fluxes in that order.</span>
+<span class="sd">    synthetic : array-like</span>
+<span class="sd">        Model band fluxes in the same order and units as the measurements.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    float</span>
+<span class="sd">        Geometric mean of observed to synthetic flux ratios or NaN for invalid bands.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">all</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">observed</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">observed</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">))</span>
+            <span class="ow">and</span> <span class="n">np</span><span class="o">.</span><span class="n">all</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">synthetic</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">synthetic</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">))):</span>
+        <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span>
+    <span class="c1"># The geometric mean of the two flux ratios is the plain mean</span>
+    <span class="c1"># of their magnitude offsets expressed as a multiplicative scale.</span>
+    <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="n">observed</span><span class="p">)</span> <span class="o">-</span> <span class="n">np</span><span class="o">.</span><span class="n">log</span><span class="p">(</span><span class="n">synthetic</span><span class="p">)))</span></div>
+
+
+
+<div class="viewcode-block" id="synthetic_bands">
+<a class="viewcode-back" href="../../api.html#lvmdap.gaia_photometry.synthetic_bands">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">synthetic_bands</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">spectrum</span><span class="p">,</span> <span class="n">valid</span><span class="p">,</span> <span class="n">response</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Integrate the spectrum through the Gaia passbands.</span>
+
+<span class="sd">    The valid mask controls the wavelength samples included in each integral.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    wave : array-like</span>
+<span class="sd">        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the</span>
+<span class="sd">        associated spectrum.</span>
+<span class="sd">    spectrum : array-like</span>
+<span class="sd">        Sampled flux density on the input wavelength grid, in the input spectral units.</span>
+<span class="sd">    valid : array-like</span>
+<span class="sd">        Boolean array selecting usable spectral samples.</span>
+<span class="sd">    response : array-like</span>
+<span class="sd">        Band throughput as a function of wavelength for each filter.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    array-like</span>
+<span class="sd">        Response-weighted mean flux density per band.</span>
+<span class="sd">    """</span>
+    <span class="n">weight</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">valid</span><span class="p">,</span> <span class="n">response</span> <span class="o">*</span> <span class="n">wave</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">gradient</span><span class="p">(</span><span class="n">wave</span><span class="p">),</span> <span class="mf">0.</span><span class="p">)</span>
+    <span class="n">total</span> <span class="o">=</span> <span class="n">weight</span><span class="o">.</span><span class="n">sum</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">divide</span><span class="p">(</span><span class="n">weight</span> <span class="o">@</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">valid</span><span class="p">,</span> <span class="n">spectrum</span><span class="p">,</span> <span class="mf">0.</span><span class="p">),</span> <span class="n">total</span><span class="p">,</span>
+                     <span class="n">out</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="n">total</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">),</span> <span class="n">where</span><span class="o">=</span><span class="n">total</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span></div>
+
+
+
+<div class="viewcode-block" id="match_bp_rp">
+<a class="viewcode-back" href="../../api.html#lvmdap.gaia_photometry.match_bp_rp">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">match_bp_rp</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">spectrum</span><span class="p">,</span> <span class="n">response</span><span class="p">,</span> <span class="n">observed</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Solve both passband constraints for a linear spectral multiplier.</span>
+
+<span class="sd">    The Gaia predictor uses the two photometric constraints to set the continuum normalization</span>
+<span class="sd">    and tilt.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    wave : array-like</span>
+<span class="sd">        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the</span>
+<span class="sd">        associated spectrum.</span>
+<span class="sd">    spectrum : array-like</span>
+<span class="sd">        Sampled flux density on the input wavelength grid, in the input spectral units.</span>
+<span class="sd">    response : array-like</span>
+<span class="sd">        Band throughput as a function of wavelength for each filter.</span>
+<span class="sd">    observed : array-like</span>
+<span class="sd">        Measured BP and RP fluxes in that order.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    array-like</span>
+<span class="sd">        Constant and slope matching synthetic BP and RP to observed fluxes.</span>
+<span class="sd">    """</span>
+    <span class="n">valid</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">spectrum</span><span class="p">)</span>
+    <span class="c1"># Center and scale lambda for conditioning. The multiplier is still a+b*lambda.</span>
+    <span class="n">x</span> <span class="o">=</span> <span class="p">(</span><span class="n">wave</span> <span class="o">-</span> <span class="mf">6500.</span><span class="p">)</span> <span class="o">/</span> <span class="mf">1000.</span>
+    <span class="n">moments</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">column_stack</span><span class="p">((</span><span class="n">synthetic_bands</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">spectrum</span><span class="p">,</span> <span class="n">valid</span><span class="p">,</span> <span class="n">response</span><span class="p">),</span>
+                               <span class="n">synthetic_bands</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">spectrum</span> <span class="o">*</span> <span class="n">x</span><span class="p">,</span> <span class="n">valid</span><span class="p">,</span> <span class="n">response</span><span class="p">)))</span>
+    <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">solve</span><span class="p">(</span><span class="n">moments</span><span class="p">,</span> <span class="n">observed</span><span class="p">)</span></div>
+
+
+
+<div class="viewcode-block" id="load_rsp">
+<a class="viewcode-back" href="../../api.html#lvmdap.gaia_photometry.load_rsp">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">load_rsp</span><span class="p">(</span><span class="n">filename</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Load the template wavelength, flux and stellar parameter grids.</span>
+
+<span class="sd">    The RSP data are used to choose shapes for Gaia sources.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    filename : str or pathlib.Path</span>
+<span class="sd">        File path read or written by this routine.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    tuple</span>
+<span class="sd">        Native grid of n_wave wavelengths in Å, flux densities by template and wavelength, and</span>
+<span class="sd">        stellar parameter coordinates.</span>
+<span class="sd">    """</span>
+    <span class="k">with</span> <span class="n">fits</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="n">filename</span><span class="p">)</span> <span class="k">as</span> <span class="n">hdus</span><span class="p">:</span>
+        <span class="n">spectra</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">hdus</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">data</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="nb">float</span><span class="p">)</span>
+        <span class="n">header</span> <span class="o">=</span> <span class="n">hdus</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">header</span>
+        <span class="n">wave</span> <span class="o">=</span> <span class="n">header</span><span class="p">[</span><span class="s1">'CRVAL1'</span><span class="p">]</span> <span class="o">+</span> <span class="n">header</span><span class="p">[</span><span class="s1">'CDELT1'</span><span class="p">]</span> <span class="o">*</span> <span class="p">(</span>
+            <span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">spectra</span><span class="o">.</span><span class="n">shape</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span> <span class="o">+</span> <span class="mi">1</span> <span class="o">-</span> <span class="n">header</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">'CRPIX1'</span><span class="p">,</span> <span class="mi">1</span><span class="p">))</span>
+        <span class="n">parameters</span> <span class="o">=</span> <span class="n">hdus</span><span class="p">[</span><span class="s1">'PARAMETERS'</span><span class="p">]</span><span class="o">.</span><span class="n">data</span>
+        <span class="n">grid</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">column_stack</span><span class="p">((</span><span class="n">parameters</span><span class="p">[</span><span class="s1">'TEFF'</span><span class="p">],</span> <span class="n">parameters</span><span class="p">[</span><span class="s1">'LOGG'</span><span class="p">]))</span><span class="o">.</span><span class="n">astype</span><span class="p">(</span><span class="nb">float</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">wave</span><span class="p">,</span> <span class="n">spectra</span><span class="p">,</span> <span class="n">grid</span></div>
+
+
+
+<div class="viewcode-block" id="linear_extrapolate">
+<a class="viewcode-back" href="../../api.html#lvmdap.gaia_photometry.linear_extrapolate">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">linear_extrapolate</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">native</span><span class="p">,</span> <span class="n">spectrum</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Interpolate a template with linear extrapolation beyond its sampled interval.</span>
+
+<span class="sd">    The endpoint trends supply values outside the native wavelength support.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    wave : array-like</span>
+<span class="sd">        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the</span>
+<span class="sd">        associated spectrum.</span>
+<span class="sd">    native : array-like</span>
+<span class="sd">        Wavelength of each spectral pixel in Å.</span>
+<span class="sd">    spectrum : array-like</span>
+<span class="sd">        Sampled flux density on the input wavelength grid, in the input spectral units.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    array-like</span>
+<span class="sd">        Spectrum sampled on the requested grid, extended linearly beyond its endpoints.</span>
+<span class="sd">    """</span>
+    <span class="n">result</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">interp</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">native</span><span class="p">,</span> <span class="n">spectrum</span><span class="p">)</span>
+    <span class="k">for</span> <span class="n">left</span><span class="p">,</span> <span class="n">end</span> <span class="ow">in</span> <span class="p">((</span><span class="kc">True</span><span class="p">,</span> <span class="mi">0</span><span class="p">),</span> <span class="p">(</span><span class="kc">False</span><span class="p">,</span> <span class="o">-</span><span class="mi">1</span><span class="p">)):</span>
+        <span class="n">outside</span> <span class="o">=</span> <span class="n">wave</span> <span class="o">&lt;</span> <span class="n">native</span><span class="p">[</span><span class="n">end</span><span class="p">]</span> <span class="k">if</span> <span class="n">left</span> <span class="k">else</span> <span class="n">wave</span> <span class="o">&gt;</span> <span class="n">native</span><span class="p">[</span><span class="n">end</span><span class="p">]</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">outside</span><span class="p">):</span>
+            <span class="k">continue</span>
+        <span class="n">offset</span> <span class="o">=</span> <span class="n">native</span> <span class="o">-</span> <span class="n">native</span><span class="p">[</span><span class="n">end</span><span class="p">]</span>
+        <span class="n">edge</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">offset</span><span class="p">)</span> <span class="o">&lt;=</span> <span class="mf">200.</span>
+        <span class="c1"># Fit the slope over the edge window, and join at the native endpoint.</span>
+        <span class="n">slope</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">polyfit</span><span class="p">(</span><span class="n">offset</span><span class="p">[</span><span class="n">edge</span><span class="p">],</span> <span class="n">spectrum</span><span class="p">[</span><span class="n">edge</span><span class="p">],</span> <span class="mi">1</span><span class="p">)[</span><span class="mi">0</span><span class="p">]</span>
+        <span class="n">result</span><span class="p">[</span><span class="n">outside</span><span class="p">]</span> <span class="o">=</span> <span class="n">spectrum</span><span class="p">[</span><span class="n">end</span><span class="p">]</span> <span class="o">+</span> <span class="n">slope</span> <span class="o">*</span> <span class="p">(</span><span class="n">wave</span><span class="p">[</span><span class="n">outside</span><span class="p">]</span> <span class="o">-</span> <span class="n">native</span><span class="p">[</span><span class="n">end</span><span class="p">])</span>
+    <span class="k">return</span> <span class="n">result</span></div>
+
+
+
+<div class="viewcode-block" id="nearest_templates">
+<a class="viewcode-back" href="../../api.html#lvmdap.gaia_photometry.nearest_templates">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">nearest_templates</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">temperature</span><span class="p">,</span> <span class="n">gravity</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Find the closest RSP models in the normalized stellar parameter grid.</span>
+
+<span class="sd">    Uses temperature and gravity to return template indices and distances.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    grid : array-like</span>
+<span class="sd">        Template coordinates in effective temperature and surface gravity.</span>
+<span class="sd">    temperature : float</span>
+<span class="sd">        Effective temperature in K.</span>
+<span class="sd">    gravity : float</span>
+<span class="sd">        Logarithmic surface gravity in cgs units.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    tuple</span>
+<span class="sd">        Selected template indices and corresponding parameter-space distances.</span>
+<span class="sd">    """</span>
+    <span class="n">target</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">np</span><span class="o">.</span><span class="n">log10</span><span class="p">(</span><span class="n">temperature</span><span class="p">),</span> <span class="n">gravity</span><span class="p">])</span>
+    <span class="n">widths</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">ptp</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+    <span class="n">delta</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">divide</span><span class="p">(</span><span class="n">grid</span> <span class="o">-</span> <span class="n">target</span><span class="p">,</span> <span class="n">widths</span><span class="p">,</span> <span class="n">out</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">zeros_like</span><span class="p">(</span><span class="n">grid</span><span class="p">),</span> <span class="n">where</span><span class="o">=</span><span class="n">widths</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span>
+    <span class="n">distance</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="n">delta</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+    <span class="n">indices</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">argsort</span><span class="p">(</span><span class="n">distance</span><span class="p">,</span> <span class="n">kind</span><span class="o">=</span><span class="s1">'stable'</span><span class="p">)[:</span><span class="mi">2</span><span class="p">]</span>
+    <span class="k">return</span> <span class="n">indices</span><span class="p">,</span> <span class="n">distance</span><span class="p">[</span><span class="n">indices</span><span class="p">]</span></div>
+
+
+
+<div class="viewcode-block" id="rsp_template_shape">
+<a class="viewcode-back" href="../../api.html#lvmdap.gaia_photometry.rsp_template_shape">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">rsp_template_shape</span><span class="p">(</span><span class="n">library</span><span class="p">,</span> <span class="n">temperature</span><span class="p">,</span> <span class="n">gravity</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Construct a blended RSP shape for a Gaia star.</span>
+
+<span class="sd">    Averages nearby templates with the inverse-distance weights of the RSP grid.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    library : tuple</span>
+<span class="sd">        Native wavelength grid, template spectra, and the stellar parameter grid.</span>
+<span class="sd">    temperature : float</span>
+<span class="sd">        Gaia effective temperature in kelvin.</span>
+<span class="sd">    gravity : float</span>
+<span class="sd">        Gaia base-10 surface gravity, in dex.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    tuple</span>
+<span class="sd">        Native wavelength grid in Å, blended template spectrum on the same grid, and the</span>
+<span class="sd">        contributing template indices.</span>
+<span class="sd">    """</span>
+    <span class="n">native</span><span class="p">,</span> <span class="n">spectra</span><span class="p">,</span> <span class="n">grid</span> <span class="o">=</span> <span class="n">library</span>
+    <span class="n">indices</span><span class="p">,</span> <span class="n">distance</span> <span class="o">=</span> <span class="n">nearest_templates</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">temperature</span><span class="p">,</span> <span class="n">gravity</span><span class="p">)</span>
+    <span class="n">exact</span> <span class="o">=</span> <span class="n">distance</span> <span class="o">==</span> <span class="mi">0</span>
+    <span class="n">weights</span> <span class="o">=</span> <span class="n">exact</span> <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">exact</span><span class="p">)</span> <span class="k">else</span> <span class="mf">1.</span> <span class="o">/</span> <span class="n">distance</span>
+    <span class="n">shape</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">average</span><span class="p">(</span><span class="n">spectra</span><span class="p">[</span><span class="n">indices</span><span class="p">],</span> <span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">weights</span><span class="o">=</span><span class="n">weights</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">native</span><span class="p">,</span> <span class="n">shape</span><span class="p">,</span> <span class="n">indices</span></div>
+
+
+
+<div class="viewcode-block" id="fit_rsp_spectrum">
+<a class="viewcode-back" href="../../api.html#lvmdap.gaia_photometry.fit_rsp_spectrum">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">fit_rsp_spectrum</span><span class="p">(</span><span class="n">library</span><span class="p">,</span> <span class="n">temperature</span><span class="p">,</span> <span class="n">gravity</span><span class="p">,</span> <span class="n">a0</span><span class="p">,</span> <span class="n">observed</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Match a reddened RSP template to observed BP and RP fluxes.</span>
+
+<span class="sd">    Returns the shape and the spectral scaling solution for later evaluation.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    library : tuple</span>
+<span class="sd">        Native wavelengths, template spectra and stellar parameter grid.</span>
+<span class="sd">    temperature : float</span>
+<span class="sd">        Effective temperature in K.</span>
+<span class="sd">    gravity : float</span>
+<span class="sd">        Logarithmic surface gravity in cgs units.</span>
+<span class="sd">    a0 : float</span>
+<span class="sd">        Extinction amplitude in magnitudes.</span>
+<span class="sd">    observed : array-like</span>
+<span class="sd">        Measured BP and RP fluxes in that order.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    tuple</span>
+<span class="sd">        Native wavelengths, template shape, extinction and two band-matching coefficients.</span>
+<span class="sd">    """</span>
+    <span class="n">native</span><span class="p">,</span> <span class="n">shape</span><span class="p">,</span> <span class="n">_</span> <span class="o">=</span> <span class="n">rsp_template_shape</span><span class="p">(</span><span class="n">library</span><span class="p">,</span> <span class="n">temperature</span><span class="p">,</span> <span class="n">gravity</span><span class="p">)</span>
+    <span class="n">wave</span><span class="p">,</span> <span class="n">response</span> <span class="o">=</span> <span class="n">passbands</span><span class="p">()</span>
+    <span class="n">reddened</span> <span class="o">=</span> <span class="n">redden</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">linear_extrapolate</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">native</span><span class="p">,</span> <span class="n">shape</span><span class="p">),</span> <span class="n">a0</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">native</span><span class="p">,</span> <span class="n">shape</span><span class="p">,</span> <span class="n">a0</span><span class="p">,</span> <span class="n">match_bp_rp</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">reddened</span><span class="p">,</span> <span class="n">response</span><span class="p">,</span> <span class="n">observed</span><span class="p">)</span></div>
+
+
+
+<div class="viewcode-block" id="evaluate_rsp">
+<a class="viewcode-back" href="../../api.html#lvmdap.gaia_photometry.evaluate_rsp">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">evaluate_rsp</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">model</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Evaluate a fitted stellar template on the requested wavelength grid.</span>
+
+<span class="sd">    Resamples the template, applies its reddening and multiplies by the fitted wavelength</span>
+<span class="sd">    correction.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    wave : array-like</span>
+<span class="sd">        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the</span>
+<span class="sd">        associated spectrum.</span>
+<span class="sd">    model : tuple</span>
+<span class="sd">        Native spectrum, extinction and photometric correction coefficients from the template</span>
+<span class="sd">        fit.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    array-like</span>
+<span class="sd">        Extincted spectral shape evaluated at each requested wavelength.</span>
+<span class="sd">    """</span>
+    <span class="n">native</span><span class="p">,</span> <span class="n">spectrum</span><span class="p">,</span> <span class="n">a0</span><span class="p">,</span> <span class="p">(</span><span class="n">a</span><span class="p">,</span> <span class="n">b</span><span class="p">)</span> <span class="o">=</span> <span class="n">model</span>
+    <span class="n">shape</span> <span class="o">=</span> <span class="n">linear_extrapolate</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">native</span><span class="p">,</span> <span class="n">spectrum</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">redden</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">shape</span><span class="p">,</span> <span class="n">a0</span><span class="p">)</span> <span class="o">*</span> <span class="p">(</span><span class="n">a</span> <span class="o">+</span> <span class="n">b</span> <span class="o">*</span> <span class="p">(</span><span class="n">wave</span> <span class="o">-</span> <span class="mf">6500.</span><span class="p">)</span> <span class="o">/</span> <span class="mf">1000.</span><span class="p">)</span></div>
+
+
+
+<div class="viewcode-block" id="extinction_curve">
+<a class="viewcode-back" href="../../api.html#lvmdap.gaia_photometry.extinction_curve">[docs]</a>
+<span class="nd">@lru_cache</span><span class="p">(</span><span class="n">maxsize</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">extinction_curve</span><span class="p">():</span>
+<span class="w">    </span><span class="sd">"""Provide the extinction law used by Gaia template predictions.</span>
+
+<span class="sd">    The law is evaluated by the spectral reddening helper.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    array-like</span>
+<span class="sd">        Tabulated wavelengths and relative extinction values.</span>
+<span class="sd">    """</span>
+    <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">loadtxt</span><span class="p">(</span><span class="n">Path</span><span class="p">(</span><span class="vm">__file__</span><span class="p">)</span><span class="o">.</span><span class="n">with_name</span><span class="p">(</span><span class="s1">'etc'</span><span class="p">)</span><span class="o">/</span><span class="s1">'gaia_dr4_g23_r31.dat'</span><span class="p">)</span><span class="o">.</span><span class="n">T</span></div>
+
+
+
+<div class="viewcode-block" id="redden">
+<a class="viewcode-back" href="../../api.html#lvmdap.gaia_photometry.redden">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">redden</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">spectrum</span><span class="p">,</span> <span class="n">a0</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Apply the adopted extinction law to a spectrum.</span>
+
+<span class="sd">    The input A0 controls the attenuation across the supplied wavelengths.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    wave : array-like</span>
+<span class="sd">        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the</span>
+<span class="sd">        associated spectrum.</span>
+<span class="sd">    spectrum : array-like</span>
+<span class="sd">        Sampled flux density on the input wavelength grid, in the input spectral units.</span>
+<span class="sd">    a0 : float</span>
+<span class="sd">        Gaia extinction A0 in magnitudes.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    array-like</span>
+<span class="sd">        Extincted spectral shape evaluated at each requested wavelength.</span>
+<span class="sd">    """</span>
+    <span class="n">extinction_wave</span><span class="p">,</span> <span class="n">extinction</span> <span class="o">=</span> <span class="n">extinction_curve</span><span class="p">()</span>
+    <span class="k">return</span> <span class="n">spectrum</span> <span class="o">*</span> <span class="mi">10</span><span class="o">**</span><span class="p">(</span><span class="o">-</span><span class="mf">0.4</span> <span class="o">*</span> <span class="n">a0</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">interp</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">extinction_wave</span><span class="p">,</span> <span class="n">extinction</span><span class="p">))</span></div>
+
+
+
+<div class="viewcode-block" id="reddened_blackbody">
+<a class="viewcode-back" href="../../api.html#lvmdap.gaia_photometry.reddened_blackbody">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">reddened_blackbody</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">temperature</span><span class="p">,</span> <span class="n">a0</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Evaluate an attenuated blackbody spectrum.</span>
+
+<span class="sd">    This spectral shape combines a Planck curve with extinction. Not called within lvmdap.</span>
+
+<span class="sd">    Uses the given stellar temperature and A0 before photometric scaling.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    wave : array-like</span>
+<span class="sd">        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the</span>
+<span class="sd">        associated spectrum.</span>
+<span class="sd">    temperature : float</span>
+<span class="sd">        Effective temperature in K.</span>
+<span class="sd">    a0 : float</span>
+<span class="sd">        Extinction amplitude in magnitudes.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    array-like</span>
+<span class="sd">        Extincted spectral shape evaluated at each requested wavelength.</span>
+<span class="sd">    """</span>
+    <span class="k">with</span> <span class="n">np</span><span class="o">.</span><span class="n">errstate</span><span class="p">(</span><span class="n">over</span><span class="o">=</span><span class="s1">'ignore'</span><span class="p">):</span>
+        <span class="n">shape</span> <span class="o">=</span> <span class="p">(</span><span class="mi">6400</span> <span class="o">/</span> <span class="n">wave</span><span class="p">)</span><span class="o">**</span><span class="mi">5</span> <span class="o">/</span> <span class="n">np</span><span class="o">.</span><span class="n">expm1</span><span class="p">(</span><span class="n">HC_OVER_K_ANGSTROM</span> <span class="o">/</span> <span class="p">(</span><span class="n">wave</span> <span class="o">*</span> <span class="n">temperature</span><span class="p">))</span>
+    <span class="k">return</span> <span class="n">redden</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">shape</span><span class="p">,</span> <span class="n">a0</span><span class="p">)</span></div>
+
+
+
+<div class="viewcode-block" id="continuum_snr">
+<a class="viewcode-back" href="../../api.html#lvmdap.gaia_photometry.continuum_snr">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">continuum_snr</span><span class="p">(</span><span class="n">continuum</span><span class="p">,</span> <span class="n">error</span><span class="p">,</span> <span class="n">valid</span><span class="p">):</span>
+    <span class="c1"># Gaussian statistical approximation for the median from independent pixels.</span>
+<span class="w">    </span><span class="sd">"""Compute a continuum signal-to-noise estimate.</span>
+
+<span class="sd">    This statistic compares the continuum level with the selected errors. Not called within</span>
+<span class="sd">    lvmdap.</span>
+
+<span class="sd">    Uses finite, valid samples and the supplied spectrum uncertainties.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    continuum : array-like</span>
+<span class="sd">        Stellar continuum on the observed grid in input flux-density units, one spectrum per</span>
+<span class="sd">        fitted fiber.</span>
+<span class="sd">    error : array-like</span>
+<span class="sd">        One-sigma error aligned with the flux samples, in the same flux-density units.</span>
+<span class="sd">    valid : array-like</span>
+<span class="sd">        Boolean array selecting usable spectral samples.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    float</span>
+<span class="sd">        Continuum signal-to-noise ratio or NaN without a positive noise estimate.</span>
+<span class="sd">    """</span>
+    <span class="n">n</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">count_nonzero</span><span class="p">(</span><span class="n">valid</span><span class="p">)</span>
+    <span class="n">sigma</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">pi</span> <span class="o">/</span> <span class="mi">2</span><span class="p">)</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">linalg</span><span class="o">.</span><span class="n">norm</span><span class="p">(</span><span class="n">error</span><span class="p">[</span><span class="n">valid</span><span class="p">])</span> <span class="o">/</span> <span class="n">n</span> <span class="k">if</span> <span class="n">n</span> <span class="k">else</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span>
+    <span class="k">return</span> <span class="n">continuum</span> <span class="o">/</span> <span class="n">sigma</span> <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">sigma</span><span class="p">)</span> <span class="ow">and</span> <span class="n">sigma</span> <span class="o">&gt;</span> <span class="mi">0</span> <span class="k">else</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span></div>
+
+
+
+<div class="viewcode-block" id="mean_bands">
+<a class="viewcode-back" href="../../api.html#lvmdap.gaia_photometry.mean_bands">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">mean_bands</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">spectrum</span><span class="p">,</span> <span class="n">valid</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Summarize continuum flux in the selected wavelength bands.</span>
+
+<span class="sd">    The validity mask limits the wavelength samples in the band estimates.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    wave : array-like</span>
+<span class="sd">        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the</span>
+<span class="sd">        associated spectrum.</span>
+<span class="sd">    spectrum : array-like</span>
+<span class="sd">        Sampled flux density on the input wavelength grid, in the input spectral units.</span>
+<span class="sd">    valid : array-like</span>
+<span class="sd">        Boolean array selecting usable spectral samples.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    array-like</span>
+<span class="sd">        Mean flux density per selected spectral band.</span>
+<span class="sd">    """</span>
+    <span class="n">result</span> <span class="o">=</span> <span class="p">[]</span>
+    <span class="k">for</span> <span class="n">lo</span><span class="p">,</span> <span class="n">hi</span> <span class="ow">in</span> <span class="n">gs</span><span class="o">.</span><span class="n">BANDS</span><span class="p">:</span>
+        <span class="n">use</span> <span class="o">=</span> <span class="n">valid</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">wave</span> <span class="o">&gt;=</span> <span class="n">lo</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">wave</span> <span class="o">&lt;=</span> <span class="n">hi</span><span class="p">)</span>
+        <span class="n">result</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">spectrum</span><span class="p">[</span><span class="n">use</span><span class="p">])</span> <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">use</span><span class="p">)</span> <span class="k">else</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">asarray</span><span class="p">(</span><span class="n">result</span><span class="p">)</span></div>
+
+
+
+<div class="viewcode-block" id="mean_line_free">
+<a class="viewcode-back" href="../../api.html#lvmdap.gaia_photometry.mean_line_free">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">mean_line_free</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">spectra</span><span class="p">,</span> <span class="n">bad</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Mean of the fitted (line-free) stellar spectra of the exposure.</span>
+
+<span class="sd">    Pair prediction can use the exposure continuum when a stellar library match is</span>
+<span class="sd">    unavailable.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    wave : array-like</span>
+<span class="sd">        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the</span>
+<span class="sd">        associated spectrum.</span>
+<span class="sd">    spectra : array-like</span>
+<span class="sd">        Flux density for the supplied spectra on their wavelength grid.</span>
+<span class="sd">    bad : array-like</span>
+<span class="sd">        Boolean array aligned with the spectral samples. True excludes a pixel.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    array-like</span>
+<span class="sd">        Exposure-average stellar shape on the wavelength grid or None without usable spectra.</span>
+<span class="sd">    """</span>
+    <span class="n">values</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">where</span><span class="p">(</span><span class="n">bad</span> <span class="o">|</span> <span class="o">~</span><span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">spectra</span><span class="p">),</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">,</span> <span class="n">spectra</span><span class="p">)</span>
+    <span class="k">with</span> <span class="n">np</span><span class="o">.</span><span class="n">errstate</span><span class="p">(</span><span class="n">invalid</span><span class="o">=</span><span class="s1">'ignore'</span><span class="p">),</span> <span class="n">warnings</span><span class="o">.</span><span class="n">catch_warnings</span><span class="p">():</span>
+        <span class="n">warnings</span><span class="o">.</span><span class="n">simplefilter</span><span class="p">(</span><span class="s1">'ignore'</span><span class="p">,</span> <span class="ne">RuntimeWarning</span><span class="p">)</span>
+        <span class="n">shape</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">nanmean</span><span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">axis</span><span class="o">=</span><span class="mi">0</span><span class="p">)</span>
+    <span class="n">good</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">shape</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">good</span><span class="o">.</span><span class="n">sum</span><span class="p">()</span> <span class="o">&lt;</span> <span class="mi">2</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">None</span>
+    <span class="k">return</span> <span class="n">np</span><span class="o">.</span><span class="n">interp</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">wave</span><span class="p">[</span><span class="n">good</span><span class="p">],</span> <span class="n">shape</span><span class="p">[</span><span class="n">good</span><span class="p">])</span></div>
+
+
+
+<div class="viewcode-block" id="predict_pairs">
+<a class="viewcode-back" href="../../api.html#lvmdap.gaia_photometry.predict_pairs">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">predict_pairs</span><span class="p">(</span><span class="n">stars</span><span class="p">,</span> <span class="n">wave</span><span class="p">,</span> <span class="n">spectra</span><span class="p">,</span> <span class="n">errors</span><span class="p">,</span> <span class="n">bad</span><span class="p">,</span> <span class="n">continuum</span><span class="p">,</span> <span class="n">fi</span><span class="p">,</span> <span class="n">si</span><span class="p">,</span> <span class="o">*</span><span class="p">,</span> <span class="n">library</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Return one prediction per star/fiber pair, before aperture weighting.</span>
+
+<span class="sd">    Gaia matching uses these predictions to estimate contamination before applying each</span>
+<span class="sd">    aperture fraction.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    stars : astropy.table.Table</span>
+<span class="sd">        Catalogue rows used to associate sources with science fibers.</span>
+<span class="sd">    wave : array-like</span>
+<span class="sd">        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the</span>
+<span class="sd">        associated spectrum.</span>
+<span class="sd">    spectra : array-like</span>
+<span class="sd">        Flux density for the supplied spectra on their wavelength grid.</span>
+<span class="sd">    errors : array-like</span>
+<span class="sd">        One-sigma uncertainties matching the spectrum or RSS in flux-density units.</span>
+<span class="sd">    bad : array-like</span>
+<span class="sd">        Boolean array aligned with the spectral samples. True excludes a pixel.</span>
+<span class="sd">    continuum : array-like</span>
+<span class="sd">        Stellar continuum on the observed grid in input flux-density units, one spectrum per</span>
+<span class="sd">        fitted fiber.</span>
+<span class="sd">    fi : array-like</span>
+<span class="sd">        Zero-based fiber row for each candidate pair.</span>
+<span class="sd">    si : array-like</span>
+<span class="sd">        Zero-based Gaia source row for each candidate pair.</span>
+<span class="sd">    library : tuple</span>
+<span class="sd">        Native wavelengths, template spectra and stellar parameter grid.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    tuple</span>
+<span class="sd">        Predicted band flux densities of shape (n_pairs, n_bands) and one method label per</span>
+<span class="sd">        pair before aperture weighting.</span>
+<span class="sd">    """</span>
+    <span class="n">result</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">full</span><span class="p">((</span><span class="nb">len</span><span class="p">(</span><span class="n">fi</span><span class="p">),</span> <span class="nb">len</span><span class="p">(</span><span class="n">gs</span><span class="o">.</span><span class="n">BANDS</span><span class="p">)),</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">)</span>
+    <span class="n">methods</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">full</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">fi</span><span class="p">),</span> <span class="s1">'missing_bp_rp'</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s1">'U24'</span><span class="p">)</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="nb">len</span><span class="p">(</span><span class="n">fi</span><span class="p">):</span>
+        <span class="k">return</span> <span class="n">result</span><span class="p">,</span> <span class="n">methods</span>
+
+    <span class="n">wavelengths</span><span class="p">,</span> <span class="n">response</span> <span class="o">=</span> <span class="n">passbands</span><span class="p">()</span>
+    <span class="n">response_on_lvm</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="n">np</span><span class="o">.</span><span class="n">interp</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">wavelengths</span><span class="p">,</span> <span class="n">band</span><span class="p">,</span> <span class="n">left</span><span class="o">=</span><span class="mf">0.</span><span class="p">,</span> <span class="n">right</span><span class="o">=</span><span class="mf">0.</span><span class="p">)</span>
+                                <span class="k">for</span> <span class="n">band</span> <span class="ow">in</span> <span class="n">response</span><span class="p">])</span>
+    <span class="n">magnitudes</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">column_stack</span><span class="p">([</span><span class="n">gs</span><span class="o">.</span><span class="n">values</span><span class="p">(</span><span class="n">stars</span><span class="p">,</span> <span class="sa">f</span><span class="s1">'phot_</span><span class="si">{</span><span class="n">band</span><span class="si">}</span><span class="s1">_mean_mag'</span><span class="p">)</span>
+                                 <span class="k">for</span> <span class="n">band</span> <span class="ow">in</span> <span class="p">(</span><span class="s1">'bp'</span><span class="p">,</span> <span class="s1">'rp'</span><span class="p">)])</span>
+    <span class="n">observed</span> <span class="o">=</span> <span class="mi">10</span><span class="o">**</span><span class="p">(</span><span class="mf">0.4</span> <span class="o">*</span> <span class="p">(</span><span class="n">ZERO</span> <span class="o">-</span> <span class="n">magnitudes</span><span class="p">))</span> <span class="o">*</span> <span class="n">TO_DAP</span>
+    <span class="n">temperatures</span> <span class="o">=</span> <span class="n">gs</span><span class="o">.</span><span class="n">values</span><span class="p">(</span><span class="n">stars</span><span class="p">,</span> <span class="s1">'teff_gspphot'</span><span class="p">)</span>
+    <span class="n">extinction</span> <span class="o">=</span> <span class="n">gs</span><span class="o">.</span><span class="n">values</span><span class="p">(</span><span class="n">stars</span><span class="p">,</span> <span class="s1">'azero_gspphot'</span><span class="p">)</span>
+    <span class="n">gravity</span> <span class="o">=</span> <span class="n">gs</span><span class="o">.</span><span class="n">values</span><span class="p">(</span><span class="n">stars</span><span class="p">,</span> <span class="s1">'logg_gspphot'</span><span class="p">)</span>
+    <span class="n">known</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">temperatures</span><span class="p">)</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">temperatures</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">gravity</span><span class="p">)</span> <span class="o">&amp;</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">extinction</span><span class="p">)</span>
+    <span class="c1"># Owner rule (2026-12-11): stars without Gaia Teff and log g take the field means of</span>
+    <span class="c1"># Teff, log g and A0; if no star has them, the mean line-free spectrum of the exposure.</span>
+    <span class="n">field</span> <span class="o">=</span> <span class="p">((</span><span class="n">np</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">temperatures</span><span class="p">[</span><span class="n">known</span><span class="p">]),</span> <span class="n">np</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">gravity</span><span class="p">[</span><span class="n">known</span><span class="p">]),</span> <span class="n">np</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">extinction</span><span class="p">[</span><span class="n">known</span><span class="p">]))</span>
+             <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">any</span><span class="p">(</span><span class="n">known</span><span class="p">)</span> <span class="k">else</span> <span class="kc">None</span><span class="p">)</span>
+    <span class="n">rsp</span><span class="p">,</span> <span class="n">average</span> <span class="o">=</span> <span class="p">{},</span> <span class="p">{}</span>
+    <span class="k">for</span> <span class="n">pair</span><span class="p">,</span> <span class="p">(</span><span class="n">fiber</span><span class="p">,</span> <span class="n">star</span><span class="p">)</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="nb">zip</span><span class="p">(</span><span class="n">fi</span><span class="p">,</span> <span class="n">si</span><span class="p">)):</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">np</span><span class="o">.</span><span class="n">all</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">observed</span><span class="p">[</span><span class="n">star</span><span class="p">])</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">observed</span><span class="p">[</span><span class="n">star</span><span class="p">]</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">)):</span>
+            <span class="k">continue</span>
+        <span class="n">temperature</span> <span class="o">=</span> <span class="n">temperatures</span><span class="p">[</span><span class="n">star</span><span class="p">]</span>
+        <span class="k">if</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">temperature</span><span class="p">)</span> <span class="ow">and</span> <span class="n">temperature</span> <span class="o">&gt;</span> <span class="mi">0</span> <span class="ow">and</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">gravity</span><span class="p">[</span><span class="n">star</span><span class="p">]):</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">extinction</span><span class="p">[</span><span class="n">star</span><span class="p">]):</span>
+                <span class="n">methods</span><span class="p">[</span><span class="n">pair</span><span class="p">]</span> <span class="o">=</span> <span class="s1">'missing_a0'</span>
+                <span class="k">continue</span>
+            <span class="k">if</span> <span class="n">star</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">rsp</span><span class="p">:</span>
+                <span class="n">fitted</span> <span class="o">=</span> <span class="n">fit_rsp_spectrum</span><span class="p">(</span><span class="n">library</span><span class="p">,</span> <span class="n">temperature</span><span class="p">,</span> <span class="n">gravity</span><span class="p">[</span><span class="n">star</span><span class="p">],</span>
+                                          <span class="n">extinction</span><span class="p">[</span><span class="n">star</span><span class="p">],</span> <span class="n">observed</span><span class="p">[</span><span class="n">star</span><span class="p">])</span>
+                <span class="n">shape</span> <span class="o">=</span> <span class="n">evaluate_rsp</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">fitted</span><span class="p">)</span>
+                <span class="n">rsp</span><span class="p">[</span><span class="n">star</span><span class="p">]</span> <span class="o">=</span> <span class="n">mean_bands</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">shape</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">shape</span><span class="p">))</span>
+            <span class="n">result</span><span class="p">[</span><span class="n">pair</span><span class="p">]</span> <span class="o">=</span> <span class="n">rsp</span><span class="p">[</span><span class="n">star</span><span class="p">]</span>
+            <span class="n">methods</span><span class="p">[</span><span class="n">pair</span><span class="p">]</span> <span class="o">=</span> <span class="s1">'RSP template'</span>
+        <span class="k">elif</span> <span class="n">field</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">star</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">rsp</span><span class="p">:</span>
+                <span class="n">fitted</span> <span class="o">=</span> <span class="n">fit_rsp_spectrum</span><span class="p">(</span><span class="n">library</span><span class="p">,</span> <span class="o">*</span><span class="n">field</span><span class="p">,</span> <span class="n">observed</span><span class="p">[</span><span class="n">star</span><span class="p">])</span>
+                <span class="n">shape</span> <span class="o">=</span> <span class="n">evaluate_rsp</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">fitted</span><span class="p">)</span>
+                <span class="n">rsp</span><span class="p">[</span><span class="n">star</span><span class="p">]</span> <span class="o">=</span> <span class="n">mean_bands</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">shape</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">shape</span><span class="p">))</span>
+            <span class="n">result</span><span class="p">[</span><span class="n">pair</span><span class="p">]</span> <span class="o">=</span> <span class="n">rsp</span><span class="p">[</span><span class="n">star</span><span class="p">]</span>
+            <span class="n">methods</span><span class="p">[</span><span class="n">pair</span><span class="p">]</span> <span class="o">=</span> <span class="s1">'RSP field mean'</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="k">if</span> <span class="n">spectra</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">methods</span><span class="p">[</span><span class="n">pair</span><span class="p">]</span> <span class="o">=</span> <span class="s1">'no_fiber_stellar_model'</span>
+                <span class="k">continue</span>
+            <span class="k">if</span> <span class="s1">'shape'</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">average</span><span class="p">:</span>
+                <span class="n">average</span><span class="p">[</span><span class="s1">'shape'</span><span class="p">]</span> <span class="o">=</span> <span class="n">mean_line_free</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">spectra</span><span class="p">,</span> <span class="n">bad</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">average</span><span class="p">[</span><span class="s1">'shape'</span><span class="p">]</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">methods</span><span class="p">[</span><span class="n">pair</span><span class="p">]</span> <span class="o">=</span> <span class="s1">'no_line_free_spectrum'</span>
+                <span class="k">continue</span>
+            <span class="k">if</span> <span class="n">star</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">rsp</span><span class="p">:</span>
+                <span class="n">shape</span> <span class="o">=</span> <span class="n">average</span><span class="p">[</span><span class="s1">'shape'</span><span class="p">]</span>
+                <span class="n">gaia_wave</span><span class="p">,</span> <span class="n">response</span> <span class="o">=</span> <span class="n">passbands</span><span class="p">()</span>
+                <span class="n">extended</span> <span class="o">=</span> <span class="n">linear_extrapolate</span><span class="p">(</span><span class="n">gaia_wave</span><span class="p">,</span> <span class="n">wave</span><span class="p">,</span> <span class="n">shape</span><span class="p">)</span>
+                <span class="n">a</span><span class="p">,</span> <span class="n">b</span> <span class="o">=</span> <span class="n">match_bp_rp</span><span class="p">(</span><span class="n">gaia_wave</span><span class="p">,</span> <span class="n">extended</span><span class="p">,</span> <span class="n">response</span><span class="p">,</span> <span class="n">observed</span><span class="p">[</span><span class="n">star</span><span class="p">])</span>
+                <span class="n">model</span> <span class="o">=</span> <span class="n">shape</span> <span class="o">*</span> <span class="p">(</span><span class="n">a</span> <span class="o">+</span> <span class="n">b</span> <span class="o">*</span> <span class="p">(</span><span class="n">wave</span> <span class="o">-</span> <span class="mf">6500.</span><span class="p">)</span> <span class="o">/</span> <span class="mf">1000.</span><span class="p">)</span>
+                <span class="n">rsp</span><span class="p">[</span><span class="n">star</span><span class="p">]</span> <span class="o">=</span> <span class="n">mean_bands</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">model</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">model</span><span class="p">))</span>
+            <span class="n">result</span><span class="p">[</span><span class="n">pair</span><span class="p">]</span> <span class="o">=</span> <span class="n">rsp</span><span class="p">[</span><span class="n">star</span><span class="p">]</span>
+            <span class="n">methods</span><span class="p">[</span><span class="n">pair</span><span class="p">]</span> <span class="o">=</span> <span class="s1">'mean line-free spectrum'</span>
+        <span class="k">if</span> <span class="ow">not</span> <span class="n">np</span><span class="o">.</span><span class="n">isfinite</span><span class="p">(</span><span class="n">result</span><span class="p">[</span><span class="n">pair</span><span class="p">,</span> <span class="mi">2</span><span class="p">]):</span>
+            <span class="n">methods</span><span class="p">[</span><span class="n">pair</span><span class="p">]</span> <span class="o">=</span> <span class="s1">'invalid_synthetic_bp_rp'</span>
+    <span class="k">return</span> <span class="n">result</span><span class="p">,</span> <span class="n">methods</span></div>
+
+</pre></div>
+
+	  </div>
+	</div>
+      </div>
+      
+      
+      <footer>
+  
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>
+      &copy; Copyright 2023–2026, Sebastián F. Sánchez and the SDSS-V LVM Collaboration.
+    </p>
+  </div>
+
+  Built with <a href="http://sphinx-doc.org/">Sphinx</a> using a <a href="https://github.com/jucacrispim/sphinx_pdj_theme">theme</a> provided by <a href="https://poraodojuca.dev">Porão do Juca</a>.
+
+</footer>
+      
+
+      <div class="clearer"></div>
+    </div>
+  </div>
+
+</section>
+
+<nav data-toggle="wy-nav-shift" class="wy-nav-side">
+  <div class="wy-side-nav-search">
+    
+    <a href="../../index.html" class="fa fa-home"> lvmdap </a>
+    
+    
+    <div id="logo-container">
+      <a href="../../index.html">
+	<img src="../../_static/LVMDAP_logo.svg"
+	     style="
+	     width:200px;
+	     height:200px;
+	    "
+	     />
+
+      </a>
+    </div>
+    
+    <div role="search">
+      
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+      
+    </div>
+  </div>
+
+  <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="main navigation">
+    
+
+    
+      
+      
+	  <p class="caption" role="heading"><span class="caption-text">Getting started</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../intro.html">Introduction</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../intro.html#outline-of-the-analysis-version-2-1-x">Outline of the analysis (version 2.1.X)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../intro.html#references">References</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../Installation.html">Installation</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#install-from-source">Install from source</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#check-the-environment">Check the environment</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#stellar-templates">Stellar templates</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#configuration-paths">Configuration paths</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#memory">Memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Installation.html#next-step">Next step</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../Quickstart.html">Quickstart</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../Quickstart.html#example-1-two-bundled-rss-spectra">Example 1: two bundled RSS spectra</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Quickstart.html#example-2-a-native-lvm-sframe-with-gaia">Example 2: a native LVM SFrame with Gaia</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Quickstart.html#example-3-a-3dcubegen-cube">Example 3: a 3DCubeGen cube</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Pipeline workflow</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../PipelineWorkflow.html">Pipeline workflow: overview</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#velocity-priors-before-the-run">0. Velocity priors (before the run)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#reading-the-input-and-the-mask">1. Reading the input and the mask</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#integrated-spectrum">2. Integrated spectrum</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#stellar-component">3. Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#gas-velocity-prepass">4. Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#emission-lines">5. Emission lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#two-kinematic-components-optional">6. Two kinematic components (optional)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#gaia-foreground-annotation-optional-2-1-4">7. Gaia foreground annotation (optional, 2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../PipelineWorkflow.html#products">8. Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../SetZ.html">Pipeline workflow: lvm-dap-yaml-set-z</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../SetZ.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SetZ.html#procedure">Procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SetZ.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SetZ.html#production-settings">Production settings</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SetZ.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../DapConf.html">Pipeline workflow: lvm-dap-conf</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#stages">Stages</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#threads-and-memory">Threads and memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#reproducibility">Reproducibility</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../DapConf.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../LocalRunner.html">Running one exposure: lvm-dap-run (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalRunner.html#steps">Steps</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalRunner.html#pointing-types">Pointing types</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalRunner.html#products">Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../GaiaStarCleaning.html">Gaia star cleaning in the Magellanic Clouds (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../GaiaStarCleaning.html#background">Background</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GaiaStarCleaning.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GaiaStarCleaning.html#method">Method</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GaiaStarCleaning.html#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GaiaStarCleaning.html#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../LocalVolume.html">Local Volume galaxies (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#the-dr20-procedure">The DR20 procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#the-2-1-5-implementation">The 2.1.5 implementation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#differences-from-dr20">Differences from DR20</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#sky-lines">Sky lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../LocalVolume.html#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../GenOutputModel.html">Pipeline Workflow: lvm-dap-gen-out-mod</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../GenOutputModel.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../SimSpecRSP.html">Pipeline Workflow: lvm-dap-sim</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../SimSpecRSP.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../YAMLConfig.html">YAML configuration</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#rules">Rules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#paths-and-files">Paths and files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#input-and-output">Input and output</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#stellar-component">Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#integrated-spectrum-and-systemic-velocity">Integrated spectrum and systemic velocity</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#gas-velocity-prepass">Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#emission-line-estimators">Emission-line estimators</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#two-kinematic-components">Two kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#gaia-dr4-foreground-2-1-4">Gaia DR4 foreground (2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#gaia-star-cleaning-2-1-5-magellanic-clouds-only">Gaia star cleaning (2.1.5, Magellanic Clouds only)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../YAMLConfig.html#cubes">Cubes</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../InputFormat.html">Input RSS File Format</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#required-extensions">Required Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#optional-extensions">Optional Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#primary-hdu-header-keywords">Primary HDU Header Keywords</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#minimal-valid-file">Minimal Valid File</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#supported-input-formats">Supported Input Formats</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#heliocentric-correction">Heliocentric correction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#generic-rss-in-rss">Generic RSS (<code class="docutils literal notranslate"><span class="pre">--in_rss</span></code>)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../InputFormat.html#dcubegen-cubes-in-cube">3DCubeGen cubes (<code class="docutils literal notranslate"><span class="pre">--in-cube</span></code>)</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../Products.html">Data products</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#output-profiles">Output profiles</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#kinematic-components">Kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#the-dap-file">The DAP file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#the-model-file">The MODEL file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#integrated-averaged-and-cube-products">Integrated, averaged and cube products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#reading-the-products">Reading the products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../Products.html#the-info-extension">The INFO extension</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../CLI.html">Command-line programs</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#products-and-models">Products and models</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#cubes-and-other-instruments">Cubes and other instruments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#earlier-versions">Earlier versions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#viewers">Viewers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CLI.html#removed-in-2-1-5">Removed in 2.1.5</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../DirectoryStructure.html">Directory structure</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../api.html">API Reference</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#core-modules">Core modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#utilities">Utilities</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#i-o">I/O</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#version-2-modules">Version 2 modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#additional-modules">Additional modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#command-line-modules">Command-line modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../api.html#archival-scripts">Archival scripts</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../CHANGELOG.html">Changelog</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id1">2.1.5 (2026-12-14)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id2">2.1.4 (2026-12-12)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id3">2.1.3</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id4">2.1.0 – 2.1.2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#and-the-changes-leading-to-2-1">2.0.1 and the changes leading to 2.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id5">1.2.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id6">1.1.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../CHANGELOG.html#id7">1.0.0</a></li>
+</ul>
+</li>
+</ul>
+
+      
+    
+  
+  
+  
+  
+  
+  
+  
+  
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+  
+
+  </div>
+
+  &nbsp;
+</nav>
+
+  </body>
+</html>

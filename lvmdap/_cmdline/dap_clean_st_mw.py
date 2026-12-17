@@ -19,8 +19,10 @@ import yaml
 
 from lvmdap import gaia_live
 from lvmdap.dap_core import str_to_bool
-from lvmdap.dap_tools import eline, read_DAP_file
-from lvmdap.foreground_cleaning import neighbor_statistics
+from lvmdap.component_scan import matched_line_grid
+from lvmdap.dap_tools import eline, read_DAP_file, read_tab_EL
+from lvmdap.magellanic_star_cleaning import clean_gaia_star_fibers
+from lvmdap.multicomp_continuum import catalogue_prior_mask
 from lvmdap.production_products import MODEL_COMPONENT_NAMES, compact_extension_name
 from lvmdap.simbad_lookup import simbad_redshift_query
 
@@ -231,65 +233,61 @@ def add_line_uncertainty(wave, variance, bad, measurements, component, scale, mo
                                  dap_fwhm=1.0)**2
 
 
-def replace_star_fibers(flux, error, bad, pt, stars):
-    """Interpolate Gaia-star fibers from uncontaminated neighbors.
+def galaxy_mask(wave, observed, stellar, residual, mw, error, bad, lsf, band, z, half_width):
+    """Exclude fibers detected in either the continuum or galaxy Hα at S/N > 2."""
+    continuum = np.ma.masked_invalid(np.ma.array(stellar[:, band], mask=bad[:, band]))
+    joint_residual = np.ma.masked_invalid(np.ma.array(residual, mask=bad[:, band]))
+    continuum_level = continuum.mean(axis=1).filled(np.nan)
+    noise = abs(joint_residual).std(axis=1).filled(np.nan)
+    continuum_detected = np.isfinite(noise) & (noise > 0) & (continuum_level > 2 * noise)
 
-    Before the Local Volume refit, replace selected stellar spectra using neighboring
-    measurements and record replacements in the pointing table.
+    halpha = np.array([6562.85])
+    offsets = 5 * np.arange(-int(half_width / 5), int(half_width / 5) + 1)
+    velocities = z * C_KMS + offsets
+    halpha_velocity = np.full(len(observed), np.nan)
+    for i, spectrum in enumerate(observed):
+        signal = spectrum - stellar[i] - mw[i]
+        valid = (~bad[i] & np.isfinite(signal) & np.isfinite(error[i]) &
+                 (error[i] > 0) & np.isfinite(lsf[i]) & (lsf[i] > 0))
+        flux, uncertainty = matched_line_grid(wave, signal, error[i], valid, lsf[i],
+                                              halpha, velocities)
+        sn = np.divide(flux[0], uncertainty[0], out=np.full(velocities.shape, -np.inf),
+                       where=np.isfinite(flux[0]) & (uncertainty[0] > 0))
+        peak = np.argmax(sn)
+        if sn[peak] > 2:
+            halpha_velocity[i] = velocities[peak]
+    return continuum_detected | np.isfinite(halpha_velocity), halpha_velocity
 
-    Updates the spectra, errors and Gaia-star fields of the pointing table.
 
-    Parameters
-    ----------
-    flux : array-like
-        Sampled flux density on the input wavelength grid, in the input spectral units.
-    error : array-like
-        One-sigma uncertainties matching the spectrum or RSS in flux-density units.
-    bad : ndarray of bool
-        Invalid spectral samples, aligned with the flux array.
-    pt : astropy.table.Table
-        Pointing table in the same row order as the spectra.
-    stars : astropy.table.Table
-        Catalogue rows used to associate sources with science fibers.
+def interpolate_mw_background(model, variance, bad, background, galaxy):
+    """Interpolate along RSS row order and propagate the donor variance."""
+    rows = np.arange(model.shape[0])
+    interpolated = np.zeros(model.shape[0], dtype=bool)
+    missing = 0
+    for pixel in range(model.shape[1]):
+        values = model[:, pixel]
+        errors_squared = variance[:, pixel]
+        good = background & ~bad[:, pixel] & np.isfinite(values) & np.isfinite(errors_squared)
+        donors = rows[good]
+        if not donors.size:
+            missing += 1
+            bad[galaxy, pixel] = True
+            values[galaxy] = np.nan
+            continue
 
-    Raises
-    ------
-    ValueError
-        Reported for ``No usable non-star neighbors for LV cleaning``, ``f"No usable
-        wavelengths in the neighbors for fiber {pt['fiberid'][i]}"``.
-
-    Notes
-    -----
-    May modify ``error``, ``flux``, ``pt`` in place.
-    """
-    ra, dec = (np.asarray(pt[key], dtype=float) for key in ('ra', 'dec'))
-    star_ra, star_dec = (np.asarray(stars[key], dtype=float) for key in ('ra', 'dec'))
-    star_id = np.zeros(len(pt), dtype=np.int64)
-    separation = np.full(len(pt), np.nan)
-    for i, (x, y) in enumerate(zip(ra, dec)):
-        distance = 3600 * np.hypot(
-            ((star_ra - x + 180) % 360 - 180) * np.cos(np.deg2rad(y)), star_dec - y)
-        nearby = np.flatnonzero(distance <= 20)
-        if nearby.size:
-            j = nearby[np.argmin(distance[nearby])]
-            star_id[i], separation[i] = stars['source_id'][j], distance[j]
-    matched = np.isfinite(separation)
-    valid = ~bad & np.isfinite(flux) & np.isfinite(error) & (error > 0)
-    pool = np.flatnonzero(~matched & valid.any(axis=1) & np.isfinite(ra) & np.isfinite(dec))
-    if matched.any() and not pool.size:
-        raise ValueError('No usable non-star neighbors for LV cleaning')
-    for i in np.flatnonzero(matched):
-        distance = np.hypot(((ra[pool] - ra[i] + 180) % 360 - 180) *
-                            np.cos(np.deg2rad(dec[i])), dec[pool] - dec[i])
-        neighbors = pool[np.argsort(distance)[:10]]
-        spectrum, uncertainty, count = neighbor_statistics(flux[neighbors], valid[neighbors])
-        usable = ~bad[i] & (count > 0)
-        if not usable.any():
-            raise ValueError(f'No usable wavelengths in the neighbors for fiber {pt["fiberid"][i]}')
-        flux[i] = np.where(usable, spectrum, np.nan)
-        error[i] = np.where(usable, uncertainty, np.nan)
-    pt['star_id'] = star_id
-    pt['star_sep_arcsec'] = separation
+        receivers = rows[~good]
+        next_donor = np.searchsorted(donors, receivers)
+        left = donors[np.clip(next_donor - 1, 0, donors.size - 1)]
+        right = donors[np.clip(next_donor, 0, donors.size - 1)]
+        span = right - left
+        weight = np.divide(receivers - left, span, out=np.zeros(receivers.size),
+                           where=span != 0)
+        values[receivers] = (1 - weight) * values[left] + weight * values[right]
+        errors_squared[receivers] = (
+            (1 - weight)**2 * errors_squared[left] + weight**2 * errors_squared[right])
+        bad[receivers, pixel] = False
+        interpolated[receivers] = True
+    return interpolated, missing
 
 
 def write_clean_frame(original, destination, pt, flux, error, wave, nx_range, ny_range):
@@ -447,6 +445,7 @@ def archive_mw_component(source, dap_path, model_path, component, pt, observed, 
                     if column.endswith(component_suffix):
                         copied.columns.change_name(column, column.removesuffix(component_suffix) + '_C02')
             copied.header['MW'] = True
+            copied.header.add_history('First-pass measurements of the MW component.')
             dap.append(copied)
 
         second = model_rows[order].astype(np.uint8)
@@ -456,6 +455,17 @@ def archive_mw_component(source, dap_path, model_path, component, pt, observed, 
             flag = fits.Column(name='second', format='B', array=second)
             dap['PT'] = fits.BinTableHDU.from_columns(
                 refit_pt.columns + fits.ColDefs([flag]), header=refit_pt.header, name='PT')
+
+        refit_pt = dap['PT']
+        flags = []
+        for name, fmt in (('gaia_mw_star', 'L'), ('cleaned', 'L'), ('gaia_clean_warning', 'I')):
+            if name in refit_pt.columns.names:
+                refit_pt.data[name] = pt[name][order]
+            else:
+                flags.append(fits.Column(name=name, format=fmt, array=pt[name][order]))
+        if flags:
+            dap['PT'] = fits.BinTableHDU.from_columns(
+                refit_pt.columns + fits.ColDefs(flags), header=refit_pt.header, name='PT')
 
         image = model[0]
         if (image.data.shape[1:] != mw_model.shape or
@@ -472,6 +482,7 @@ def archive_mw_component(source, dap_path, model_path, component, pt, observed, 
             data[planes['res_joint_spec']] = (
                 data[planes['org_spec']] - data[planes['mod_joint_spec']] - data[nplanes])
         image.data = data
+        image.header.add_history('Archived MW plane includes the interpolated foreground.')
         image.header[f'NAME{nplanes}'] = model_name
         image.header[f'CONTENT{nplanes}'] = (model_name, 'Contents of this MODEL plane')
         for product in (dap, model):
@@ -534,6 +545,27 @@ def main(argv=None):
         measurements = measurements[[index[str(key)] for key in pt['id']]]
         component = mw_component(header, hdus, pt, measurements)
 
+    original = info.get('lvm_file')
+    if not original:
+        parser.error('Input DAP does not record its original lvmSFrame path')
+    for key in ('nx_range', 'ny_range'):
+        selected_range = info.get(key)
+        if isinstance(selected_range, str):
+            selected_range = None if selected_range == 'None' else yaml.safe_load(selected_range)
+        yaml_config[key] = selected_range
+    with fits.open(original) as hdus:
+        input_header = hdus[0].header
+        slit = hdus['SLITMAP'].data
+        rows = np.arange(len(slit))[slice(*(yaml_config['ny_range'] or (None, None)))]
+        rows = rows[(slit['targettype'][rows] == 'science') & (slit['fibstatus'][rows] == 0)]
+        if not np.array_equal(slit['fiberid'][rows], np.asarray(pt['fiberid'])):
+            parser.error('Original lvmSFrame fiber order does not match the DAP pointing table')
+        columns = slice(*(yaml_config['nx_range'] or (None, None)))
+        lsf = hdus['LSF'].data[rows, columns] / 2.354
+        seeing = input_header.get('GDRCOADD FWHMMED')
+        if not isinstance(seeing, (int, float)) or not np.isfinite(seeing) or seeing <= 0:
+            seeing = float(info.get('gaia_star_seeing_arcsec', 2.0))
+
     label = re.sub(r'.dap.fits(?:.gz)?$', '', args.dap_file.name)
     suffix = '.fits.gz' if args.dap_file.name.endswith('.gz') else '.fits'
     model_path = args.dap_file.with_name(f'{label}.model{suffix}')
@@ -547,15 +579,44 @@ def main(argv=None):
         if observed.shape[0] != len(pt):
             parser.error('DAP pointing table and MODEL have different row counts')
         mw_model = hdus[0].data[planes[mw_plane]].copy()
-        flux = observed - mw_model
         bad = np.asarray(hdus['MASK'].data, dtype=bool)
         variance = np.asarray(hdus['ERROR'].data, dtype=float)**2
-        wave = header['CRVAL1'] + (np.arange(flux.shape[1]) + 1 - header['CRPIX1']) * header['CDELT1']
+        wave = header['CRVAL1'] + (np.arange(observed.shape[1]) + 1 - header['CRPIX1']) * header['CDELT1']
+        stellar = hdus[0].data[planes['model_spec']]
+        lo, hi = sorted((np.argmin(np.abs(wave - 6300.0)), np.argmin(np.abs(wave - 6800.0))))
+        band = slice(lo, hi)
+        if 'res_joint_spec' in planes:
+            residual = hdus[0].data[planes['res_joint_spec'], :, band]
+        else:
+            residual = observed[:, band] - stellar[:, band]
+            for name in ('gas_model_best_C01', 'gas_model_best_C02'):
+                if name in planes:
+                    residual -= hdus[0].data[planes[name], :, band]
+
+    if lsf.shape != observed.shape:
+        parser.error('Original lvmSFrame LSF shape does not match the DAP MODEL')
     model_rows = (np.asarray(pt['second']) == 1 if component == 2 and 'second' in pt.colnames
                   else np.ones(len(pt), dtype=bool))
     model_rows &= (~bad).any(axis=1)
-    add_line_uncertainty(wave, variance, bad, measurements, component,
+    mw_variance = np.zeros_like(variance)
+    mw_bad = bad.copy()
+    add_line_uncertainty(wave, mw_variance, mw_bad, measurements, component,
                          float(info.get('flux_scaling', 1e16)), model_rows)
+    galaxy, halpha_velocity = galaxy_mask(
+        wave, observed, stellar, residual, mw_model, np.sqrt(variance + mw_variance),
+        mw_bad, lsf, band, z, float(info.get('velocity_tolerance', 100.0)))
+    background = model_rows & ~galaxy
+    if galaxy.any() and not background.any():
+        parser.error('No MW background fibers outside the detected galaxy region')
+    interpolated, missing = interpolate_mw_background(
+        mw_model, mw_variance, mw_bad, background, galaxy)
+    print(f'# LV foreground: {np.count_nonzero(galaxy)} galaxy fibers, '
+          f'{np.count_nonzero(background)} MW donor fibers, '
+          f'{missing} wavelength samples without donors')
+    bad |= mw_bad
+    model_rows |= interpolated
+    flux = observed - mw_model
+    variance += mw_variance
     error = np.sqrt(variance)
     cache_name = info.get('gaia_catalog_cache')
     cache_query = info.get('gaia_query')
@@ -568,7 +629,26 @@ def main(argv=None):
     stars = gaia_live.cached(cache_dir / cache_name, cache_query)
     if stars is None:
         parser.error(f'No matching Gaia catalog in {cache_dir / cache_name}')
-    replace_star_fibers(flux, error, bad, pt, stars)
+    rest = np.asarray(read_tab_EL(info['emission_lines_file_long'])['wl'])
+    mw_velocity_column = f'vel_Halpha_6562.85_best_C{component:02d}'
+    mw_redshift = np.full(len(pt), np.nan)
+    if mw_velocity_column in measurements.colnames:
+        mw_redshift = np.ma.asarray(
+            measurements[mw_velocity_column], dtype=float).filled(np.nan) / C_KMS
+    mw_prior = info.get('gas_prior_redshift')
+    if mw_prior is None:
+        mw_prior = info['redshift'][0]
+
+    def star_emission_mask(i):
+        galaxy_z = halpha_velocity[i] / C_KMS if np.isfinite(halpha_velocity[i]) else z
+        mask = catalogue_prior_mask(wave, lsf[i], rest, galaxy_z)
+        mask |= catalogue_prior_mask(wave, lsf[i], rest, z)
+        mw_z = mw_redshift[i] if np.isfinite(mw_redshift[i]) else mw_prior
+        return mask | catalogue_prior_mask(wave, lsf[i], rest, mw_z)
+
+    clean_gaia_star_fibers(
+        original, stars, pt, flux, error, bad, seeing, method='subtract',
+        wave=wave, rsp_file=info['rsp_file'], emission_mask=star_emission_mask)
     flux[bad] = error[bad] = np.nan
 
     out = args.output_dir.resolve()
@@ -586,14 +666,6 @@ def main(argv=None):
                        auto_z_min=z - half_width, auto_z_max=z + half_width)
     yaml_config['redshift'] = [z, yaml_config['redshift'][1], z - half_width, z + half_width]
     yaml_config['sigma'] = [yaml_config['sigma'][0], 10.0, yaml_config['sigma'][2], 300.0]
-    original = info.get('lvm_file')
-    if not original:
-        parser.error('Input DAP does not record its original lvmSFrame path')
-    for key in ('nx_range', 'ny_range'):
-        selected_range = info.get(key)
-        if isinstance(selected_range, str):
-            selected_range = None if selected_range == 'None' else yaml.safe_load(selected_range)
-        yaml_config[key] = selected_range
     footprint = info.get('gaia_footprint')
     yaml_config['gaia_footprint'] = original if footprint in (None, '', 'None') else footprint
     write_clean_frame(original, clean_rss, pt, flux, error, wave,

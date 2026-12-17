@@ -1062,10 +1062,31 @@ def _map_display_limits(values):
     return lo, hi
 
 
+def _map_marker_diameter(ax, ra, dec, bin_size, sf):
+    diameter = 35.6 / 3600
+    if bin_size <= 1:
+        return sf * diameter
+
+    from scipy.spatial import cKDTree
+
+    aspect = _sky_map_aspect(dec)
+    positions = np.unique(np.column_stack((ra / aspect, dec)), axis=0)
+    if len(positions) > 1:
+        distances, _ = cKDTree(positions).query(positions, k=2)
+        diameter = np.median(distances[:, 1])
+    else:
+        diameter *= np.sqrt(bin_size)
+
+    radius = sf * diameter / 2
+    ax.update_datalim([(ra.min() - radius * aspect, dec.min() - radius),
+                       (ra.max() + radius * aspect, dec.max() + radius)])
+    return sf * diameter
+
+
 def map_plot_DAP(tab_DAP,line='flux_Halpha_6562.85', \
                  vmin=0, vmax=0, title=None, filename='junk',\
                  cmap='Spectral', fsize=5, figs_dir='.',fig_type='png',\
-                 gamma=1.0, sf=1.0, tab_pt=None):
+                 gamma=1.0, sf=1.0, tab_pt=None, bin_size=1):
 
     """Draw a fiber map for one DAP measurement column.
 
@@ -1156,7 +1177,8 @@ def map_plot_DAP(tab_DAP,line='flux_Halpha_6562.85', \
     C = np.clip(C, vmin, vmax)
     fig, ax = plt.subplots(1, 1, figsize=(fsize, fsize))
     ax.set_aspect(_sky_map_aspect(Y), adjustable='box')
-    scat = scatter(X[visible], Y[visible], ax, size=sf*35.6/3600,
+    diameter = _map_marker_diameter(ax, X[on_sky], Y[on_sky], bin_size, sf)
+    scat = scatter(X[visible], Y[visible], ax, size=diameter,
                    c=C[visible], cmap=cmap,
                    norm=mpl_colors.PowerNorm(vmin=vmin, vmax=vmax, gamma=gamma))
     ax.update_datalim(np.column_stack((X[on_sky], Y[on_sky])))
@@ -1173,6 +1195,8 @@ def map_plot_DAP(tab_DAP,line='flux_Halpha_6562.85', \
             ax.text(tab_pt['ra'],tab_pt['dec'],tab_pt['id'])
 #    ax.set_aspect('equal', adjustable='box')
     fig.tight_layout()
+    if bin_size > 1:
+        fig.canvas.draw()
     fig.savefig(f'{figs_dir}/{filename}.{fig_type}')
     plt.close(fig)
 
@@ -1182,7 +1206,7 @@ def map_plot_DAP_rgb(tab_DAP,\
                      rgb_scale=(1.0,1.0,1.0),\
                  vmin=0, vmax=0, titles=('r','g','b'), filename='junk',\
                 fsize=5, figs_dir='.',fig_type='png',\
-                     gamma=1.0, sf=1.0, tab_pt=None,fs=18, equal=True):
+                     gamma=1.0, sf=1.0, tab_pt=None,fs=18, equal=True, bin_size=1):
 
     """Draw an RGB map from three DAP measurements.
 
@@ -1288,7 +1312,8 @@ def map_plot_DAP_rgb(tab_DAP,\
     fig, ax = plt.subplots(1, 1, figsize=(fsize, fsize*0.95))
     if equal:
         ax.set_aspect(_sky_map_aspect(Y), adjustable='box')
-    scatter(X[visible], Y[visible], ax, color=colors, size=sf*35.6/3600)
+    diameter = _map_marker_diameter(ax, X[on_sky], Y[on_sky], bin_size, sf)
+    scat = scatter(X[visible], Y[visible], ax, color=colors, size=diameter)
     ax.update_datalim(np.column_stack((X[on_sky], Y[on_sky])))
     ax.autoscale_view()
     ax.set_xlabel('Ra [deg]')
@@ -1302,6 +1327,8 @@ def map_plot_DAP_rgb(tab_DAP,\
         for tap_pt_now in tab_pt:
             ax.text(tab_pt['ra'],tab_pt['dec'],tab_pt['id'])
     fig.tight_layout()
+    if bin_size > 1:
+        fig.canvas.draw()
     fig.savefig(f'{figs_dir}/{filename}.{fig_type}', facecolor='white')
     plt.close(fig)
 

@@ -1,0 +1,1075 @@
+<!DOCTYPE html>
+
+<html lang="en" data-content_root="../../../../">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>lvmdap.pyFIT3D.common.io &#8212; lvmdap 2.1.5+nspline documentation</title>
+      <link rel="stylesheet" type="text/css" href="../../../../_static/pygments.css?v=03e43079" />
+      <link rel="stylesheet" type="text/css" href="../../../../_static/css/pdj.css?v=4abe0d83" />
+
+<link rel="stylesheet" href="../../../../_static/css/darker.css" type="text/css"
+      media="(prefers-color-scheme: dark)"/>
+    <link href='https://fonts.googleapis.com/css?family=Lato:400,700,400italic,700italic|Roboto+Slab:400,700|Inconsolata:400,700' rel='stylesheet' type='text/css'/>
+    <script src="../../../../_static/documentation_options.js?v=ace34212"></script>
+    <script src="../../../../_static/doctools.js?v=9bcbadda"></script>
+    <script src="../../../../_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="../../../../_static/js/pdj.js"></script>
+
+    <script type="module" src="../../../../_static/js/dark-mode-toggle.js"></script>
+    <link rel="icon" href="../../../../_static/LVMDAP_logo.ico"/>
+    <link rel="index" title="Index" href="../../../../genindex.html" />
+    <link rel="search" title="Search" href="../../../../search.html" /> 
+  </head>  <body class="wy-body-for-nav" role="document"> 
+<div class="menu-overlay"></div>
+<section data-toggle="wy-nav-shift" class="wy-nav-content-wrap">
+
+  <nav class="wy-nav-top" id="barra-mobile" role="navigation" aria-label="top navigation">
+    <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+    <a href="#">lvmdap </a>
+  </nav>
+
+  <div class="wy-nav-content">
+    <div class="fundo-claro">
+    </div>
+    <div class="fundo-escuro">
+    </div>
+
+    <div class="rst-content">
+      <div role="navigation" aria-label="breadcrumbs navigation">
+      </div>
+      <div class="">
+
+	
+	<div id="content" class="hfeed entry-container hentry">
+      	  <div id="dark-mode-toggle-container">
+	    <dark-mode-toggle appearance="toggle" class="slider" dark="" light="">
+	    </dark-mode-toggle>
+	  </div>
+	  <div role="main">
+  <h1>Source code for lvmdap.pyFIT3D.common.io</h1><div class="highlight"><pre>
+<span></span><span class="c1">#### System imports</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">io</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">sys</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">time</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">itertools</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">subprocess</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">os</span><span class="w"> </span><span class="kn">import</span> <span class="n">getcwd</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">argparse</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">ap</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">astropy.io</span><span class="w"> </span><span class="kn">import</span> <span class="n">fits</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">datetime</span><span class="w"> </span><span class="kn">import</span> <span class="n">datetime</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">copy</span><span class="w"> </span><span class="kn">import</span> <span class="n">deepcopy</span> <span class="k">as</span> <span class="n">copy</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">os.path</span><span class="w"> </span><span class="kn">import</span> <span class="n">basename</span><span class="p">,</span> <span class="n">isfile</span><span class="p">,</span> <span class="n">join</span><span class="p">,</span> <span class="n">abspath</span>
+
+<span class="c1"># import matplotlib.pyplot as plt</span>
+<span class="c1"># import seaborn as sns</span>
+<span class="c1"># sns.set(context="talk", style="ticks", palette="colorblind", color_codes=True)</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">readFileArgumentParser</span><span class="p">(</span><span class="n">ap</span><span class="o">.</span><span class="n">ArgumentParser</span><span class="p">):</span>
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">):</span>
+        <span class="nb">super</span><span class="p">(</span><span class="n">readFileArgumentParser</span><span class="p">,</span> <span class="bp">self</span><span class="p">)</span><span class="o">.</span><span class="fm">__init__</span><span class="p">(</span><span class="o">*</span><span class="n">args</span><span class="p">,</span> <span class="o">**</span><span class="n">kwargs</span><span class="p">)</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">convert_arg_line_to_args</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">line</span><span class="p">):</span>
+        <span class="k">for</span> <span class="n">arg</span> <span class="ow">in</span> <span class="n">line</span><span class="o">.</span><span class="n">split</span><span class="p">():</span>
+            <span class="k">if</span> <span class="ow">not</span> <span class="n">arg</span><span class="o">.</span><span class="n">strip</span><span class="p">():</span>
+                <span class="k">continue</span>
+            <span class="k">if</span> <span class="n">arg</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="s1">'#'</span><span class="p">:</span>
+                <span class="k">break</span>
+            <span class="k">yield</span> <span class="n">arg</span>
+
+<span class="c1">#### Local imports</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">.constants</span><span class="w"> </span><span class="kn">import</span> <span class="n">__n_models_params__</span><span class="p">,</span> <span class="n">__FWHM_to_sigma__</span><span class="p">,</span> <span class="n">__version__</span>
+
+<span class="k">class</span><span class="w"> </span><span class="nc">ReadArguments</span><span class="p">(</span><span class="nb">object</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    Argument parser for the FIT3D echo-system</span>
+<span class="sd">    """</span>
+    <span class="c1"># class static configuration:</span>
+    <span class="c1"># arguments names and conversion string to number functions</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__init__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">args_list</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">verbose</span> <span class="o">=</span> <span class="n">verbose</span>
+<span class="w">        </span><span class="sd">"""Initialize the argument list received and other helper variables"""</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">args_list</span> <span class="o">=</span> <span class="n">args_list</span>
+        <span class="c1"># if no list is in args_list, reads sys.argv, without the script pathname (first position of the list)</span>
+        <span class="k">if</span> <span class="bp">self</span><span class="o">.</span><span class="n">args_list</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+            <span class="bp">self</span><span class="o">.</span><span class="n">args_list</span> <span class="o">=</span> <span class="n">sys</span><span class="o">.</span><span class="n">argv</span><span class="p">[</span><span class="mi">1</span><span class="p">:]</span>
+        <span class="bp">self</span><span class="o">.</span><span class="n">N</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">args_list</span><span class="p">)</span>
+        <span class="c1"># Error: less args than needed</span>
+        <span class="k">if</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">N</span> <span class="o">&lt;</span> <span class="nb">len</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">__mandatory__</span><span class="p">))</span> <span class="o">|</span> <span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">N</span> <span class="o">&gt;</span> <span class="bp">self</span><span class="o">.</span><span class="n">__N_tot_args__</span><span class="p">):</span>
+            <span class="nb">print</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">__usage_msg__</span><span class="p">)</span>
+            <span class="n">sys</span><span class="o">.</span><span class="n">exit</span><span class="p">()</span>
+        <span class="c1"># attributes values to arguments</span>
+        <span class="k">for</span> <span class="n">i</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="bp">self</span><span class="o">.</span><span class="n">N</span><span class="p">):</span>
+            <span class="n">arg_name</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">__arg_names__</span><span class="p">[</span><span class="n">i</span><span class="p">]</span>
+            <span class="c1"># arguments values passed by the user</span>
+            <span class="n">arg_value</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">args_list</span><span class="p">[</span><span class="n">i</span><span class="p">]</span>
+            <span class="n">print_verbose</span><span class="p">(</span><span class="sa">f</span><span class="s1">'i) arg_name --------- </span><span class="si">{</span><span class="n">arg_name</span><span class="si">}</span><span class="s1">'</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">verbose</span><span class="p">)</span>
+            <span class="n">print_verbose</span><span class="p">(</span><span class="sa">f</span><span class="s1">'i) arg_value -------- </span><span class="si">{</span><span class="n">arg_value</span><span class="si">}</span><span class="s1">'</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">verbose</span><span class="p">)</span>
+            <span class="c1"># None values</span>
+            <span class="k">if</span> <span class="n">arg_value</span> <span class="ow">not</span> <span class="ow">in</span> <span class="p">[</span><span class="s1">'none'</span><span class="p">,</span> <span class="s1">'None'</span><span class="p">]:</span>
+                <span class="c1"># print(f'{arg_name}:{arg_value}')</span>
+                <span class="n">_cf</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">__conv_func__</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">arg_name</span><span class="p">,</span> <span class="nb">eval</span><span class="p">)</span>
+                <span class="n">print_verbose</span><span class="p">(</span><span class="sa">f</span><span class="s1">'i) conversion_func -- </span><span class="si">{</span><span class="n">_cf</span><span class="si">}</span><span class="s1">'</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">verbose</span><span class="p">)</span>
+                <span class="nb">setattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">arg_name</span><span class="p">,</span> <span class="n">_cf</span><span class="p">(</span><span class="n">arg_value</span><span class="p">))</span>
+        <span class="c1"># attributes a default value to arguments that were not defined the by user</span>
+        <span class="n">i</span> <span class="o">+=</span> <span class="mi">1</span>
+        <span class="k">while</span> <span class="n">i</span> <span class="o">&lt;</span> <span class="bp">self</span><span class="o">.</span><span class="n">__N_tot_args__</span><span class="p">:</span>
+            <span class="n">arg_name</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">__arg_names__</span><span class="p">[</span><span class="n">i</span><span class="p">]</span>
+            <span class="k">try</span><span class="p">:</span>
+                <span class="n">arg_value</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">__def_optional__</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">arg_name</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+            <span class="k">except</span> <span class="ne">AttributeError</span><span class="p">:</span>
+                <span class="n">arg_value</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="c1"># print(f'{arg_name}:{arg_value}')</span>
+            <span class="n">print_verbose</span><span class="p">(</span><span class="sa">f</span><span class="s1">'ii) arg_name --------- </span><span class="si">{</span><span class="n">arg_name</span><span class="si">}</span><span class="s1">'</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">verbose</span><span class="p">)</span>
+            <span class="n">print_verbose</span><span class="p">(</span><span class="sa">f</span><span class="s1">'ii) arg_value -------- </span><span class="si">{</span><span class="n">arg_value</span><span class="si">}</span><span class="s1">'</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">verbose</span><span class="p">)</span>
+            <span class="k">if</span> <span class="n">arg_value</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">arg_value</span><span class="p">,</span> <span class="nb">str</span><span class="p">):</span>
+                    <span class="n">_cf</span> <span class="o">=</span> <span class="k">lambda</span> <span class="n">x</span><span class="p">:</span> <span class="n">x</span>
+                <span class="k">else</span><span class="p">:</span>
+                    <span class="k">try</span><span class="p">:</span>
+                        <span class="n">_cf</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">__conv_func__</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">arg_name</span><span class="p">,</span> <span class="nb">eval</span><span class="p">)</span>
+                    <span class="k">except</span> <span class="ne">AttributeError</span><span class="p">:</span>
+                        <span class="n">_cf</span> <span class="o">=</span> <span class="nb">eval</span>
+                <span class="n">print_verbose</span><span class="p">(</span><span class="sa">f</span><span class="s1">'ii) conversion_func -- </span><span class="si">{</span><span class="n">_cf</span><span class="si">}</span><span class="s1">'</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="bp">self</span><span class="o">.</span><span class="n">verbose</span><span class="p">)</span>
+                <span class="nb">setattr</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">arg_name</span><span class="p">,</span> <span class="n">_cf</span><span class="p">(</span><span class="n">arg_value</span><span class="p">))</span>
+            <span class="n">i</span> <span class="o">+=</span> <span class="mi">1</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="fm">__getattr__</span><span class="p">(</span><span class="bp">self</span><span class="p">,</span> <span class="n">attr</span><span class="p">):</span>
+<span class="w">        </span><span class="sd">"""Return None if some inexistent argument is accessed"""</span>
+        <span class="n">r</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="vm">__dict__</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">attr</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
+        <span class="k">return</span> <span class="n">r</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">read_first_line</span><span class="p">(</span><span class="n">filename</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Return the first record of the given filename</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    filename : str</span>
+<span class="sd">        The name of the file for which to get the first record</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    str</span>
+<span class="sd">        The first not commented record found in the given filename</span>
+<span class="sd">    """</span>
+    <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="n">filename</span><span class="p">)</span> <span class="k">as</span> <span class="n">f</span><span class="p">:</span>
+        <span class="n">l</span> <span class="o">=</span> <span class="n">f</span><span class="o">.</span><span class="n">readline</span><span class="p">()</span>
+        <span class="c1"># jump comments</span>
+        <span class="k">while</span> <span class="n">l</span><span class="o">.</span><span class="n">startswith</span><span class="p">(</span><span class="s1">'#'</span><span class="p">):</span>
+            <span class="n">l</span> <span class="o">=</span> <span class="n">f</span><span class="o">.</span><span class="n">readline</span><span class="p">()</span>
+    <span class="k">return</span> <span class="n">l</span>
+
+<div class="viewcode-block" id="print_time">
+<a class="viewcode-back" href="../../../../api.html#lvmdap.dap_core.print_time">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">print_time</span><span class="p">(</span><span class="n">print_seed</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">time_ini</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">get_time_only</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">""" Return the local timestamp</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    print_seed: boolean</span>
+<span class="sd">        Whether to print or not a formatted version of the local time</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    int</span>
+<span class="sd">        The rounded current timestamp</span>
+<span class="sd">    """</span>
+    <span class="n">time_ini</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">time</span><span class="p">()</span> <span class="k">if</span> <span class="n">time_ini</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">time_ini</span>
+    <span class="n">tepoch</span> <span class="o">=</span> <span class="nb">int</span><span class="p">(</span><span class="n">time_ini</span><span class="p">)</span>
+    <span class="n">seedstr</span> <span class="o">=</span> <span class="s1">''</span>
+    <span class="k">if</span> <span class="n">print_seed</span><span class="p">:</span>
+        <span class="n">seedstr</span> <span class="o">=</span> <span class="sa">f</span><span class="s1">' (random number generator seed: </span><span class="si">{</span><span class="n">tepoch</span><span class="si">}</span><span class="s1">)'</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">get_time_only</span><span class="p">:</span>
+        <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"# TIME </span><span class="si">{</span><span class="n">datetime</span><span class="o">.</span><span class="n">fromtimestamp</span><span class="p">(</span><span class="n">tepoch</span><span class="p">)</span><span class="si">}{</span><span class="n">seedstr</span><span class="si">}</span><span class="se">\n</span><span class="s2">"</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">tepoch</span></div>
+
+
+<span class="c1"># this assumes that the number of columns does not vary within the file</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">get_num_col_file</span><span class="p">(</span><span class="n">filename</span><span class="p">,</span> <span class="n">sep</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">maxsplit</span><span class="o">=-</span><span class="mi">1</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">""" Reads the number of columns of file using `str.split`.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    filename : str</span>
+<span class="sd">        Filename of the inspected file.</span>
+<span class="sd">    sep : None or char, optional</span>
+<span class="sd">        If `sep` is given uses as the column delimiter. Default is None.</span>
+<span class="sd">    maxsplit : int, optional</span>
+<span class="sd">        If maxsplit is given, at most maxsplit splits are done (thus, the list</span>
+<span class="sd">        will have at most maxsplit+1 elements). If maxsplit is not specified or</span>
+<span class="sd">        -1, then there is no limit on the number of splits (all possible splits</span>
+<span class="sd">        are made).</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    int</span>
+<span class="sd">        Number of columns in `filename` separated by `sep`.</span>
+
+<span class="sd">    """</span>
+    <span class="n">l</span> <span class="o">=</span> <span class="n">read_first_line</span><span class="p">(</span><span class="n">filename</span><span class="p">)</span>
+    <span class="k">return</span> <span class="nb">len</span><span class="p">(</span><span class="n">l</span><span class="o">.</span><span class="n">split</span><span class="p">(</span><span class="n">sep</span><span class="o">=</span><span class="n">sep</span><span class="p">,</span> <span class="n">maxsplit</span><span class="o">=</span><span class="n">maxsplit</span><span class="p">))</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">read_spectra</span><span class="p">(</span><span class="n">filename</span><span class="p">,</span> <span class="n">f_error</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">variance_column</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Return the wavelength, and the flux and error spectra from a given filename</span>
+
+<span class="sd">    If the given filename contains only 2 columns or less an error will be raised.</span>
+<span class="sd">    If there are only 3 columns, the error will be computed as follow:</span>
+
+<span class="sd">      0.002 * abs(flux)</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    filename : str</span>
+<span class="sd">        Filename of the spectra.</span>
+
+<span class="sd">    f_error : function, optional</span>
+<span class="sd">        Function that defines the error when it is not present in the spectrum file.</span>
+<span class="sd">        It defaults to 0.002 * abs(flux).</span>
+
+<span class="sd">    variance_column : bool, optional</span>
+<span class="sd">        When True treats the error column as variance and takes the square-root of the</span>
+<span class="sd">        values.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    {wave, flux, eflux} : array like</span>
+<span class="sd">       The wavelength, and the flux and the error flux stored in the given file.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="n">f_error</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">f_error</span> <span class="o">=</span> <span class="k">lambda</span> <span class="n">x</span><span class="p">:</span> <span class="mf">0.002</span><span class="o">*</span><span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">x</span><span class="p">)</span>
+
+    <span class="n">N_col_spec_file</span> <span class="o">=</span> <span class="n">get_num_col_file</span><span class="p">(</span><span class="n">filename</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">N_col_spec_file</span> <span class="o">&lt;</span> <span class="mi">2</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">IOError</span><span class="p">(</span><span class="sa">f</span><span class="s1">'read_spectra: the file "</span><span class="si">{</span><span class="n">filename</span><span class="si">}</span><span class="s1">" has missing data (columns: </span><span class="si">{</span><span class="n">N_col_spec_file</span><span class="si">}</span><span class="s1">), expected at least 3'</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">N_col_spec_file</span> <span class="o">==</span> <span class="mi">4</span><span class="p">:</span>
+        <span class="n">wave</span><span class="p">,</span> <span class="n">flux</span><span class="p">,</span> <span class="n">eflux</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">loadtxt</span><span class="p">(</span><span class="n">filename</span><span class="p">,</span> <span class="n">unpack</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">usecols</span><span class="o">=</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span><span class="mi">2</span><span class="p">,</span><span class="mi">3</span><span class="p">))</span>
+        <span class="n">eflux</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">abs</span><span class="p">(</span><span class="n">eflux</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">variance_column</span><span class="p">:</span>
+            <span class="n">eflux</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">eflux</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>  <span class="c1"># no error avaible.</span>
+        <span class="n">usecols</span> <span class="o">=</span> <span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span>
+        <span class="k">if</span> <span class="n">N_col_spec_file</span> <span class="o">==</span> <span class="mi">2</span><span class="p">:</span> <span class="c1"># missing index column in file</span>
+            <span class="n">usecols</span> <span class="o">=</span> <span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mi">1</span><span class="p">)</span>
+        <span class="n">wave</span><span class="p">,</span> <span class="n">flux</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">loadtxt</span><span class="p">(</span><span class="n">filename</span><span class="p">,</span> <span class="n">unpack</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">usecols</span><span class="o">=</span><span class="n">usecols</span><span class="p">)</span>
+        <span class="n">eflux</span> <span class="o">=</span> <span class="n">f_error</span><span class="p">(</span><span class="n">flux</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">wave</span><span class="p">,</span> <span class="n">flux</span><span class="p">,</span> <span class="n">eflux</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">output_spectra</span><span class="p">(</span><span class="n">w</span><span class="p">,</span> <span class="n">v</span><span class="p">,</span> <span class="n">filename</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    A wrapper to np.savetxt() creating a column with an ID.</span>
+<span class="sd">    """</span>
+
+    <span class="n">_out</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="nb">zip</span><span class="p">(</span><span class="nb">list</span><span class="p">(</span><span class="nb">range</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="n">w</span><span class="o">.</span><span class="n">size</span><span class="o">+</span><span class="mi">1</span><span class="p">)),</span> <span class="n">w</span><span class="p">,</span> <span class="o">*</span><span class="n">v</span><span class="p">))</span>
+    <span class="c1"># np.savetxt(filename, _out, fmt='%s')</span>
+    <span class="n">np</span><span class="o">.</span><span class="n">savetxt</span><span class="p">(</span><span class="n">filename</span><span class="p">,</span> <span class="n">_out</span><span class="p">,</span> <span class="n">fmt</span><span class="o">=</span><span class="p">[</span><span class="s1">'</span><span class="si">%d</span><span class="s1">'</span><span class="p">]</span> <span class="o">+</span> <span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">v</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span><span class="p">)</span><span class="o">*</span><span class="p">[</span><span class="s1">'</span><span class="si">%.18g</span><span class="s1">'</span><span class="p">])</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">probe_method_time_consumption</span><span class="p">(</span><span class="o">**</span><span class="n">kwargs</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Function created as a wrapper to cProfile Python Profilers, a set of statistics that describes how often and how long various parts of the program (or any call of method/functions) executed.</span>
+
+<span class="sd">    Example</span>
+<span class="sd">    -------</span>
+
+<span class="sd">    .. code-block:: python</span>
+
+<span class="sd">        def f_sum_xy_ntimes(x, y, n=100):</span>
+<span class="sd">            for i in range(n):</span>
+<span class="sd">                s = x + y</span>
+<span class="sd">            return s</span>
+
+<span class="sd">        a = np.random.normal(10, 0.3, 100)</span>
+<span class="sd">        b = np.random.normal(3, 0.1, 100)</span>
+<span class="sd">        a_plus_b = probe_method_time_consumption(f=f_sum_xy_ntimes, f_args=dict(x=a, y=b, n=10000))</span>
+
+<span class="sd">        #         2 function calls in 0.011 seconds</span>
+<span class="sd">        #</span>
+<span class="sd">        #   Ordered by: cumulative time</span>
+<span class="sd">        #</span>
+<span class="sd">        #   ncalls  tottime  percall  cumtime  percall filename:lineno(function)</span>
+<span class="sd">        #        1    0.011    0.011    0.011    0.011 &lt;ipython-input-32-389c091e3289&gt;:1(f_sum_xy_ntimes)</span>
+<span class="sd">        #        1    0.000    0.000    0.000    0.000 {method 'disable' of '_lsprof.Profiler' objects}</span>
+<span class="sd">        # ...</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    f : function</span>
+<span class="sd">        Function that will be probed.</span>
+
+<span class="sd">    f_args : dict</span>
+<span class="sd">        A dictionary with the arguments for `f` call.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    ret_f</span>
+<span class="sd">        The return from `f`.</span>
+<span class="sd">    """</span>
+    <span class="kn">import</span><span class="w"> </span><span class="nn">cProfile</span><span class="o">,</span><span class="w"> </span><span class="nn">pstats</span><span class="o">,</span><span class="w"> </span><span class="nn">io</span>
+    <span class="n">f</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">'f'</span><span class="p">)</span>
+    <span class="n">f_args</span> <span class="o">=</span> <span class="n">kwargs</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="s1">'f_args'</span><span class="p">)</span>
+    <span class="n">pr</span> <span class="o">=</span> <span class="n">cProfile</span><span class="o">.</span><span class="n">Profile</span><span class="p">()</span>
+    <span class="n">pr</span><span class="o">.</span><span class="n">enable</span><span class="p">()</span>
+    <span class="n">f_ret</span> <span class="o">=</span> <span class="n">f</span><span class="p">(</span><span class="o">**</span><span class="n">f_args</span><span class="p">)</span>
+    <span class="n">pr</span><span class="o">.</span><span class="n">disable</span><span class="p">()</span>
+    <span class="n">s</span> <span class="o">=</span> <span class="n">io</span><span class="o">.</span><span class="n">StringIO</span><span class="p">()</span>
+    <span class="n">sortby</span> <span class="o">=</span> <span class="s1">'cumulative'</span>
+    <span class="n">ps</span> <span class="o">=</span> <span class="n">pstats</span><span class="o">.</span><span class="n">Stats</span><span class="p">(</span><span class="n">pr</span><span class="p">,</span> <span class="n">stream</span><span class="o">=</span><span class="n">s</span><span class="p">)</span><span class="o">.</span><span class="n">sort_stats</span><span class="p">(</span><span class="n">sortby</span><span class="p">)</span>
+    <span class="n">ps</span><span class="o">.</span><span class="n">print_stats</span><span class="p">()</span>
+    <span class="nb">print</span><span class="p">(</span><span class="n">s</span><span class="o">.</span><span class="n">getvalue</span><span class="p">())</span>
+    <span class="k">return</span> <span class="n">f_ret</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">remove_isfile</span><span class="p">(</span><span class="n">filename</span><span class="p">):</span>
+    <span class="k">if</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">isfile</span><span class="p">(</span><span class="n">filename</span><span class="p">):</span>
+        <span class="n">os</span><span class="o">.</span><span class="n">remove</span><span class="p">(</span><span class="n">filename</span><span class="p">)</span>
+
+<span class="c1"># EL: deprecated</span>
+<span class="k">def</span><span class="w"> </span><span class="nf">clean_preview_results</span><span class="p">(</span><span class="n">args</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Remove output files from older runs</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">        args : class `ReadArguments`</span>
+<span class="sd">    """</span>
+
+    <span class="k">if</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">isfile</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">out_file</span><span class="p">):</span>
+        <span class="n">os</span><span class="o">.</span><span class="n">remove</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">out_file</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">isfile</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">out_file_elines</span><span class="p">):</span>
+        <span class="n">os</span><span class="o">.</span><span class="n">remove</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">out_file_elines</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">isfile</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">out_file_single</span><span class="p">):</span>
+        <span class="n">os</span><span class="o">.</span><span class="n">remove</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">out_file_single</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">isfile</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">out_file_coeffs</span><span class="p">):</span>
+        <span class="n">os</span><span class="o">.</span><span class="n">remove</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">out_file_coeffs</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">isfile</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">out_file_fit</span><span class="p">):</span>
+        <span class="n">os</span><span class="o">.</span><span class="n">remove</span><span class="p">(</span><span class="n">args</span><span class="o">.</span><span class="n">out_file_fit</span><span class="p">)</span>
+
+<div class="viewcode-block" id="clean_preview_results_files">
+<a class="viewcode-back" href="../../../../api.html#lvmdap.dap_core.clean_preview_results_files">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">clean_preview_results_files</span><span class="p">(</span><span class="n">out_file</span><span class="p">,</span> <span class="n">out_file_elines</span><span class="p">,</span> <span class="n">out_file_single</span><span class="p">,</span>
+                                <span class="n">out_file_coeffs</span><span class="p">,</span> <span class="n">out_file_fit</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Remove output files from older runs</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">        args : class `ReadArguments`</span>
+<span class="sd">    """</span>
+    <span class="n">remove_isfile</span><span class="p">(</span><span class="n">out_file</span><span class="p">)</span>
+    <span class="n">remove_isfile</span><span class="p">(</span><span class="n">out_file_elines</span><span class="p">)</span>
+    <span class="n">remove_isfile</span><span class="p">(</span><span class="n">out_file_single</span><span class="p">)</span>
+    <span class="n">remove_isfile</span><span class="p">(</span><span class="n">out_file_coeffs</span><span class="p">)</span>
+    <span class="n">remove_isfile</span><span class="p">(</span><span class="n">out_file_fit</span><span class="p">)</span></div>
+
+
+<div class="viewcode-block" id="trim_waves">
+<a class="viewcode-back" href="../../../../api.html#lvmdap.dap_core.trim_waves">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">trim_waves</span><span class="p">(</span><span class="n">wave</span><span class="p">,</span> <span class="n">wave_range</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Return a mask for the trimmed version of the wavelength range</span>
+
+<span class="sd">    For a given observed wavelength for which it is intended to extract</span>
+<span class="sd">    physical information, this function returns a boolean selection of</span>
+<span class="sd">    the wavelength range to consider during the fitting. The selection</span>
+<span class="sd">    is computd such that:</span>
+
+<span class="sd">    wave_range[0] &lt;= wave &lt;= wave_range[1]</span>
+
+<span class="sd">    In the case where wave_range is None or wave_range[0] = wave_range[1],</span>
+<span class="sd">    returns the entire wavelength range.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    wave: array like</span>
+<span class="sd">        A one-dimensional array of the observed wavelength</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="p">(</span><span class="n">wave_range</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">or</span> <span class="p">(</span><span class="n">wave_range</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">==</span> <span class="n">wave_range</span><span class="p">[</span><span class="mi">1</span><span class="p">]):</span>
+       <span class="n">mask</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span><span class="n">wave</span><span class="o">.</span><span class="n">shape</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s1">'bool'</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+       <span class="n">mask</span> <span class="o">=</span> <span class="p">(</span><span class="n">wave</span> <span class="o">&gt;=</span> <span class="n">wave_range</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span> <span class="o">&amp;</span> <span class="p">(</span><span class="n">wave</span> <span class="o">&lt;=</span> <span class="n">wave_range</span><span class="p">[</span><span class="mi">1</span><span class="p">])</span>
+    <span class="k">return</span> <span class="n">mask</span></div>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">sel_waves</span><span class="p">(</span><span class="n">masks</span><span class="p">,</span> <span class="n">wave</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""Return the mask for the given wavelength array</span>
+
+<span class="sd">    For a given observed wavelength for which it is intended to extract</span>
+<span class="sd">    physical information, this function returns a boolean selection of wavelength</span>
+<span class="sd">    ranges to consider during the fitting. The selections are computed such that for</span>
+<span class="sd">    any i-mask:</span>
+
+<span class="sd">    masks[i, 0] &lt;= wave &lt;= masks[i, 1]</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    masks: array like</span>
+<span class="sd">        A Nx2 array containing the masks for the emission lines</span>
+<span class="sd">    wave: array like</span>
+<span class="sd">        A one-dimensional array of the observed wavelength</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    array like :</span>
+<span class="sd">        A boolean array with True for the non-masked wavelengths.</span>
+
+<span class="sd">    See Also</span>
+<span class="sd">    --------</span>
+<span class="sd">    read_masks_file</span>
+<span class="sd">    """</span>
+    <span class="n">selected_wavelengths</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">ones</span><span class="p">(</span><span class="n">wave</span><span class="o">.</span><span class="n">size</span><span class="p">,</span> <span class="n">dtype</span><span class="o">=</span><span class="s1">'bool'</span><span class="p">)</span>
+    <span class="k">if</span> <span class="p">(</span><span class="n">masks</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">)</span> <span class="ow">and</span> <span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">masks</span><span class="p">)</span> <span class="o">&gt;</span> <span class="mi">0</span><span class="p">):</span>
+        <span class="k">for</span> <span class="n">left</span><span class="p">,</span> <span class="n">right</span> <span class="ow">in</span> <span class="n">masks</span><span class="p">:</span>
+            <span class="c1"># limit to above left limit</span>
+            <span class="n">left_selection</span> <span class="o">=</span> <span class="n">wave</span> <span class="o">&gt;=</span> <span class="n">left</span>
+            <span class="c1"># limit to below right limit</span>
+            <span class="n">right_selection</span> <span class="o">=</span> <span class="n">wave</span> <span class="o">&lt;=</span> <span class="n">right</span>
+            <span class="c1"># selects all range</span>
+            <span class="n">range_selection</span> <span class="o">=</span> <span class="n">left_selection</span> <span class="o">&amp;</span> <span class="n">right_selection</span>
+            <span class="c1"># mask masked range</span>
+            <span class="n">selected_wavelengths</span><span class="p">[</span><span class="n">range_selection</span><span class="p">]</span> <span class="o">=</span> <span class="kc">False</span>
+    <span class="k">return</span> <span class="n">selected_wavelengths</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">read_masks_file</span><span class="p">(</span><span class="n">filename</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    Read the masks file and returns an array with the ranges to be masked.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    filename : str</span>
+<span class="sd">        Masks filename.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    array like :</span>
+<span class="sd">        An array that saves in each position the range to be masked.</span>
+<span class="sd">    int :</span>
+<span class="sd">        The number of intervals to be masked.</span>
+
+<span class="sd">    Example</span>
+<span class="sd">    -------</span>
+<span class="sd">    A typical mask file `filename`:</span>
+
+<span class="sd">    5800 6080</span>
+<span class="sd">    5550 5610</span>
+<span class="sd">    7100 15000</span>
+
+<span class="sd">    should return:</span>
+
+<span class="sd">    array([5800., 6808.],</span>
+<span class="sd">          [5500., 5610.],</span>
+<span class="sd">          [7100., 15000.]),</span>
+<span class="sd">    """</span>
+    <span class="c1"># read masks</span>
+    <span class="n">masks</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">n_masks</span> <span class="o">=</span> <span class="mi">0</span>
+    <span class="k">if</span> <span class="n">filename</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">isfile</span><span class="p">(</span><span class="n">filename</span><span class="p">):</span>
+            <span class="n">masks</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">loadtxt</span><span class="p">(</span><span class="n">filename</span><span class="p">)</span>
+            <span class="n">n_masks</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">masks</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s1">'</span><span class="si">{</span><span class="n">basename</span><span class="p">(</span><span class="n">sys</span><span class="o">.</span><span class="n">argv</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span><span class="si">}</span><span class="s1">: </span><span class="si">{</span><span class="n">filename</span><span class="si">}</span><span class="s1">: mask list file not found'</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s1">'</span><span class="si">{</span><span class="n">basename</span><span class="p">(</span><span class="n">sys</span><span class="o">.</span><span class="n">argv</span><span class="p">[</span><span class="mi">0</span><span class="p">])</span><span class="si">}</span><span class="s1">: no mask list file'</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">masks</span><span class="p">,</span> <span class="n">n_masks</span>
+
+<div class="viewcode-block" id="print_verbose">
+<a class="viewcode-back" href="../../../../api.html#lvmdap.dap_core.print_verbose">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">print_verbose</span><span class="p">(</span><span class="n">text</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">level</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span> <span class="n">end</span><span class="o">=</span><span class="s1">'</span><span class="se">\n</span><span class="s1">'</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">""" Print `text` if verbose is True.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    text : str</span>
+<span class="sd">        Text to be printed.</span>
+<span class="sd">    verbose : int, bool, optional</span>
+<span class="sd">        If `verbose` is greater than `level` prints `text`. If is True forces</span>
+<span class="sd">        the print of `text`. Defaults to 0.</span>
+<span class="sd">    level : int, optional</span>
+<span class="sd">        Configures the print level of the verbosity. Default level is 1.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="p">(</span><span class="n">level</span> <span class="k">if</span> <span class="p">(</span><span class="mi">0</span> <span class="k">if</span> <span class="n">verbose</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">verbose</span><span class="p">)</span> <span class="ow">is</span> <span class="kc">True</span> <span class="k">else</span> <span class="n">verbose</span><span class="p">)</span> <span class="o">&gt;=</span> <span class="n">level</span><span class="p">:</span>
+        <span class="nb">print</span><span class="p">(</span><span class="n">text</span><span class="p">,</span><span class="n">end</span><span class="o">=</span><span class="n">end</span><span class="p">)</span></div>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">plot_spectra_ax</span><span class="p">(</span><span class="n">ax</span><span class="p">,</span> <span class="n">wave_list</span><span class="p">,</span> <span class="n">spectra_list</span><span class="p">,</span> <span class="n">title</span><span class="o">=</span><span class="s1">''</span><span class="p">,</span> <span class="n">labels_list</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span>
+                    <span class="n">color</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">cmap</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">ylim</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">xlim</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">alpha</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">lw</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">"""</span>
+<span class="sd">    Print spectra provided by `wave_list` and `spectra_list`.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    ax : matplotlib.axis</span>
+<span class="sd">        Axis to plot spectra.</span>
+<span class="sd">    wave_list : list</span>
+<span class="sd">        List of `spectra_list` wavelengths.</span>
+<span class="sd">    spectra_list : list</span>
+<span class="sd">        List of spectra.</span>
+<span class="sd">    title: str, optional</span>
+<span class="sd">        Title to the axis. Default value is ''.</span>
+<span class="sd">    labels_list : list or None</span>
+<span class="sd">        List of labels, if None no labels are shown.</span>
+<span class="sd">    color: str, list or None</span>
+<span class="sd">        A color, a list of colors or None. If None automatically generates the colors</span>
+<span class="sd">        for `spectra_list` by using the `cmap` colormap.</span>
+<span class="sd">    cmap: str</span>
+<span class="sd">        The colormap to generate the colors for spectra if `color` is None.</span>
+<span class="sd">        Default colormap is viridis.</span>
+<span class="sd">    xlim: list or None</span>
+<span class="sd">        Plot boudaries of the x-axis. Default value is None (i.e., define automatically the</span>
+<span class="sd">        x-limits).</span>
+<span class="sd">    ylim: list or None</span>
+<span class="sd">        Plot boudaries of the y-axis. Default value is None (i.e., define automatically the</span>
+<span class="sd">        y-limits).</span>
+<span class="sd">    alpha: float, list or None</span>
+<span class="sd">        An alpha, a list of alphas or None. If None automatically uses alpha=1.</span>
+<span class="sd">    lw: float, list or None</span>
+<span class="sd">        A line width (lw), a list of lw or None. If None automatically uses defaul matplotlib lw.</span>
+<span class="sd">    """</span>
+    <span class="k">if</span> <span class="s1">'seaborn'</span> <span class="ow">not</span> <span class="ow">in</span> <span class="n">sys</span><span class="o">.</span><span class="n">modules</span><span class="p">:</span>
+        <span class="kn">import</span><span class="w"> </span><span class="nn">seaborn</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">sns</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">sns</span> <span class="o">=</span> <span class="n">sys</span><span class="o">.</span><span class="n">modules</span><span class="p">[</span><span class="s1">'seaborn'</span><span class="p">]</span>
+
+    <span class="n">N_wave</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">wave_list</span><span class="p">)</span>
+    <span class="n">N_spec</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">spectra_list</span><span class="p">)</span>
+    <span class="k">if</span> <span class="p">(</span><span class="n">N_spec</span> <span class="o">&gt;</span> <span class="mi">1</span><span class="p">)</span> <span class="ow">and</span> <span class="p">(</span><span class="n">N_wave</span> <span class="o">!=</span> <span class="n">N_spec</span><span class="p">):</span>
+        <span class="n">wave_list</span> <span class="o">=</span> <span class="p">[</span><span class="n">wave_list</span><span class="p">[</span><span class="mi">0</span><span class="p">]]</span><span class="o">*</span><span class="n">N_spec</span>
+    <span class="n">ax</span><span class="o">.</span><span class="n">set_title</span><span class="p">(</span><span class="n">title</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">alpha</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">alpha</span> <span class="o">=</span> <span class="p">[</span><span class="mi">1</span><span class="p">]</span><span class="o">*</span><span class="n">N_spec</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">alpha</span><span class="p">,</span> <span class="nb">list</span><span class="p">):</span>
+        <span class="n">alpha</span> <span class="o">=</span> <span class="p">[</span><span class="n">alpha</span><span class="p">]</span><span class="o">*</span><span class="n">N_spec</span>
+    <span class="n">alpha_list</span> <span class="o">=</span> <span class="n">alpha</span>
+    <span class="k">if</span> <span class="n">lw</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">lw</span> <span class="o">=</span> <span class="p">[</span><span class="mi">1</span><span class="p">]</span><span class="o">*</span><span class="n">N_spec</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">lw</span><span class="p">,</span> <span class="nb">list</span><span class="p">):</span>
+        <span class="n">lw</span> <span class="o">=</span> <span class="p">[</span><span class="n">lw</span><span class="p">]</span><span class="o">*</span><span class="n">N_spec</span>
+    <span class="n">lw_list</span> <span class="o">=</span> <span class="n">lw</span>
+    <span class="k">if</span> <span class="n">color</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="c1"># cm = plt.cm.get_cmap(cmap if cmap is not None else "colorblind")</span>
+        <span class="c1"># colors_list = [cm(i/N_spec) for i in range(N_spec)]</span>
+        <span class="n">colors_list</span> <span class="o">=</span> <span class="n">sns</span><span class="o">.</span><span class="n">color_palette</span><span class="p">(</span><span class="n">cmap</span> <span class="k">if</span> <span class="n">cmap</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="k">else</span> <span class="s2">"colorblind"</span><span class="p">,</span> <span class="n">n_colors</span><span class="o">=</span><span class="n">N_spec</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">color</span><span class="p">,</span> <span class="nb">str</span><span class="p">):</span>
+            <span class="n">colors_list</span> <span class="o">=</span> <span class="p">[</span><span class="n">color</span><span class="p">]</span><span class="o">*</span><span class="n">N_spec</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="k">if</span> <span class="nb">len</span><span class="p">(</span><span class="n">color</span><span class="p">)</span> <span class="o">&lt;</span> <span class="n">N_spec</span><span class="p">:</span>
+                <span class="n">colors_list</span> <span class="o">=</span> <span class="p">[</span><span class="n">color</span><span class="p">[</span><span class="mi">0</span><span class="p">]]</span><span class="o">*</span><span class="n">N_spec</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">colors_list</span> <span class="o">=</span> <span class="n">color</span>
+    <span class="n">legend</span> <span class="o">=</span> <span class="kc">True</span>
+    <span class="k">if</span> <span class="n">labels_list</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">legend</span> <span class="o">=</span> <span class="kc">False</span>
+        <span class="n">labels_list</span> <span class="o">=</span> <span class="p">[</span><span class="s1">''</span><span class="p">]</span><span class="o">*</span><span class="n">N_spec</span>
+    <span class="k">for</span> <span class="n">w</span><span class="p">,</span> <span class="n">f</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">l</span><span class="p">,</span> <span class="n">a</span><span class="p">,</span> <span class="n">lw</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">wave_list</span><span class="p">,</span> <span class="n">spectra_list</span><span class="p">,</span> <span class="n">colors_list</span><span class="p">,</span> <span class="n">labels_list</span><span class="p">,</span> <span class="n">alpha_list</span><span class="p">,</span> <span class="n">lw_list</span><span class="p">):</span>
+        <span class="n">ax</span><span class="o">.</span><span class="n">plot</span><span class="p">(</span><span class="n">w</span><span class="p">,</span> <span class="n">f</span><span class="p">,</span> <span class="n">color</span><span class="o">=</span><span class="n">c</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="n">l</span><span class="p">,</span> <span class="n">alpha</span><span class="o">=</span><span class="n">a</span><span class="p">,</span> <span class="n">lw</span><span class="o">=</span><span class="n">lw</span><span class="p">)</span>
+    <span class="c1"># it is very expensive in time to call `ax.legend` if no label is set.</span>
+    <span class="k">if</span> <span class="n">legend</span><span class="p">:</span>
+        <span class="n">ax</span><span class="o">.</span><span class="n">legend</span><span class="p">(</span><span class="n">loc</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span> <span class="n">frameon</span><span class="o">=</span><span class="kc">False</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">xlim</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">ax</span><span class="o">.</span><span class="n">set_xlim</span><span class="p">(</span><span class="n">xlim</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">ylim</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">ax</span><span class="o">.</span><span class="n">set_ylim</span><span class="p">(</span><span class="n">ylim</span><span class="p">)</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">get_data_from_fits</span><span class="p">(</span><span class="n">filename</span><span class="p">,</span> <span class="n">extension</span><span class="o">=</span><span class="mi">0</span><span class="p">,</span> <span class="n">header</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">return_n_extensions</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">""" Retrieve the data from the HDU `extension` in a FITS file.</span>
+<span class="sd">    If `header` is True, also, retrieves the header from the HDU</span>
+<span class="sd">    `extension`.</span>
+<span class="sd">    if `filename` is not a existent file or `astropy.io.fits.open(filename)`</span>
+<span class="sd">    raises an `OSError`, returns the `filename`. if header is True,</span>
+<span class="sd">    returns None.</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    filename: str</span>
+<span class="sd">        FITS file name.</span>
+
+<span class="sd">    extension: int</span>
+<span class="sd">        The retrieved HDU extension. Default is 0.</span>
+
+<span class="sd">    header: bool or None</span>
+<span class="sd">        Also retrieves the HDU `extension` header.</span>
+
+<span class="sd">    return_n_extensions: bool or None</span>
+<span class="sd">        Also returns the number of `extensions` of the FITS file.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    array like:</span>
+<span class="sd">        The data from HDU `extension`.</span>
+
+<span class="sd">    astropy.io.fits.header.Header:</span>
+<span class="sd">        If `header` is True also returns the header from HDU `extension`.</span>
+
+<span class="sd">    int:</span>
+<span class="sd">        If `return_n_extensions` is True also returns the number of extensions.</span>
+<span class="sd">    """</span>
+    <span class="n">data</span> <span class="o">=</span> <span class="n">filename</span>
+    <span class="n">h</span> <span class="o">=</span> <span class="kc">None</span>
+    <span class="n">n_ext</span> <span class="o">=</span> <span class="mi">0</span>
+    <span class="k">if</span> <span class="n">filename</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span> <span class="ow">and</span> <span class="n">os</span><span class="o">.</span><span class="n">path</span><span class="o">.</span><span class="n">isfile</span><span class="p">(</span><span class="n">filename</span><span class="p">):</span>
+        <span class="k">try</span><span class="p">:</span>
+            <span class="k">with</span> <span class="n">fits</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="n">filename</span><span class="p">)</span> <span class="k">as</span> <span class="n">t</span><span class="p">:</span>
+                <span class="n">hdu</span> <span class="o">=</span> <span class="n">t</span><span class="p">[</span><span class="n">extension</span><span class="p">]</span>
+                <span class="n">hdu</span><span class="o">.</span><span class="n">verify</span><span class="p">(</span><span class="s1">'silentfix'</span><span class="p">)</span>
+                <span class="n">data</span> <span class="o">=</span> <span class="n">copy</span><span class="p">(</span><span class="n">hdu</span><span class="o">.</span><span class="n">data</span><span class="p">)</span>
+                <span class="n">h</span> <span class="o">=</span> <span class="n">copy</span><span class="p">(</span><span class="n">hdu</span><span class="o">.</span><span class="n">header</span><span class="p">)</span>
+                <span class="n">n_ext</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">t</span><span class="p">)</span>
+        <span class="k">except</span> <span class="ne">OSError</span><span class="p">:</span>
+            <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s1">'</span><span class="si">{</span><span class="n">sys</span><span class="o">.</span><span class="n">argv</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">}</span><span class="s1">: </span><span class="si">{</span><span class="n">filename</span><span class="si">}</span><span class="s1">: not a valid FITS file.'</span><span class="p">)</span>
+            <span class="k">pass</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s1">'</span><span class="si">{</span><span class="n">sys</span><span class="o">.</span><span class="n">argv</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="si">}</span><span class="s1">: </span><span class="si">{</span><span class="n">filename</span><span class="si">}</span><span class="s1">: not a valid file. Returning the input value.'</span><span class="p">)</span>
+    <span class="k">if</span> <span class="n">header</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">return_n_extensions</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">data</span><span class="p">,</span> <span class="n">h</span><span class="p">,</span> <span class="n">n_ext</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">data</span><span class="p">,</span> <span class="n">h</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="k">if</span> <span class="n">return_n_extensions</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">data</span><span class="p">,</span> <span class="n">n_ext</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="k">return</span> <span class="n">data</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">get_wave_from_header</span><span class="p">(</span><span class="n">header</span><span class="p">,</span> <span class="n">wave_axis</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+<span class="w">    </span><span class="sd">'''</span>
+<span class="sd">    Generates a wavelength array using `header`, a :class:`astropy.io.fits.header.Header`</span>
+<span class="sd">    instance, at axis `wave_axis`.</span>
+
+<span class="sd">    wavelengths = CRVAL + CDELT*([0, 1, ..., NAXIS] + 1 - CRPIX)</span>
+
+<span class="sd">    Parameters</span>
+<span class="sd">    ----------</span>
+<span class="sd">    header : :class:`astropy.io.fits.header.Header`</span>
+<span class="sd">        FITS header with spectral data.</span>
+
+<span class="sd">    wave_axis : int, optional</span>
+<span class="sd">        The axis where the wavelength information is stored in `header`,</span>
+<span class="sd">        (CRVAL, CDELT, NAXIS, CRPIX).</span>
+<span class="sd">        Defaults to 1.</span>
+
+<span class="sd">    Returns</span>
+<span class="sd">    -------</span>
+<span class="sd">    array like</span>
+<span class="sd">        Wavelengths array.</span>
+
+<span class="sd">        wavelengths = CRVAL + CDELT*([0, 1, ..., NAXIS] + 1 - CRPIX)</span>
+<span class="sd">    '''</span>
+    <span class="k">if</span> <span class="n">wave_axis</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">wave_axis</span> <span class="o">=</span> <span class="mi">1</span>
+    <span class="n">h</span> <span class="o">=</span> <span class="n">header</span>
+    <span class="n">crval</span> <span class="o">=</span> <span class="n">h</span><span class="p">[</span><span class="sa">f</span><span class="s1">'CRVAL</span><span class="si">{</span><span class="n">wave_axis</span><span class="si">}</span><span class="s1">'</span><span class="p">]</span>
+    <span class="n">cdelt</span> <span class="o">=</span> <span class="n">h</span><span class="p">[</span><span class="sa">f</span><span class="s1">'CDELT</span><span class="si">{</span><span class="n">wave_axis</span><span class="si">}</span><span class="s1">'</span><span class="p">]</span>
+    <span class="n">naxis</span> <span class="o">=</span> <span class="n">h</span><span class="p">[</span><span class="sa">f</span><span class="s1">'NAXIS</span><span class="si">{</span><span class="n">wave_axis</span><span class="si">}</span><span class="s1">'</span><span class="p">]</span>
+    <span class="n">crpix</span> <span class="o">=</span> <span class="n">h</span><span class="p">[</span><span class="sa">f</span><span class="s1">'CRPIX</span><span class="si">{</span><span class="n">wave_axis</span><span class="si">}</span><span class="s1">'</span><span class="p">]</span>
+    <span class="k">if</span> <span class="ow">not</span> <span class="n">cdelt</span><span class="p">:</span>
+        <span class="n">cdelt</span> <span class="o">=</span> <span class="mi">1</span>
+    <span class="k">return</span> <span class="n">crval</span> <span class="o">+</span> <span class="n">cdelt</span><span class="o">*</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="n">naxis</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span> <span class="o">-</span> <span class="n">crpix</span><span class="p">)</span>
+
+<div class="viewcode-block" id="array_to_fits">
+<a class="viewcode-back" href="../../../../api.html#lvmdap.dap_core.array_to_fits">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">array_to_fits</span><span class="p">(</span><span class="n">filename</span><span class="p">,</span> <span class="n">arr</span><span class="p">,</span> <span class="n">new_card</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">header</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">overwrite</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">sort_dict_header</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
+    <span class="n">hdul</span> <span class="o">=</span> <span class="n">fits</span><span class="o">.</span><span class="n">HDUList</span><span class="p">()</span>
+    <span class="k">if</span> <span class="n">new_card</span><span class="p">:</span>
+        <span class="n">hdul</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">fits</span><span class="o">.</span><span class="n">PrimaryHDU</span><span class="p">())</span>
+        <span class="n">hdul</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">fits</span><span class="o">.</span><span class="n">ImageHDU</span><span class="p">(</span><span class="n">data</span><span class="o">=</span><span class="n">arr</span><span class="p">))</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">hdul</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">fits</span><span class="o">.</span><span class="n">PrimaryHDU</span><span class="p">(</span><span class="n">arr</span><span class="p">))</span>
+    <span class="n">hdu</span> <span class="o">=</span> <span class="n">hdul</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="c1"># XXX version should be a global parameter</span>
+    <span class="k">if</span> <span class="n">header</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">header</span><span class="p">,</span> <span class="nb">dict</span><span class="p">):</span>
+            <span class="k">if</span> <span class="n">sort_dict_header</span><span class="p">:</span>
+                <span class="n">header</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">header</span><span class="o">.</span><span class="n">items</span><span class="p">()))</span>
+            <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">header</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+                <span class="n">hdu</span><span class="o">.</span><span class="n">header</span><span class="o">.</span><span class="n">set</span><span class="p">(</span><span class="n">k</span><span class="p">,</span> <span class="n">value</span><span class="o">=</span><span class="n">v</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">hdu</span><span class="o">.</span><span class="n">header</span> <span class="o">=</span> <span class="n">header</span>
+    <span class="n">hdu</span><span class="o">.</span><span class="n">header</span><span class="o">.</span><span class="n">set</span><span class="p">(</span><span class="s1">'PIPELINE'</span><span class="p">,</span> <span class="n">value</span><span class="o">=</span><span class="n">__version__</span><span class="p">)</span>
+    <span class="n">now</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">time</span><span class="p">()</span>
+    <span class="n">dt_now</span> <span class="o">=</span> <span class="n">datetime</span><span class="o">.</span><span class="n">fromtimestamp</span><span class="p">(</span><span class="n">now</span><span class="p">)</span>
+    <span class="n">hdu</span><span class="o">.</span><span class="n">header</span><span class="o">.</span><span class="n">set</span><span class="p">(</span><span class="s1">'UNIXTIME'</span><span class="p">,</span> <span class="n">value</span><span class="o">=</span><span class="nb">int</span><span class="p">(</span><span class="n">now</span><span class="p">),</span> <span class="n">comment</span><span class="o">=</span><span class="sa">f</span><span class="s1">'</span><span class="si">{</span><span class="n">dt_now</span><span class="si">}</span><span class="s1">'</span><span class="p">)</span>
+    <span class="n">hdul</span><span class="o">.</span><span class="n">writeto</span><span class="p">(</span><span class="n">filename</span><span class="p">,</span> <span class="n">overwrite</span><span class="o">=</span><span class="n">overwrite</span><span class="p">)</span></div>
+
+
+<div class="viewcode-block" id="array_to_hdu">
+<a class="viewcode-back" href="../../../../api.html#lvmdap.dap_core.array_to_hdu">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">array_to_hdu</span><span class="p">(</span><span class="n">label</span><span class="p">,</span> <span class="n">arr</span><span class="p">,</span> <span class="n">new_card</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">header</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">overwrite</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">sort_dict_header</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
+    <span class="n">hdul</span> <span class="o">=</span> <span class="n">fits</span><span class="o">.</span><span class="n">HDUList</span><span class="p">()</span>
+    <span class="k">if</span> <span class="n">new_card</span><span class="p">:</span>
+        <span class="n">hdul</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">fits</span><span class="o">.</span><span class="n">PrimaryHDU</span><span class="p">())</span>
+        <span class="n">hdul</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">fits</span><span class="o">.</span><span class="n">ImageHDU</span><span class="p">(</span><span class="n">data</span><span class="o">=</span><span class="n">arr</span><span class="p">))</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">hdul</span><span class="o">.</span><span class="n">append</span><span class="p">(</span><span class="n">fits</span><span class="o">.</span><span class="n">PrimaryHDU</span><span class="p">(</span><span class="n">arr</span><span class="p">))</span>
+    <span class="n">hdu</span> <span class="o">=</span> <span class="n">hdul</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="c1"># XXX version should be a global parameter</span>
+    <span class="k">if</span> <span class="n">header</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">header</span><span class="p">,</span> <span class="nb">dict</span><span class="p">):</span>
+            <span class="k">if</span> <span class="n">sort_dict_header</span><span class="p">:</span>
+                <span class="n">header</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="nb">sorted</span><span class="p">(</span><span class="n">header</span><span class="o">.</span><span class="n">items</span><span class="p">()))</span>
+            <span class="k">for</span> <span class="n">k</span><span class="p">,</span> <span class="n">v</span> <span class="ow">in</span> <span class="n">header</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+                <span class="n">hdu</span><span class="o">.</span><span class="n">header</span><span class="o">.</span><span class="n">set</span><span class="p">(</span><span class="n">k</span><span class="p">,</span> <span class="n">value</span><span class="o">=</span><span class="n">v</span><span class="p">)</span>
+        <span class="k">else</span><span class="p">:</span>
+            <span class="n">hdu</span><span class="o">.</span><span class="n">header</span> <span class="o">=</span> <span class="n">header</span>
+    <span class="n">hdu</span><span class="o">.</span><span class="n">header</span><span class="o">.</span><span class="n">set</span><span class="p">(</span><span class="s1">'PIPELINE'</span><span class="p">,</span> <span class="n">value</span><span class="o">=</span><span class="n">__version__</span><span class="p">)</span>
+    <span class="n">hdu</span><span class="o">.</span><span class="n">header</span><span class="o">.</span><span class="n">set</span><span class="p">(</span><span class="s1">'LABEL'</span><span class="p">,</span> <span class="n">value</span><span class="o">=</span><span class="n">label</span><span class="p">)</span>
+    <span class="n">now</span> <span class="o">=</span> <span class="n">time</span><span class="o">.</span><span class="n">time</span><span class="p">()</span>
+    <span class="n">dt_now</span> <span class="o">=</span> <span class="n">datetime</span><span class="o">.</span><span class="n">fromtimestamp</span><span class="p">(</span><span class="n">now</span><span class="p">)</span>
+    <span class="n">hdu</span><span class="o">.</span><span class="n">header</span><span class="o">.</span><span class="n">set</span><span class="p">(</span><span class="s1">'UNIXTIME'</span><span class="p">,</span> <span class="n">value</span><span class="o">=</span><span class="nb">int</span><span class="p">(</span><span class="n">now</span><span class="p">),</span> <span class="n">comment</span><span class="o">=</span><span class="sa">f</span><span class="s1">'</span><span class="si">{</span><span class="n">dt_now</span><span class="si">}</span><span class="s1">'</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">hdul</span></div>
+
+ 
+<span class="k">def</span><span class="w"> </span><span class="nf">call_cmnd</span><span class="p">(</span><span class="n">cmnd</span><span class="p">,</span> <span class="n">logfile</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">verbose</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">logfilemode</span><span class="o">=</span><span class="s1">'a'</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+    <span class="n">close</span> <span class="o">=</span> <span class="kc">False</span>
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">logfile</span><span class="p">,</span> <span class="nb">str</span><span class="p">):</span>
+        <span class="n">close</span> <span class="o">=</span> <span class="kc">True</span>
+        <span class="n">lfd</span> <span class="o">=</span> <span class="nb">open</span><span class="p">(</span><span class="n">logfile</span><span class="p">,</span> <span class="n">mode</span><span class="o">=</span><span class="n">logfilemode</span><span class="p">)</span>
+    <span class="k">elif</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">logfile</span><span class="p">,</span> <span class="n">io</span><span class="o">.</span><span class="n">TextIOWrapper</span><span class="p">):</span>
+        <span class="n">lfd</span> <span class="o">=</span> <span class="n">logfile</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="n">lfd</span> <span class="o">=</span> <span class="n">sys</span><span class="o">.</span><span class="n">stdout</span>
+    <span class="k">if</span> <span class="n">verbose</span><span class="p">:</span>
+        <span class="nb">print</span><span class="p">(</span><span class="n">cmnd</span><span class="p">,</span> <span class="n">file</span><span class="o">=</span><span class="n">lfd</span><span class="p">)</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">output</span> <span class="o">=</span> <span class="n">subprocess</span><span class="o">.</span><span class="n">check_output</span><span class="p">(</span><span class="n">cmnd</span><span class="p">,</span> <span class="n">stderr</span><span class="o">=</span><span class="n">subprocess</span><span class="o">.</span><span class="n">STDOUT</span><span class="p">,</span>
+                                         <span class="n">shell</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">timeout</span><span class="o">=</span><span class="n">timeout</span><span class="p">,</span> <span class="n">universal_newlines</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="k">except</span> <span class="n">subprocess</span><span class="o">.</span><span class="n">CalledProcessError</span> <span class="k">as</span> <span class="n">exc</span><span class="p">:</span>
+        <span class="nb">print</span><span class="p">(</span><span class="s2">"Status : FAIL"</span><span class="p">,</span> <span class="n">exc</span><span class="o">.</span><span class="n">returncode</span><span class="p">,</span> <span class="n">exc</span><span class="o">.</span><span class="n">output</span><span class="p">,</span> <span class="n">file</span><span class="o">=</span><span class="n">lfd</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="nb">print</span><span class="p">(</span><span class="s2">"Output: </span><span class="se">\n</span><span class="si">{}</span><span class="se">\n</span><span class="s2">"</span><span class="o">.</span><span class="n">format</span><span class="p">(</span><span class="n">output</span><span class="p">),</span> <span class="n">file</span><span class="o">=</span><span class="n">lfd</span><span class="p">)</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">print_done</span><span class="p">(</span><span class="n">time_ini</span><span class="p">,</span> <span class="n">message</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+    <span class="n">message</span> <span class="o">=</span> <span class="s1">'DONE!'</span> <span class="k">if</span> <span class="n">message</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">message</span>
+    <span class="n">time_end</span> <span class="o">=</span> <span class="n">print_time</span><span class="p">(</span><span class="n">print_seed</span><span class="o">=</span><span class="kc">False</span><span class="p">,</span> <span class="n">get_time_only</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="n">time_spent</span> <span class="o">=</span> <span class="n">time_end</span> <span class="o">-</span> <span class="n">time_ini</span>
+    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s1">'# </span><span class="si">{</span><span class="n">message</span><span class="si">}</span><span class="s1"> - time spent: </span><span class="si">{</span><span class="n">time_spent</span><span class="si">}</span><span class="s1"> s</span><span class="se">\n</span><span class="s1">####</span><span class="se">\n</span><span class="s1">'</span><span class="p">,</span> <span class="n">flush</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">print_block_init</span><span class="p">(</span><span class="n">message</span><span class="p">,</span> <span class="n">print_seed</span><span class="o">=</span><span class="kc">False</span><span class="p">):</span>
+    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s1">'####</span><span class="se">\n</span><span class="s1"># </span><span class="si">{</span><span class="n">message</span><span class="si">}</span><span class="se">\n</span><span class="s1">#'</span><span class="p">,</span> <span class="n">flush</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="k">return</span> <span class="n">print_time</span><span class="p">(</span><span class="n">print_seed</span><span class="o">=</span><span class="n">print_seed</span><span class="p">)</span>
+
+<div class="viewcode-block" id="write_img_header">
+<a class="viewcode-back" href="../../../../api.html#lvmdap.dap_core.write_img_header">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">write_img_header</span><span class="p">(</span><span class="n">input_fits</span><span class="p">,</span> <span class="n">keyword</span><span class="p">,</span> <span class="n">value</span><span class="p">,</span>
+                     <span class="n">comment</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">before</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">after</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">output</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">overwrite</span><span class="o">=</span><span class="kc">True</span><span class="p">):</span>
+    <span class="k">if</span> <span class="n">output</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="n">output</span> <span class="o">=</span> <span class="n">input_fits</span>
+        <span class="n">overwrite</span> <span class="o">=</span> <span class="kc">True</span>
+    <span class="n">t</span><span class="p">,</span> <span class="n">h</span> <span class="o">=</span> <span class="n">get_data_from_fits</span><span class="p">(</span><span class="n">input_fits</span><span class="p">,</span> <span class="n">header</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+    <span class="k">if</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">keyword</span><span class="p">,</span> <span class="nb">list</span><span class="p">):</span>
+        <span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="n">k</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">keyword</span><span class="p">):</span>
+            <span class="k">if</span> <span class="n">value</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">v</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">v</span> <span class="o">=</span> <span class="n">value</span> <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">value</span><span class="p">,</span> <span class="nb">list</span><span class="p">)</span> <span class="k">else</span> <span class="n">value</span><span class="p">[</span><span class="n">i</span><span class="p">]</span>
+            <span class="k">if</span> <span class="n">comment</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">c</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">c</span> <span class="o">=</span> <span class="n">comment</span> <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">comment</span><span class="p">,</span> <span class="nb">list</span><span class="p">)</span> <span class="k">else</span> <span class="n">comment</span><span class="p">[</span><span class="n">i</span><span class="p">]</span>
+            <span class="k">if</span> <span class="n">before</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">b</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">b</span> <span class="o">=</span> <span class="n">before</span> <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">before</span><span class="p">,</span> <span class="nb">list</span><span class="p">)</span> <span class="k">else</span> <span class="n">before</span><span class="p">[</span><span class="n">i</span><span class="p">]</span>
+            <span class="k">if</span> <span class="n">after</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+                <span class="n">a</span> <span class="o">=</span> <span class="kc">None</span>
+            <span class="k">else</span><span class="p">:</span>
+                <span class="n">a</span> <span class="o">=</span> <span class="n">after</span> <span class="k">if</span> <span class="ow">not</span> <span class="nb">isinstance</span><span class="p">(</span><span class="n">after</span><span class="p">,</span> <span class="nb">list</span><span class="p">)</span> <span class="k">else</span> <span class="n">after</span><span class="p">[</span><span class="n">i</span><span class="p">]</span>
+            <span class="n">h</span><span class="o">.</span><span class="n">set</span><span class="p">(</span><span class="n">k</span><span class="p">,</span> <span class="n">value</span><span class="o">=</span><span class="n">v</span><span class="p">,</span> <span class="n">comment</span><span class="o">=</span><span class="n">c</span><span class="p">,</span> <span class="n">before</span><span class="o">=</span><span class="n">b</span><span class="p">,</span> <span class="n">after</span><span class="o">=</span><span class="n">a</span><span class="p">)</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="c1"># set new value to header</span>
+        <span class="n">h</span><span class="o">.</span><span class="n">set</span><span class="p">(</span><span class="n">keyword</span><span class="p">,</span> <span class="n">value</span><span class="o">=</span><span class="n">value</span><span class="p">,</span> <span class="n">comment</span><span class="o">=</span><span class="n">comment</span><span class="p">,</span> <span class="n">before</span><span class="o">=</span><span class="n">before</span><span class="p">,</span> <span class="n">after</span><span class="o">=</span><span class="n">after</span><span class="p">)</span>
+    <span class="n">array_to_fits</span><span class="p">(</span><span class="n">output</span><span class="p">,</span> <span class="n">t</span><span class="p">,</span> <span class="n">header</span><span class="o">=</span><span class="n">h</span><span class="p">,</span> <span class="n">overwrite</span><span class="o">=</span><span class="n">overwrite</span><span class="p">)</span></div>
+
+
+<div class="viewcode-block" id="create_emission_lines_mask_file_from_list">
+<a class="viewcode-back" href="../../../../api.html#lvmdap.dap_core.create_emission_lines_mask_file_from_list">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">create_emission_lines_mask_file_from_list</span><span class="p">(</span><span class="n">wave_list</span><span class="p">,</span> <span class="n">eline_half_range</span><span class="o">=</span><span class="mi">16</span><span class="p">,</span> <span class="n">output_path</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+    <span class="n">output_path</span> <span class="o">=</span> <span class="n">getcwd</span><span class="p">()</span> <span class="k">if</span> <span class="n">output_path</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">abspath</span><span class="p">(</span><span class="n">output_path</span><span class="p">)</span>
+    <span class="n">np</span><span class="o">.</span><span class="n">savetxt</span><span class="p">(</span><span class="n">join</span><span class="p">(</span><span class="n">output_path</span><span class="p">,</span> <span class="p">(</span><span class="s1">'autodetect.mask_elines.txt'</span> <span class="k">if</span> <span class="n">label</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="sa">f</span><span class="s1">'</span><span class="si">{</span><span class="n">label</span><span class="si">}</span><span class="s1">.autodetect.mask_elines.txt'</span><span class="p">)),</span>
+               <span class="p">[[</span><span class="nb">int</span><span class="p">(</span><span class="n">wave_peak</span><span class="o">-</span><span class="n">eline_half_range</span><span class="p">),</span> <span class="nb">int</span><span class="p">(</span><span class="n">wave_peak</span><span class="o">+</span><span class="n">eline_half_range</span><span class="p">)]</span> <span class="k">for</span> <span class="n">wave_peak</span> <span class="ow">in</span> <span class="n">wave_list</span><span class="p">],</span>
+               <span class="n">fmt</span><span class="o">=</span><span class="s1">'</span><span class="si">%5d</span><span class="s1">'</span><span class="p">)</span></div>
+
+
+<div class="viewcode-block" id="create_emission_lines_file_from_list">
+<a class="viewcode-back" href="../../../../api.html#lvmdap.dap_core.create_emission_lines_file_from_list">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">create_emission_lines_file_from_list</span><span class="p">(</span><span class="n">wave_list</span><span class="p">,</span> <span class="n">output_path</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+    <span class="n">output_path</span> <span class="o">=</span> <span class="n">getcwd</span><span class="p">()</span> <span class="k">if</span> <span class="n">output_path</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">abspath</span><span class="p">(</span><span class="n">output_path</span><span class="p">)</span>
+    <span class="n">np</span><span class="o">.</span><span class="n">savetxt</span><span class="p">(</span><span class="n">join</span><span class="p">(</span><span class="n">output_path</span><span class="p">,</span> <span class="p">(</span><span class="s1">'autodetect.emission_lines.txt'</span> <span class="k">if</span> <span class="n">label</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="sa">f</span><span class="s1">'</span><span class="si">{</span><span class="n">label</span><span class="si">}</span><span class="s1">.autodetect.emission_lines.txt'</span><span class="p">)),</span> <span class="n">wave_list</span><span class="p">,</span> <span class="n">fmt</span><span class="o">=</span><span class="s1">'</span><span class="si">%5.2f</span><span class="s1">'</span><span class="p">)</span></div>
+
+
+<div class="viewcode-block" id="create_ConfigAutoSSP_from_lists">
+<a class="viewcode-back" href="../../../../api.html#lvmdap.dap_core.create_ConfigAutoSSP_from_lists">[docs]</a>
+<span class="k">def</span><span class="w"> </span><span class="nf">create_ConfigAutoSSP_from_lists</span><span class="p">(</span><span class="n">list_chunks</span><span class="p">,</span> <span class="n">list_systems_config</span><span class="p">,</span> <span class="n">output_path</span><span class="o">=</span><span class="kc">None</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="kc">None</span><span class="p">):</span>
+    <span class="c1"># TODO: ConfigAutoSSP should be created dynamically (pyFIT3D/common/auto_ssp_tools.py)</span>
+    <span class="c1">#       This function should return the list of wavelengths and generated</span>
+    <span class="c1">#       config filenames to the new function.</span>
+    <span class="n">output_path</span> <span class="o">=</span> <span class="n">getcwd</span><span class="p">()</span> <span class="k">if</span> <span class="n">output_path</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="n">abspath</span><span class="p">(</span><span class="n">output_path</span><span class="p">)</span>
+    <span class="n">ConfigAutoSSP_filename</span> <span class="o">=</span> <span class="n">join</span><span class="p">(</span><span class="n">output_path</span><span class="p">,</span> <span class="p">(</span><span class="s1">'autodetect.auto_ssp_several.config'</span> <span class="k">if</span> <span class="n">label</span> <span class="ow">is</span> <span class="kc">None</span> <span class="k">else</span> <span class="sa">f</span><span class="s1">'</span><span class="si">{</span><span class="n">label</span><span class="si">}</span><span class="s1">.autodetect.auto_ssp_several.config'</span><span class="p">))</span>
+    <span class="n">n_systems</span> <span class="o">=</span> <span class="nb">len</span><span class="p">(</span><span class="n">list_systems_config</span><span class="p">)</span>
+    <span class="n">eml_systems_lines</span> <span class="o">=</span> <span class="p">[</span><span class="sa">f</span><span class="s1">'</span><span class="si">{</span><span class="n">chunk</span><span class="si">}</span><span class="s1"> none </span><span class="si">{</span><span class="n">config_filename</span><span class="si">}</span><span class="s1"> </span><span class="si">{</span><span class="n">__n_models_params__</span><span class="si">}</span><span class="s1"> none 20 1950</span><span class="se">\n</span><span class="s1">'</span> <span class="k">for</span> <span class="n">chunk</span><span class="p">,</span> <span class="n">config_filename</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">list_chunks</span><span class="p">,</span> <span class="n">list_systems_config</span><span class="p">)]</span>
+    <span class="k">with</span> <span class="nb">open</span><span class="p">(</span><span class="n">ConfigAutoSSP_filename</span><span class="p">,</span> <span class="s1">'w'</span><span class="p">)</span> <span class="k">as</span> <span class="n">ConfigAutoSSP_file</span><span class="p">:</span>
+        <span class="n">ConfigAutoSSP_file</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="s1">'0.017 0.002 0.0001 0.027 10 100 0.1 0.5 3800 5500</span><span class="se">\n</span><span class="s1">'</span><span class="p">)</span>
+        <span class="n">ConfigAutoSSP_file</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="s1">'3.2  0.0    1.9    6.5</span><span class="se">\n</span><span class="s1">'</span><span class="p">)</span>
+        <span class="n">ConfigAutoSSP_file</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="s1">'0.4  0.1    0.0   2.5</span><span class="se">\n</span><span class="s1">'</span><span class="p">)</span>
+        <span class="n">ConfigAutoSSP_file</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="sa">f</span><span class="s1">'</span><span class="si">{</span><span class="n">n_systems</span><span class="si">}</span><span class="se">\n</span><span class="s1">'</span><span class="p">)</span>
+        <span class="n">ConfigAutoSSP_file</span><span class="o">.</span><span class="n">writelines</span><span class="p">(</span><span class="n">eml_systems_lines</span><span class="p">)</span>
+        <span class="n">ConfigAutoSSP_file</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="s1">'0.0001  1 0.00</span><span class="se">\n</span><span class="s1">'</span><span class="p">)</span>
+        <span class="n">ConfigAutoSSP_file</span><span class="o">.</span><span class="n">write</span><span class="p">(</span><span class="s1">'6588 6760</span><span class="se">\n</span><span class="s1">'</span><span class="p">)</span></div>
+
+</pre></div>
+
+	  </div>
+	</div>
+      </div>
+      
+      
+      <footer>
+  
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>
+      &copy; Copyright 2023–2026, Sebastián F. Sánchez and the SDSS-V LVM Collaboration.
+    </p>
+  </div>
+
+  Built with <a href="http://sphinx-doc.org/">Sphinx</a> using a <a href="https://github.com/jucacrispim/sphinx_pdj_theme">theme</a> provided by <a href="https://poraodojuca.dev">Porão do Juca</a>.
+
+</footer>
+      
+
+      <div class="clearer"></div>
+    </div>
+  </div>
+
+</section>
+
+<nav data-toggle="wy-nav-shift" class="wy-nav-side">
+  <div class="wy-side-nav-search">
+    
+    <a href="../../../../index.html" class="fa fa-home"> lvmdap </a>
+    
+    
+    <div id="logo-container">
+      <a href="../../../../index.html">
+	<img src="../../../../_static/LVMDAP_logo.svg"
+	     style="
+	     width:200px;
+	     height:200px;
+	    "
+	     />
+
+      </a>
+    </div>
+    
+    <div role="search">
+      
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+      
+    </div>
+  </div>
+
+  <div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="main navigation">
+    
+
+    
+      
+      
+	  <p class="caption" role="heading"><span class="caption-text">Getting started</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../../intro.html">Introduction</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../intro.html#outline-of-the-analysis-version-2-1-x">Outline of the analysis (version 2.1.X)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../intro.html#references">References</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../Installation.html">Installation</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Installation.html#install-from-source">Install from source</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Installation.html#check-the-environment">Check the environment</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Installation.html#stellar-templates">Stellar templates</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Installation.html#configuration-paths">Configuration paths</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Installation.html#memory">Memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Installation.html#next-step">Next step</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../Quickstart.html">Quickstart</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Quickstart.html#example-1-two-bundled-rss-spectra">Example 1: two bundled RSS spectra</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Quickstart.html#example-2-a-native-lvm-sframe-with-gaia">Example 2: a native LVM SFrame with Gaia</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Quickstart.html#example-3-a-3dcubegen-cube">Example 3: a 3DCubeGen cube</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Pipeline workflow</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../../PipelineWorkflow.html">Pipeline workflow: overview</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../PipelineWorkflow.html#velocity-priors-before-the-run">0. Velocity priors (before the run)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../PipelineWorkflow.html#reading-the-input-and-the-mask">1. Reading the input and the mask</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../PipelineWorkflow.html#integrated-spectrum">2. Integrated spectrum</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../PipelineWorkflow.html#stellar-component">3. Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../PipelineWorkflow.html#gas-velocity-prepass">4. Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../PipelineWorkflow.html#emission-lines">5. Emission lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../PipelineWorkflow.html#two-kinematic-components-optional">6. Two kinematic components (optional)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../PipelineWorkflow.html#gaia-foreground-annotation-optional-2-1-4">7. Gaia foreground annotation (optional, 2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../PipelineWorkflow.html#products">8. Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../SetZ.html">Pipeline workflow: lvm-dap-yaml-set-z</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SetZ.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SetZ.html#procedure">Procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SetZ.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SetZ.html#production-settings">Production settings</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SetZ.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../DapConf.html">Pipeline workflow: lvm-dap-conf</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../DapConf.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../DapConf.html#options">Options</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../DapConf.html#stages">Stages</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../DapConf.html#threads-and-memory">Threads and memory</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../DapConf.html#reproducibility">Reproducibility</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../DapConf.html#example">Example</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../LocalRunner.html">Running one exposure: lvm-dap-run (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../LocalRunner.html#steps">Steps</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../LocalRunner.html#pointing-types">Pointing types</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../LocalRunner.html#products">Products</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../GaiaStarCleaning.html">Gaia star cleaning in the Magellanic Clouds (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GaiaStarCleaning.html#background">Background</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GaiaStarCleaning.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GaiaStarCleaning.html#method">Method</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GaiaStarCleaning.html#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GaiaStarCleaning.html#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../LocalVolume.html">Local Volume galaxies (2.1.5)</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../LocalVolume.html#the-dr20-procedure">The DR20 procedure</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../LocalVolume.html#the-2-1-5-implementation">The 2.1.5 implementation</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../LocalVolume.html#products">Products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../LocalVolume.html#differences-from-dr20">Differences from DR20</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../LocalVolume.html#sky-lines">Sky lines</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../LocalVolume.html#test">Test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../GenOutputModel.html">Pipeline Workflow: lvm-dap-gen-out-mod</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GenOutputModel.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GenOutputModel.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GenOutputModel.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GenOutputModel.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GenOutputModel.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../GenOutputModel.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../SimSpecRSP.html">Pipeline Workflow: lvm-dap-sim</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SimSpecRSP.html#syntax">Syntax</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SimSpecRSP.html#arguments">Arguments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SimSpecRSP.html#processing-flow">Processing Flow</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SimSpecRSP.html#fits-extension-usage">FITS Extension Usage</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SimSpecRSP.html#output-files">Output Files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../SimSpecRSP.html#data-flow-diagram">Data Flow Diagram</a></li>
+</ul>
+</li>
+</ul>
+<p class="caption" role="heading"><span class="caption-text">Reference</span></p>
+<ul>
+<li class="toctree-l1"><a class="reference internal" href="../../../../YAMLConfig.html">YAML configuration</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#rules">Rules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#paths-and-files">Paths and files</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#input-and-output">Input and output</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#stellar-component">Stellar component</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#integrated-spectrum-and-systemic-velocity">Integrated spectrum and systemic velocity</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#gas-velocity-prepass">Gas-velocity prepass</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#emission-line-estimators">Emission-line estimators</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#two-kinematic-components">Two kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#gaia-dr4-foreground-2-1-4">Gaia DR4 foreground (2.1.4)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#gaia-star-cleaning-2-1-5-magellanic-clouds-only">Gaia star cleaning (2.1.5, Magellanic Clouds only)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../YAMLConfig.html#cubes">Cubes</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../InputFormat.html">Input RSS File Format</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../InputFormat.html#required-extensions">Required Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../InputFormat.html#optional-extensions">Optional Extensions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../InputFormat.html#primary-hdu-header-keywords">Primary HDU Header Keywords</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../InputFormat.html#minimal-valid-file">Minimal Valid File</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../InputFormat.html#supported-input-formats">Supported Input Formats</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../InputFormat.html#heliocentric-correction">Heliocentric correction</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../InputFormat.html#generic-rss-in-rss">Generic RSS (<code class="docutils literal notranslate"><span class="pre">--in_rss</span></code>)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../InputFormat.html#dcubegen-cubes-in-cube">3DCubeGen cubes (<code class="docutils literal notranslate"><span class="pre">--in-cube</span></code>)</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../Products.html">Data products</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Products.html#output-profiles">Output profiles</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Products.html#kinematic-components">Kinematic components</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Products.html#the-dap-file">The DAP file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Products.html#the-model-file">The MODEL file</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Products.html#integrated-averaged-and-cube-products">Integrated, averaged and cube products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Products.html#reading-the-products">Reading the products</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../Products.html#the-info-extension">The INFO extension</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../CLI.html">Command-line programs</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CLI.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CLI.html#products-and-models">Products and models</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CLI.html#cubes-and-other-instruments">Cubes and other instruments</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CLI.html#earlier-versions">Earlier versions</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CLI.html#viewers">Viewers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CLI.html#removed-in-2-1-5">Removed in 2.1.5</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../DirectoryStructure.html">Directory structure</a></li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../api.html">API Reference</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../api.html#core-modules">Core modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../api.html#configuration">Configuration</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../api.html#utilities">Utilities</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../api.html#analysis">Analysis</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../api.html#i-o">I/O</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../api.html#version-2-modules">Version 2 modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../api.html#additional-modules">Additional modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../api.html#command-line-modules">Command-line modules</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../api.html#archival-scripts">Archival scripts</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="../../../../CHANGELOG.html">Changelog</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CHANGELOG.html#id1">2.1.5 (2026-12-14)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CHANGELOG.html#id2">2.1.4 (2026-12-12)</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CHANGELOG.html#id3">2.1.3</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CHANGELOG.html#id4">2.1.0 – 2.1.2</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CHANGELOG.html#and-the-changes-leading-to-2-1">2.0.1 and the changes leading to 2.1</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CHANGELOG.html#id5">1.2.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CHANGELOG.html#id6">1.1.0</a></li>
+<li class="toctree-l2"><a class="reference internal" href="../../../../CHANGELOG.html#id7">1.0.0</a></li>
+</ul>
+</li>
+</ul>
+
+      
+    
+  
+  
+  
+  
+  
+  
+  
+  
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="../../../../search.html" method="get">
+    <input type="text" name="q" placeholder="Search" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+  
+
+  </div>
+
+  &nbsp;
+</nav>
+
+  </body>
+</html>

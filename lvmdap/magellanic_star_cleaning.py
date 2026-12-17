@@ -194,13 +194,22 @@ def clean_magellanic_star_fibers(lvm_file, options, pt, flux, error, bad, code_v
     except Exception as exc:
         print(f'# Gaia star cleaning skipped: Gaia catalogue unavailable ({type(exc).__name__}: {exc})')
         return None
+    seeing = header.get('GDRCOADD FWHMMED')
+    if not isinstance(seeing, (int, float)) or not np.isfinite(seeing) or seeing <= 0:
+        seeing = float(options['gaia_star_seeing_arcsec'])
+
+    return clean_gaia_star_fibers(
+        lvm_file, catalog, pt, flux, error, bad, seeing, method=method,
+        wave=wave, rsp_file=rsp_file, emission_mask=emission_mask)
+
+
+def clean_gaia_star_fibers(lvm_file, catalog, pt, flux, error, bad, seeing,
+                           *, method, wave, rsp_file, emission_mask):
+    """Apply the Gaia foreground cleaning to spectra and a loaded catalogue."""
     parallax, parallax_error = (gaia_stars.values(catalog, key)
                                 for key in ('parallax', 'parallax_error'))
     mw = (np.isfinite(parallax) & np.isfinite(parallax_error) &
           (parallax_error > 0) & (parallax >= 5 * parallax_error))
-    seeing = header.get('GDRCOADD FWHMMED')
-    if not isinstance(seeing, (int, float)) or not np.isfinite(seeing) or seeing <= 0:
-        seeing = float(options['gaia_star_seeing_arcsec'])
     foreground = catalog[mw]
     fiber_index, star_index, _, _ = gaia_stars.pairs(pt, foreground, 17.65, seeing)
     subtract = method == 'subtract'
