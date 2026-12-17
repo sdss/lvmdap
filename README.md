@@ -1,10 +1,21 @@
 # Local Volume Mapper Data Analysis Pipeline (LVM-DAP)
 
-LVM-DAP analyzes spectra from the SDSS-V Local Volume Mapper. It fits the integrated spectrum, models the stellar continuum, measures emission lines, and writes spectral models and fit diagnostics. The YAML-driven pipeline accepts LVM exposures, generic row-stacked spectra (RSS), LVM simulations, and reconstructed 3DCubeGen FITS cubes.
+LVM-DAP analyzes spectra from the SDSS-V Local Volume Mapper. It fits the integrated spectrum, models the stellar continuum, measures emission lines, and writes spectral models and fit diagnostics. The YAML-driven pipeline accepts LVM exposures, generic row-stacked spectra (RSS), LVM simulations, and reconstructed FITS cubes in the original 3DCubeGen or named-extension LVM format.
+
+## Version 2.1.6
+
+- Bin native LVM SFrames into hexagonal apertures with `lvm-dap-bin-frame` and reconstruct spatial cubes from one or more SFrames with `lvm-dap-3dcube-gen`.
+- Fit reconstructed cubes with the shared stellar and emission-line workflow. Named-extension LVM cubes carry their own mask, inverse variance, and instrumental line-spread function (LSF).
+- The survey configuration uses the masked `nspline` continuum correction (`nsp_width: 51` Å), enables forced secondary measurements, and disables joint refinement.
+- SIMBAD lookups can try alternate mirrors after a connection or service error. A TAP query error such as a busy-service response can still stop classification. Magellanic Cloud runs continue without star cleaning if the Gaia catalogue cannot be obtained.
+- In the Local Volume refit, an unusable BEST flux error for a Milky Way line triggers masking of that line's fitted ±3σ window in the affected spectrum.
+- DAP and MODEL products record version 2.1.6 and the source commit (`DAP_SHA`).
+
+[Reconstruction and fitting details](docs/reconstruction-and-fitting.md)
 
 ## Install from source
 
-Use an isolated Python environment with Python 3.11 or newer; version 2.1.5 is tested on Python 3.11 and 3.12. `pip` installs all the dependencies (NumPy 2, Astropy 7.2, astroquery and pyPipe3D included).
+Use an isolated Python environment with Python 3.11 or newer. Version 2.1.5 was tested on Python 3.11 and 3.12, and the 2.1.6 deployment uses Python 3.12. `pip` installs the declared dependencies, including NumPy, Astropy, astroquery and pyPipe3D.
 
 ```sh
 conda create -n lvmdap -c conda-forge python=3.12
@@ -39,7 +50,7 @@ lvm-dap-conf --help
 
 ## Quickstart with two bundled RSS spectra
 
-Install LVM-DAP from `main` using the steps above. This example uses the two spectra and their uncertainties already in `_examples/data/`. Run the following setup commands from the root of your checkout.
+Install LVM-DAP using the steps above. This example uses the two spectra and their uncertainties already in `_examples/data/`. Run the following setup commands from the root of your checkout.
 
 ```sh
 lvmdap_checkout="$(pwd -P)"
@@ -60,7 +71,7 @@ In [`fit.yaml`](_examples/lvm-dap_6109_end_to_end.yaml), edit these paths:
 
 ### Prepare and fit the RSS
 
-Put the two existing FITS arrays in one generic RSS with an `ERR` extension so both runs use the supplied uncertainties.
+Put the two existing FITS arrays in one generic RSS with an `ERR` extension so both runs use the supplied uncertainties. Generic RSS also accepts `ERROR` for 1σ uncertainties and uses the supplied `MASK` and per-spectrum `LSF` extensions when present.
 
 ```sh
 python - "$lvmdap_checkout" <<'PYTHON'
@@ -150,7 +161,16 @@ This writes the four-element `redshift` array, sets `auto-redshift: true`, and u
 
 **Grid-step compatibility:** This checkout's main DAP command reads `auto_z_d`, while the matching helper writes `auto_z_del`. The current integrated peak matcher uses the configured bounds and measured peak wavelengths. It does not scan a grid at the helper's suggested step. The Gaia match provides a prior for the spectral fit.
 
-## Analyze a reconstructed cube
+## Reconstruct and analyze a cube
+
+Generate a cube from one or more native LVM SFrames. The generator aligns
+the spectra onto a common heliocentric wavelength grid and combines the
+fibers with spatial Gaussian weights, using the input masks and inverse
+variances.
+
+```sh
+lvm-dap-3dcube-gen lvmSFrame-00004297.fits --output reconstructed.fits --fiber-workers 4
+```
 
 Use `lvm-dap-conf --in-cube` with a fit YAML prepared for the target. The
 automatic runner, `lvm-dap-run`, accepts lvmSFrame exposures.
@@ -240,24 +260,38 @@ the selected estimator's measurements and its existing common-pixel scoring.
 - The scripts in `cmdline_tools/` are installed in the active environment's `bin/` with their original file names. They include `LVMview_DAP_model.py` for model spectra and `LVMcompare_two_DAP_files.py` for product comparisons. Run each script with `--help` for usage.
 - `lvm-dap-conf-v120` and `lvm-dap-outdate` are legacy entry points. Auxiliary commands include `lvm-dap-cube2map`, `lvm-dap-gas-cube-extractor`, `lvm-dap-preprocess-muse`, `lvm-dap-preprocess-manga`, and `lvm-dap-mwm-dap`. `lvm-dap-coadd-cubes` and `lvm-dap-clean-outputs` were removed in 2.1.5. See their command-specific help.
 
-## Run a binned exposure with the survey configuration (2.1.5)
+## Bin an exposure and run the 2.1.6 survey configuration
 
-This example requires the separately distributed binned DR20 frame `lvmSFrame-bin-00004297.fits` (22.1 MiB). Place it in `bin_v1.2.0/` and run the command from the root of your checkout. Put the two [DESI RSP templates](https://doi.org/10.5281/zenodo.24582771) in `desi_rsp_48/`. If you already downloaded them for the RSS quickstart, replace `desi_rsp_48/` with `../lvmdap-example/run/rsp/` in both paths.
+From the root of your checkout, place the native DR20 frame
+`lvmSFrame-00004297.fits` in the working directory and bin it:
+
+```sh
+lvm-dap-bin-frame lvmSFrame-00004297.fits bin_v1.2.0 --hex-radius 2
+```
+
+Radius 2 is the default and gives 19 fibers per complete hexagonal aperture.
+Edge apertures can contain fewer fibers. The binner sums flux and sky, adds
+variances, and flags an output sample if an eligible member is masked or
+invalid. It records the original pointing center in `BINRA` and `BINDEC` so
+Gaia can reuse the original field's catalogue. You can also place the
+separately distributed `lvmSFrame-bin-00004297.fits` in `bin_v1.2.0/`.
+
+Put the two [DESI RSP templates](https://doi.org/10.5281/zenodo.24582771) in `desi_rsp_48/`. If you already downloaded them for the RSS quickstart, replace `desi_rsp_48/` with `../lvmdap-example/run/rsp/` in both paths.
 
 ```bash
-lvm-dap-run bin_v1.2.0/lvmSFrame-bin-00004297.fits bin215-00004297 \
+lvm-dap-run bin_v1.2.0/lvmSFrame-bin-00004297.fits bin216-00004297 \
     --rsp-file desi_rsp_48/desi-d48ts-obs-cl-342.fits \
     --rsp-nl-file desi_rsp_48/desi-d48ts-obs-cl-36.fits \
     --gaia-cache-dir gaia_cache \
-    --output-path knox/run_215_bin/00004297 \
+    --output-path knox/run_216_bin/00004297 \
     --fiber-workers 4 --output-profile compact
 ```
 
-The compact DAP and MODEL files go into `knox/run_215_bin/00004297/`. The runner looks for a matching Gaia catalogue in `gaia_cache/` and queries the Gaia archive on a cache miss.
+The compact DAP and MODEL files go into `knox/run_216_bin/00004297/`. The runner looks for a matching Gaia catalogue in `gaia_cache/` and queries the Gaia archive on a cache miss.
 
 `lvm-dap-run` copies the survey configuration `_legacy/lvm-dap_SN5_general_2.1.6.yaml` (or `--yaml FILE`) with the local paths, runs `lvm-dap-yaml-set-z`, classifies the pointing with `lvm-dap-pointing-type`, and runs `lvm-dap-conf`:
 
-- **Magellanic Clouds** (LMC, SMC, Magellanic Bridge footprints): Gaia star cleaning is switched on (`gaia_star_cleaning: true`); fibers with a Milky Way Gaia star are cleaned before the fiber fits.
+- **Magellanic Clouds** (LMC, SMC, Magellanic Bridge footprints): Gaia star cleaning is switched on (`gaia_star_cleaning: true`); fibers with a Milky Way Gaia star are cleaned before the fiber fits when the Gaia catalogue is available.
 - **Local Volume galaxies:** a galaxy with |z| < 0.0129 within the field, from the look-up table `_legacy/lvm_LV_galaxies.csv` or from SIMBAD/NED (lowest |z|; new galaxies are added to the table). The exposure is analysed twice: the first pass is kept as `preliminar_*`, and the official `LABEL.dap.fits.gz` is the refit of the galaxy (`C01`) with the Milky Way of the first pass as `C02` (`MWRESULT = 2`). In the official MODEL file the original spectrum is the observed one.
 - **Other pointings:** standard analysis. If SIMBAD/NED cannot be reached and the table has no match, the pointing is analysed as an ordinary one and the DAP header records `PNTNOTE`.
 
