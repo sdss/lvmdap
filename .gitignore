@@ -37,3 +37,5 @@ Thumbs.db
 notebooks/lvm-dap-conf-tests.ipynb
 notebooks/lvm-dap-conf-tests2.ipynb
 
+docs/sphinx/html/
+docs/sphinx/doctrees/
