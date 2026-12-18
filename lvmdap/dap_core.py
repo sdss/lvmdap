@@ -4328,6 +4328,15 @@ def combine_elines_wide_tables(tables):
 
 
 
+def _pm_fit3d_background(wl, params, n_lines):
+    """Local background of a FIT3D PM fit (its poly1d model, after the lines), or None."""
+    params = np.asarray(params, dtype=float)
+    if params.ndim != 2 or params.shape[0] <= n_lines:
+        return None
+    coeffs = np.nan_to_num(params[n_lines])
+    return np.polynomial.polynomial.polyval(np.asarray(wl, dtype=float), coeffs)
+
+
 def create_elines_model_pm(wl, tab_pm, dap_fwhm=1.0, verbose=False):
     """Generate emission-line spectra from the parameters stored in tab_pm.
 
@@ -4966,24 +4975,27 @@ def fit_individual_rss_spectrum(
 
             tab_PM[f'EW_{line_name}_pm'] = ew
             tab_PM[f'e_EW_{line_name}_pm'] = e_ew
-        # An invalid PM cluster (non-finite, e_flux > |flux|, or inconsistent with
-        # its aperture flux) is left undefined: it is not subtracted and BEST uses NP.
+        # Each PM line is judged on its own (non-finite, e_flux > |flux|, or at the width
+        # maximum with more flux than its aperture): an invalid line is left undefined, is not subtracted,
+        # and BEST uses NP for it. The other lines of the cluster are kept.
         cluster_names = [f"{line['id']}_{float(line['wl']):.2f}" for line in cluster]
         pm_value = lambda field: np.array([float(tab_PM[f'{field}_{name}_pm'][0])
                                            for name in cluster_names])
-        reason = invalid_line_fit(
+        reasons = invalid_line_fit(
             wl, gas_spec, eflux,
             np.zeros(len(wl), bool) if bad_pixel_mask is None else bad_pixel_mask,
             rest_waves * (1.0 + pm_value('vel') / __c__), pm_value('disp'),
             pm_value('flux'), pm_value('e_flux'), sigma_max,
             n_width=float(getattr(args, 'line_group_window_n_sigma', 3.0)),
-            n_sigma=float(getattr(args, 'best_degenerate_n_sigma', 2.0)))
-        if reason:
-            print(f'# Fiber {i_fib}, PM cluster {cluster_names[0]}..{cluster_names[-1]}: '
+            n_sigma=float(getattr(args, 'best_degenerate_n_sigma', 2.0)),
+            background=_pm_fit3d_background(wl, EL.final_fit_params_mean, len(cluster)))
+        for name, reason in zip(cluster_names, reasons):
+            if not reason:
+                continue
+            print(f'# Fiber {i_fib}, PM line {name}: '
                   f'invalid fit ({reason}); PM left undefined, BEST uses NP')
-            for name in cluster_names:
-                for field in ('flux', 'e_flux', 'vel', 'e_vel', 'disp', 'e_disp', 'EW', 'e_EW'):
-                    tab_PM[f'{field}_{name}_pm'] = np.nan
+            for field in ('flux', 'e_flux', 'vel', 'e_vel', 'disp', 'e_disp', 'EW', 'e_EW'):
+                tab_PM[f'{field}_{name}_pm'] = np.nan
 
     # ------------------------------------------------------------
     # 6. Build final fitted emission model and joint residual.
@@ -7244,26 +7256,30 @@ def fit_rss_pm_clusters(wl, gas_spec, eflux, lsf, stellar_model, pm_clusters,
 
             tab_PM[f'EW_{line_name}_pm'] = ew
             tab_PM[f'e_EW_{line_name}_pm'] = e_ew
-        # An invalid PM cluster (non-finite, e_flux > |flux|, or inconsistent with
-        # its aperture flux) is left undefined: it is not subtracted and BEST uses NP.
+        # Each PM line is judged on its own (non-finite, e_flux > |flux|, or at the width
+        # maximum with more flux than its aperture): an invalid line is left undefined, is not subtracted,
+        # and BEST uses NP for it. The other lines of the cluster are kept.
         cluster_names = [f"{line['id']}_{float(line['wl']):.2f}" for line in cluster]
         pm_value = lambda field: np.array([float(tab_PM[f'{field}_{name}_pm'][0])
                                            for name in cluster_names])
-        reason = invalid_line_fit(
+        reasons = invalid_line_fit(
             wl, gas_spec, eflux,
             np.zeros(len(wl), bool) if bad_pixel_mask is None else bad_pixel_mask,
             rest_waves * (1.0 + pm_value('vel') / __c__), pm_value('disp'),
             pm_value('flux'), pm_value('e_flux'), sigma_max,
             n_width=float(getattr(args, 'line_group_window_n_sigma', 3.0)),
-            n_sigma=float(getattr(args, 'best_degenerate_n_sigma', 2.0)))
-        if reason:
-            print(f'# Fiber {i_fib}, PM cluster {cluster_names[0]}..{cluster_names[-1]}: '
+            n_sigma=float(getattr(args, 'best_degenerate_n_sigma', 2.0)),
+            background=(None if use_scipy_pm else
+                        _pm_fit3d_background(wl, fit_params, len(cluster))))
+        for name, reason in zip(cluster_names, reasons):
+            if not reason:
+                continue
+            print(f'# Fiber {i_fib}, PM line {name}: '
                   f'invalid fit ({reason}); PM left undefined, BEST uses NP')
-            for name in cluster_names:
-                for field in ('flux', 'e_flux', 'vel', 'e_vel', 'disp', 'e_disp', 'EW', 'e_EW'):
-                    tab_PM[f'{field}_{name}_pm'] = np.nan
-                    if fit3d_bootstrap_strong is not None:
-                        fit3d_bootstrap_strong[f'{field}_{name}_pm'] = np.nan
+            for field in ('flux', 'e_flux', 'vel', 'e_vel', 'disp', 'e_disp', 'EW', 'e_EW'):
+                tab_PM[f'{field}_{name}_pm'] = np.nan
+                if fit3d_bootstrap_strong is not None:
+                    fit3d_bootstrap_strong[f'{field}_{name}_pm'] = np.nan
 
 
 def _plot_stellar_ccf(result, fit3d_z, args, i_fib, *, kind, show):

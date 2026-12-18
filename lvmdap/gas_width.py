@@ -110,49 +110,64 @@ def aperture_flux(wave, flux, bad, window):
 
 
 def invalid_line_fit(wave, gas, error, bad, centers, widths, fluxes, e_fluxes,
-                     sigma_cap, n_width=3.0, n_sigma=2.0):
-    """Validity test of one fitted line cluster against its aperture flux.
+                     sigma_cap, n_width=3.0, n_sigma=2.0, background=None):
+    """Validity test of each fitted line of a cluster against its own aperture flux.
 
-    The window covers centre +- n_width * width of every line, with widths clamped
-    to ``sigma_cap``. A is the observed flux summed over its unmasked pixels,
-    sigma_ap its error, and M the fitted Gaussians summed over the same pixels.
-    With tol = max(n_sigma * sigma_ap, FIT_VALIDITY_REL_TOL * |A|), the cluster is
-    invalid when a flux or error is not finite; when a line has e_flux > |flux| (b);
-    when |M - A| > tol (c); or when a line sits at the width maximum while
-    |M| > |A| + tol (a).
+    Every line is judged separately. Its window covers centre +- n_width * width
+    (width clamped to ``sigma_cap``). A is the observed flux summed over the unmasked
+    pixels of that window, sigma_ap its error, and M the fitted Gaussians of all the
+    finite lines of the cluster summed over the same pixels (so a blended neighbour
+    is accounted for). With tol = max(n_sigma * sigma_ap, FIT_VALIDITY_REL_TOL * |A|),
+    a line is invalid when its centre, width, flux or error is not finite; when
+    e_flux > |flux| (b); or when its width sits at the maximum while |M| > |A| + tol (a).
+    The former test |M - A| > tol was removed (owner decision): a second kinematic
+    component inside the window makes A differ from M for a good fit. ``background`` is the local background fitted
+    together with the lines (PM); it is subtracted from ``gas`` so that A and M measure
+    the same quantity.
 
     Returns
     -------
-    str
-        Reason for rejection, or '' for a valid cluster.
+    list of str
+        One entry per line: the reason for rejection, or '' for a valid line.
     """
     wave = np.asarray(wave, dtype=float)
-    centers, widths, fluxes, e_fluxes, sigma_cap = (
+    bad = np.asarray(bad, dtype=bool)
+    gas = np.asarray(gas, dtype=float)
+    if background is not None:
+        gas = gas - np.nan_to_num(np.asarray(background, dtype=float))
+    centers, widths, fluxes, e_fluxes = (
         np.atleast_1d(np.asarray(v, dtype=float))
-        for v in (centers, widths, fluxes, e_fluxes, sigma_cap))
-    if not (np.all(np.isfinite(fluxes)) and np.all(np.isfinite(e_fluxes))
-            and np.all(np.isfinite(centers)) and np.all(np.isfinite(widths))
-            and np.all(widths > 0)):
-        return 'non-finite flux, error or width'
-    if np.any(e_fluxes > np.abs(fluxes)):
-        return 'flux error larger than flux'
-    clamped = np.minimum(widths, sigma_cap)
-    window = group_window(wave, centers, clamped, n_width)
-    ok = window & ~np.asarray(bad, dtype=bool) & np.isfinite(gas)
-    sigma_ap = aperture_error(wave, error, bad, window)
-    if not ok.any() or not np.isfinite(sigma_ap):
-        return 'no valid pixels in the line window'
-    A = aperture_flux(wave, gas, bad, window)
+        for v in (centers, widths, fluxes, e_fluxes))
+    sigma_cap = np.broadcast_to(np.atleast_1d(np.asarray(sigma_cap, dtype=float)),
+                                centers.shape)
+    finite = (np.isfinite(fluxes) & np.isfinite(e_fluxes) & np.isfinite(centers)
+              & np.isfinite(widths) & (widths > 0))
     dl = np.gradient(wave)
-    profile = sum(f / (np.sqrt(2 * np.pi) * w) * np.exp(-0.5 * ((wave[ok] - c) / w)**2)
-                  for c, w, f in zip(centers, widths, fluxes))
-    M = float(np.sum(profile * dl[ok]))
-    tol = max(n_sigma * sigma_ap, FIT_VALIDITY_REL_TOL * abs(A))
-    if abs(M - A) > tol:
-        return 'fitted flux differs from the aperture flux'
-    if np.any(widths >= 0.999 * sigma_cap) and abs(M) > abs(A) + tol:
-        return 'width at the maximum with flux above the aperture flux'
-    return ''
+    reasons = []
+    for k in range(centers.size):
+        if not finite[k]:
+            reasons.append('non-finite flux, error or width')
+            continue
+        if e_fluxes[k] > abs(fluxes[k]):
+            reasons.append('flux error larger than flux')
+            continue
+        window = group_window(wave, centers[k:k+1],
+                              np.minimum(widths[k:k+1], sigma_cap[k:k+1]), n_width)
+        ok = window & ~bad & np.isfinite(gas)
+        sigma_ap = aperture_error(wave, error, bad, window)
+        if not ok.any() or not np.isfinite(sigma_ap):
+            reasons.append('no valid pixels in the line window')
+            continue
+        A = aperture_flux(wave, gas, bad, window)
+        profile = sum(f / (np.sqrt(2 * np.pi) * w) * np.exp(-0.5 * ((wave[ok] - c) / w)**2)
+                      for c, w, f in zip(centers[finite], widths[finite], fluxes[finite]))
+        M = float(np.sum(profile * dl[ok]))
+        tol = max(n_sigma * sigma_ap, FIT_VALIDITY_REL_TOL * abs(A))
+        if widths[k] >= 0.999 * sigma_cap[k] and abs(M) > abs(A) + tol:
+            reasons.append('width at the maximum with flux above the aperture flux')
+        else:
+            reasons.append('')
+    return reasons
 
 
 def correct_degenerate_best_groups(tab_best, keys, wave, gas, error, bad, lsf,

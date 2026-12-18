@@ -1325,19 +1325,25 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
                                 print(f'PEK fiber {i} cluster {names[0]}..{names[-1]}: '
                                       'accept spatial velocity restart')
 
+            invalid_lines = np.zeros(len(names), dtype=bool)
             if use_candidate:
-                # Invalid PEK solve (non-finite, e_flux > |flux|, or inconsistent with
-                # its aperture flux): left undefined, so BEST uses another method (NP).
+                # Each PEK line is judged on its own (non-finite, e_flux > |flux|, or at
+                # the width maximum with more flux than its aperture): an invalid line is left undefined
+                # and not modelled, so BEST uses another method (NP) for it. The other
+                # lines of the cluster are kept.
                 centers = rest * (1.0 + np.asarray(candidate['vel'], dtype=float) / _C)
                 cap = (np.inf if sigma_max_kms is None else gas_sigma_max_observed(
                     centers, np.interp(centers, wave, row_lsf), sigma_max_kms, sigma_gas))
-                reason = invalid_line_fit(
+                reasons = invalid_line_fit(
                     wave, flux[i], err[i], bad[i], centers, candidate['disp'],
                     candidate['flux'], candidate['e_flux'], cap,
                     n_width=line_window_n_sigma, n_sigma=fit_validity_n_sigma)
-                if reason:
-                    print(f'# PEK fiber {i} cluster {names[0]}..{names[-1]}: '
-                          f'invalid fit ({reason}); PEK left undefined')
+                for j, reason in enumerate(reasons):
+                    if reason:
+                        invalid_lines[j] = True
+                        print(f'# PEK fiber {i} line {names[j]}: '
+                              f'invalid fit ({reason}); PEK left undefined')
+                if invalid_lines.all():
                     continue
             if not use_candidate:
                 if pm_valid:
@@ -1349,6 +1355,8 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
                 continue
 
             for j, key in enumerate(names):
+                if invalid_lines[j]:
+                    continue
                 pref = lambda field: f'{field}_{key}_pek'
                 if flux_lower_nsigma is not None:
                     result[pref('fbound')][i] = candidate['fbound'][j]
@@ -1374,7 +1382,17 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
                             result[pref('e_EW')][i] = (
                                 candidate['e_flux'][j]/abs(continuum))
 
-            model[i] += candidate['model']
+            line_model = np.asarray(candidate['model'], dtype=float)
+            if invalid_lines.any():
+                # Remove the Gaussians of the invalid lines from the cluster model.
+                for j in np.flatnonzero(invalid_lines):
+                    c = rest[j] * (1.0 + float(candidate['vel'][j]) / _C)
+                    w = float(candidate['disp'][j])
+                    f = float(candidate['flux'][j])
+                    if np.isfinite(c) and np.isfinite(w) and w > 0 and np.isfinite(f):
+                        line_model = line_model - (f / (np.sqrt(2 * np.pi) * w)
+                                                   * np.exp(-0.5 * ((wave - c) / w)**2))
+            model[i] += line_model
             if verbose:
                 print(f'PEK fiber {i} cluster {names[0]}..{names[-1]}: '
                       f'SciPy improves PM '
