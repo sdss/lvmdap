@@ -250,8 +250,13 @@ def _run_dap_yaml(cmd_args):
     #####################################################################
     _mem.report('after_imports')
     args = parse_dap_arguments(cmd_args)
+    # Omit an inactive option from INFO and replay to preserve their default bytes.
+    if not str_to_bool(getattr(args, 'stellar_ccf', False)):
+        vars(args).pop('stellar_ccf', None)
     replay_config = {key: value for key, value in vars(args).items()
                      if key not in ('lvm_file', 'label', 'config_yaml')}
+    # Configured redshift[0], before any automatic update: centre of the integrated CCF.
+    z_config = float(args.redshift[0])
     args = initialize_dap_parameters(args)
     fiber_workers = vars(args).pop('fiber_workers')
     stellar_workers = 1 if args.plot else fiber_workers
@@ -383,6 +388,8 @@ def _run_dap_yaml(cmd_args):
 
     SN_CUT = args.SN_CUT
     SN_CUT_INT = args.SN_CUT_INT
+    # Stellar S/N cut; equals SN_CUT unless the YAML sets SN_CUT_ST (LV refit).
+    SN_CUT_ST = float(getattr(args, 'SN_CUT_ST', args.SN_CUT))
     auto_z_bg = args.auto_z_bg
     auto_z_sc = args.auto_z_sc
 
@@ -525,7 +532,7 @@ def _run_dap_yaml(cmd_args):
         mask_lsf = np.where(np.isfinite(LSF_rss) & (LSF_rss > 0), LSF_rss, lsf_mean)
         if stage1: scan_start = perf_counter()
         scan_result = make_masks(
-            wl__w, rss_flux, rss_eflux, bad_pixels, mask_lsf, tab_el['wl'],
+            wl__w, rss_flux, rss_eflux, bad_pixels, mask_lsf, configured_strong_lines['wl'],
             configured_strong_lines['wl'], stellar_prior_z, gas_prior_z, mask_settings,
             return_scan_metadata=stage1, windows=cloud_windows)
         multicomp_masks, reference_mask, multicomp_velocities = scan_result[:3]
@@ -558,6 +565,26 @@ def _run_dap_yaml(cmd_args):
         bad_pixels=bad_pixels,
         z_guess=args.redshift[0],
     )
+    # LV refit: the integrated spectrum uses only the galaxy fibers classified by
+    # lvm-dap-clean-st-mw (YAML integrated_fiberids); per-fiber maps keep all fibers.
+    int_bad_pixels = bad_pixels
+    integrated_fiberids = getattr(args, 'integrated_fiberids', None)
+    if integrated_fiberids:
+        int_rows = np.isin(np.asarray(tab_PT['fiberid']), np.asarray(integrated_fiberids))
+        if int_rows.any():
+            galaxy_integrated = create_integrated_spectra(
+                wl__w, rss_flux[int_rows], rss_eflux[int_rows], LSF_rss[int_rows],
+                auto_z_min=args.auto_z_min, auto_z_max=args.auto_z_max,
+                SN_threshold=args.SN_CUT, we_range=(6500, 6600), cw_range=(6400, 6500),
+                bad_pixels=bad_pixels[int_rows], z_guess=args.redshift[0])
+            for key, value in galaxy_integrated.items():
+                if key.startswith('int_') or key == 'rat_flux_cw':
+                    integrated[key] = value
+            int_bad_pixels = bad_pixels[int_rows]
+            print(f'# Integrated spectrum from {np.count_nonzero(int_rows)} galaxy fibers '
+                  '(LV foreground classification)')
+        else:
+            print('# Integrated spectrum: no listed galaxy fiber found; using all fibers')
 
     int_flux = integrated['int_flux']
     int_eflux = integrated['int_eflux_mean']
@@ -569,7 +596,7 @@ def _run_dap_yaml(cmd_args):
     # pyFIT3D/RSP receives a finite interpolation with inflated uncertainty
     # at exactly those positions; the measured integrated arrays stay intact.
     # The unchanged boolean mask is still passed into NP/PM/PEK/BEST.
-    bad_integrated = (np.all(bad_pixels, axis=0)
+    bad_integrated = (np.all(int_bad_pixels, axis=0)
                       | ~np.isfinite(int_flux_mean)
                       | ~np.isfinite(int_eflux)
                       | (int_eflux <= 0))
@@ -676,13 +703,17 @@ def _run_dap_yaml(cmd_args):
         if stage1: scan_start = perf_counter()
         masks, _, m_velocities, m_kinds, m_scores = make_masks(
             wl__w, int_fit_flux[None], int_fit_eflux[None], bad_integrated[None],
-            lsf_mean[None], tab_el['wl'], configured_strong_lines['wl'],
+            lsf_mean[None], configured_strong_lines['wl'], configured_strong_lines['wl'],
             float(args.redshift[0]), gas_prior_z, mask_settings,
             return_scan_metadata=True, windows=cloud_windows)
         integrated_continuum_mask = masks[0]
         if stage1: stage_times['V1_integrated_scan_and_mask'] += perf_counter()-scan_start
 
     # The continuum-weighted spectrum sets only the stellar redshift.
+    stellar_ccf = getattr(args, 'stellar_ccf', False) and not args.in_cube
+    stellar_ccf_integrated = dict(
+        center=z_config,
+        halfrange_kms=float(getattr(args, 'velocity_tolerance', 100.0)))
     z_flux = integrated['int_flux_cw']
     z_error = integrated['int_eflux_cw']
     z_bad = ~np.isfinite(z_flux) | ~np.isfinite(z_error) | (z_error <= 0)
@@ -696,8 +727,9 @@ def _run_dap_yaml(cmd_args):
             el_clusters=integrated_line_clusters, hdr_flux=hdr_flux,
             args_copy=args, z_guess=z_stars, z_gas_input=z_gas,
             bad_pixel_mask=z_bad, continuum_mask=integrated_continuum_mask,
-            continuum_lines=tab_el, SN_cut_st_z=args.SN_CUT_INT,
-            stellar_redshift_only=True)
+            continuum_lines=configured_strong_lines, SN_cut_st_z=args.SN_CUT_INT,
+            stellar_redshift_only=True, stellar_ccf=stellar_ccf,
+            stellar_ccf_integrated=stellar_ccf_integrated)
     cw_fallback = integrated['int_cw_fallback']
     print(f'# Integrated stellar redshift: {z_stars:.8f} '
           f'(unweighted redshift fallback: {cw_fallback})')
@@ -739,8 +771,10 @@ def _run_dap_yaml(cmd_args):
                         else integrated_continuum_mask | bad_integrated),
         empirical_errors = empirical_errors,
         pm_strong_clusters=integrated_line_clusters,
-        continuum_lines=tab_el,
+        continuum_lines=configured_strong_lines,
         fixed_stellar_redshift=True,
+        stellar_ccf=stellar_ccf,
+        stellar_ccf_integrated=stellar_ccf_integrated,
         spectrum_label='Integrated spectrum (unweighted science-fiber mean)',
     )
     # Keep distinct stellar and gas estimates, in absolute redshift units.
@@ -820,7 +854,7 @@ def _run_dap_yaml(cmd_args):
             print('# Integrated PEK: invalid Halpha velocity/dispersion; retaining PM model')
         else:
             bad_m_pek = (
-                np.all(bad_pixels, axis=0)
+                np.all(int_bad_pixels, axis=0)
                 | ~np.isfinite(int_flux_mean)
                 | ~np.isfinite(int_eflux)
                 | (int_eflux <= 0)
@@ -839,6 +873,9 @@ def _run_dap_yaml(cmd_args):
                 bad_pixel_mask=bad_m_pek,
                 velocity_tolerance=getattr(args, 'pek_velocity_tolerance', None),
                 dispersion_tolerance=getattr(args, 'pek_dispersion_tolerance', None),
+                sigma_max_kms=float(args.sigma[3]), sigma_gas=float(args.sigma_gas),
+                line_window_n_sigma=float(getattr(args, 'line_group_window_n_sigma', 3.0)),
+                fit_validity_n_sigma=float(getattr(args, 'best_degenerate_n_sigma', 2.0)),
                 # Integrated BEST can supply weights to the gas prepass.
                 # Preserve that upstream input when changing fiber PEK.
                 velocity_start='pm',
@@ -891,7 +928,7 @@ def _run_dap_yaml(cmd_args):
     add_gas_sigma_kms(tab_m_PM, wl__w, lsf_mean, suffix='_pm')
     if tab_m_PEK is not None:
         add_gas_sigma_kms(tab_m_PEK, wl__w, lsf_mean, suffix='_pek')
-    bad_m_best = (np.all(bad_pixels, axis=0) |
+    bad_m_best = (np.all(int_bad_pixels, axis=0) |
                   ~np.isfinite(int_flux_mean) | ~np.isfinite(int_eflux) |
                   (int_eflux <= 0))
     m_best_input_gas = (np.asarray(hdu_m_sps[0].data[0], dtype=float) -
@@ -1293,7 +1330,7 @@ def _run_dap_yaml(cmd_args):
                                  rss_flux[:, i1:i2], np.nan), axis=-1)
     flux_e = np.nanmean(np.where(~bad_pixels[:, i1:i2],
                                  rss_eflux[:, i1:i2], np.nan), axis=-1)
-    mask_st = (flux_c>args.SN_CUT*flux_e) & (flux_c>0)
+    mask_st = (flux_c>SN_CUT_ST*flux_e) & (flux_c>0)
     len_mask_st = np.sum(mask_st)
     print(f'# Number of spectra with strong stellar component: {len_mask_st} / {len(rss_flux)}')
     print(f'### END analyzing the RSS for the strong stellar component ###')
@@ -1361,6 +1398,7 @@ def _run_dap_yaml(cmd_args):
                     tab_PT=tab_PT_st,
                     i_fib=i,
                     tab_el=tab_el,
+                    continuum_lines=configured_strong_lines,
                     el_clusters=el_clusters,
                     gas_velocity_search_lines=configured_strong_lines,
                     hdr_flux=hdr_flux,
@@ -1368,7 +1406,8 @@ def _run_dap_yaml(cmd_args):
                     z_guess=args.redshift[0],
                     plot=args.plot,
                     adopt_st_z = True,
-                    SN_cut_st_z=args.SN_CUT,
+                    SN_cut_st_z=SN_CUT_ST,
+                    stellar_ccf=getattr(args, 'stellar_ccf', False) and not args.in_cube,
                     SPS_master=master,
                     verbose=args.verbose,
                     fit_NP=False,
@@ -1572,10 +1611,10 @@ def _run_dap_yaml(cmd_args):
     if multicomp_masks is not None:
         for i, instrument in enumerate(mask_lsf):
             reference_mask[i] |= catalogue_prior_mask(
-                wl__w, instrument, tab_el['wl'], float(args.redshift[0]))
+                wl__w, instrument, configured_strong_lines['wl'], float(args.redshift[0]))
             if gas_map is not None:
                 reference_mask[i] |= catalogue_prior_mask(
-                    wl__w, instrument, tab_el['wl'], gas_map['z_gas_interpolated'][i])
+                    wl__w, instrument, configured_strong_lines['wl'], gas_map['z_gas_interpolated'][i])
         multicomp_masks |= reference_mask
         args.multicomp_v0_pixels_unmasked = assert_mask_superset(
             reference_mask, multicomp_masks)
@@ -1670,6 +1709,7 @@ def _run_dap_yaml(cmd_args):
                 tab_PT=tab_PT,
                 i_fib=i,
                 tab_el=tab_el,
+                continuum_lines=configured_strong_lines,
                 el_clusters=el_clusters,
                 gas_velocity_search_lines=configured_strong_lines,
                 hdr_flux=hdr_flux,
@@ -1682,7 +1722,7 @@ def _run_dap_yaml(cmd_args):
                 gas_fit_halfwidth=(gas_fit_widths[i] if np.isfinite(gas_fit_widths[i]) else None),
                 plot=args.plot,
                 adopt_st_z = True,
-                SN_cut_st_z=args.SN_CUT,
+                SN_cut_st_z=SN_CUT_ST,
                 SPS_master=master,
                 verbose=args.verbose,
                 fit_NP=True,
@@ -1919,6 +1959,9 @@ def _run_dap_yaml(cmd_args):
             max_cluster_span=float(getattr(args, 'pek_max_cluster_span', 75.0)),
             max_adjacent_distance=float(getattr(args, 'pek_max_adjacent_distance', 25.0)),
             verbose=args.verbose, fiber_workers=fiber_workers,
+            sigma_max_kms=float(args.sigma[3]), sigma_gas=float(args.sigma_gas),
+            line_window_n_sigma=float(getattr(args, 'line_group_window_n_sigma', 3.0)),
+            fit_validity_n_sigma=float(getattr(args, 'best_degenerate_n_sigma', 2.0)),
         )
         add_emission_fit_quality(
             tab_PEK, wl__w, gas_spectra_for_pek, pek_model,
@@ -2154,6 +2197,24 @@ def _run_dap_yaml(cmd_args):
               f'{forced_only} forced-only, out of {len(tab_PT)} fibers')
     if stage1:
         del stage_lsf
+    # Degenerate blend groups (opposite-sign fluxes cancelling beyond the noise)
+    # are replaced by the aperture flux of the gas spectrum in the group window.
+    from lvmdap.gas_width import correct_degenerate_best_groups
+    from lvmdap.strong_priority import line_keys as _best_line_keys
+    _anchor = (np.ma.asarray(tab_best['vel_Halpha_6562.85_best'], dtype=float).filled(np.nan)
+               if 'vel_Halpha_6562.85_best' in tab_best.colnames
+               else np.full(len(tab_best), np.nan))
+    _prior = getattr(args, 'gas_prior_redshift', None)
+    _prior = float(args.redshift[0] if _prior is None else _prior) * 299792.458
+    _anchor = np.where(np.isfinite(_anchor), _anchor, _prior)
+    n_degenerate = correct_degenerate_best_groups(
+        tab_best, _best_line_keys(tab_el), wl__w, best_input_gas, rss_eflux, bad_pixels,
+        np.where(np.isfinite(LSF_rss) & (LSF_rss > 0), LSF_rss, lsf_mean), _anchor,
+        (float(args.sigma[3]), float(args.sigma_gas)),
+        n_resolution=float(getattr(args, 'line_group_n_resolution', 3.0)),
+        n_width=float(getattr(args, 'line_group_window_n_sigma', 3.0)),
+        n_sigma=float(getattr(args, 'best_degenerate_n_sigma', 2.0)))
+    print(f'# BEST degenerate blend groups replaced by aperture flux: {n_degenerate}')
     gas_model_best = create_best_emission_model(wl__w, tab_best)
     add_best_global_quality(
         tab_best, wl__w, best_input_gas, gas_model_best, rss_eflux, bad_pixels)

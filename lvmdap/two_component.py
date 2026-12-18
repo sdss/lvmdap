@@ -12,6 +12,7 @@ from astropy.table import Table
 from lvmdap.table_accumulator import TableAccumulator
 from lvmdap.component_scan import C_KMS, HALPHA
 from lvmdap.linked_line_fitter import fit_linked_lines
+from lvmdap.gas_width import gas_sigma_max_intrinsic_kms
 from lvmdap.multicomp_continuum import line_windows
 from lvmdap.pek_tools import print_progress_bar, _clusters
 from lvmdap.strong_priority import (
@@ -291,7 +292,8 @@ def _np_measure(wave, gas, err, bad, lsf, catalog, velocity, stellar, hdr, args,
     return Table(data.T, names=names)
 
 
-def _linfit(wave, gas, err, bad, lsf, rest, starts, labels, fixed=None, primary_bounds=None, *, flux_lower_nsigma=None):
+def _linfit(wave, gas, err, bad, lsf, rest, starts, labels, fixed=None, primary_bounds=None, *, flux_lower_nsigma=None,
+            sigma_limits=None):
     """Fit component amplitudes and kinematics with the linked line solver.
 
     The supplied starts and optional limits define the component fit.
@@ -321,6 +323,12 @@ def _linfit(wave, gas, err, bad, lsf, rest, starts, labels, fixed=None, primary_
         Lower and upper allowed component velocities in km/s. Defaults to ``None``.
     flux_lower_nsigma : float
         Noise multiplier setting the lower bound on fitted line flux. Defaults to ``None``.
+    sigma_limits : tuple or None
+        ``(sigma[3] [km/s], sigma-gas [Angstrom])`` from the YAML. The fitted intrinsic
+        dispersion is bounded above by max(sqrt(LSF**2 + (lambda*sigma[3]/c)**2), sigma-gas)
+        converted to km/s; the largest value over the fitted lines is used. ``None`` leaves
+        it unbounded.
+        Defaults to ``None``.
 
     Returns
     -------
@@ -332,10 +340,18 @@ def _linfit(wave, gas, err, bad, lsf, rest, starts, labels, fixed=None, primary_
     if primary_bounds is not None:
         lo,hi=bounds[0]
         bounds[0]=(max(lo,primary_bounds[0]),min(hi,primary_bounds[1]))
+    sigma_bounds=None
+    if sigma_limits is not None:
+        centers=np.asarray(rest,float)*(1+float(starts[0])/C_KMS)
+        cap=float(np.nanmax(gas_sigma_max_intrinsic_kms(
+            centers,np.interp(centers,wave,lsf),*sigma_limits)))
+        if np.isfinite(cap) and cap>0:
+            sigma_bounds=(0.0,cap)
     return fit_linked_lines(
         wave,gas,err,np.asarray(rest),lsf,initial_velocity=starts[0],
         velocity_groups=labels,dispersion_groups=labels,bad_pixel_mask=bad,
         flux_lower_nsigma=flux_lower_nsigma,
+        sigma_kms_bounds=sigma_bounds,
         component_velocity_starts=start,
         component_velocity_bounds=bounds,
         fixed_velocities={k:v[0] for k,v in (fixed or {}).items()},
@@ -448,7 +464,8 @@ def blank_row(pt, index, keys, suffix):
 
 
 def linked_clusters(wave, gas, err, bad, lsf, stellar, catalog, groups,
-                    strong, flag, velocities, rows, suffix, ha_only, bounds, elapsed):
+                    strong, flag, velocities, rows, suffix, ha_only, bounds, elapsed,
+                    sigma_limits=None):
     """Fit both components, then solve weak line amplitudes at fixed kinematics.
 
     The joint branch of the component fit uses the strong transitions to constrain weaker
@@ -490,6 +507,9 @@ def linked_clusters(wave, gas, err, bad, lsf, stellar, catalog, groups,
         Lower and upper allowed component velocities in km/s.
     elapsed : dict
         Timing counters updated for the component fitting stages.
+    sigma_limits : tuple or None
+        ``(sigma[3] [km/s], sigma-gas [Angstrom])`` upper gas-width limit passed to
+        ``_linfit``. Defaults to ``None``.
 
     Notes
     -----
@@ -502,7 +522,8 @@ def linked_clusters(wave, gas, err, bad, lsf, stellar, catalog, groups,
     global_anchor=None
     if ha_only and len(ha):
         j=ha[0]
-        fit=_linfit(wave,gas,err,bad,lsf,rest[[j,j]],velocities,[0,1],primary_bounds=bounds)
+        fit=_linfit(wave,gas,err,bad,lsf,rest[[j,j]],velocities,[0,1],primary_bounds=bounds,
+                    sigma_limits=sigma_limits)
         global_anchor=_kinematics(wave,lsf,fit,1,rest[j])
     for group in groups:
         idx=np.asarray(group)
@@ -517,7 +538,8 @@ def linked_clusters(wave, gas, err, bad, lsf, stellar, catalog, groups,
         if not len(fitting): continue
         label=np.repeat([0,1],[len(k0),len(k1)])
         fixed={1:global_anchor} if global_anchor is not None and len(k1) else {}
-        solution=_linfit(wave,gas,err,bad,lsf,rest[fitting],velocities,label,fixed,primary_bounds=bounds)
+        solution=_linfit(wave,gas,err,bad,lsf,rest[fitting],velocities,label,fixed,primary_bounds=bounds,
+                         sigma_limits=sigma_limits)
         for comp,k in enumerate(first):
             sl=slice(0,len(k0)) if comp==0 else slice(len(k0),len(fitting))
             _store(rows[comp],suffix,keys,{n:solution[n][sl] for n in
@@ -535,7 +557,8 @@ def linked_clusters(wave, gas, err, bad, lsf, stellar, catalog, groups,
         model_residual=gas-solution['model']
         b3_started=perf_counter()
         second=_linfit(wave,model_residual,err,bad,lsf,rest[cols],velocities,
-                        np.repeat([0,1],list(map(len,weak))),fixed)
+                        np.repeat([0,1],list(map(len,weak))),fixed,
+                        sigma_limits=sigma_limits)
         for comp,k in enumerate(weak):
             sl=slice(0,len(weak[0])) if comp==0 else slice(len(weak[0]),len(cols))
             _store(rows[comp],suffix,keys,{n:second[n][sl] for n in
@@ -617,6 +640,7 @@ def _fit_sequential_secondary(wave, gas, err, bad, lsf, stellar, catalog,
         ha=np.flatnonzero(abs(rest-HALPHA)<.05)
         if not len(ha): return row,pek
         h=_linfit(wave,gas,err,bad,lsf,rest[ha],[v],[0],primary_bounds=bounds,
+                  sigma_limits=(float(args.sigma[3]),float(args.sigma_gas)),
                   flux_lower_nsigma=flux_lower_nsigma)
         anchor=_kinematics(wave,lsf,h,0,rest[ha[0]])
         if anchor is None: return row,pek
@@ -628,7 +652,8 @@ def _fit_sequential_secondary(wave, gas, err, bad, lsf, stellar, catalog,
             if len(subset):
                 f=_linfit(wave,gas-h['model'],err,bad,lsf,rest[subset],[v],
                           np.zeros(len(subset),int),{0:anchor},
-                          flux_lower_nsigma=flux_lower_nsigma)
+                          flux_lower_nsigma=flux_lower_nsigma,
+                          sigma_limits=(float(args.sigma[3]),float(args.sigma_gas)))
                 _store(pek,'_pek',keys,f,subset,stellar,wave)
         mc_lines = (np.asarray(line_keys(cat)) == 'Halpha_6562.85'
                     if skip_intermediate_mc and not intermediate else not intermediate)
@@ -646,7 +671,10 @@ def _fit_sequential_secondary(wave, gas, err, bad, lsf, stellar, catalog,
             max_cluster_span=args.pek_max_cluster_span,
             max_adjacent_distance=args.pek_max_adjacent_distance,
             strong_members=strong[idx],
-            show_progress=False, flux_lower_nsigma=getattr(args, 'pek_flux_lower_nsigma', None))
+            show_progress=False, flux_lower_nsigma=getattr(args, 'pek_flux_lower_nsigma', None),
+            sigma_max_kms=float(args.sigma[3]), sigma_gas=float(args.sigma_gas),
+            line_window_n_sigma=float(getattr(args, 'line_group_window_n_sigma', 3.0)),
+            fit_validity_n_sigma=float(getattr(args, 'best_degenerate_n_sigma', 2.0)))
         for name in out.colnames:
             if name in pek.colnames or name.startswith('fbound_'): pek[name]=out[name]
         for group in _clusters(cat,args.pek_max_cluster_span,args.pek_max_adjacent_distance):
@@ -800,7 +828,10 @@ def _primary_sequential(wave, gas, error, lsf, stellar, bad, catalog, groups, pm
         map_velocity_bounds=[lo,hi],np_weighted_halfwidth=args.pek_np_weighted_halfwidth,
         max_cluster_span=args.pek_max_cluster_span,max_adjacent_distance=args.pek_max_adjacent_distance,
         strong_members=strong,excluded_lines=flag[None],
-        show_progress=False, flux_lower_nsigma=getattr(args, 'pek_flux_lower_nsigma', None))
+        show_progress=False, flux_lower_nsigma=getattr(args, 'pek_flux_lower_nsigma', None),
+            sigma_max_kms=float(args.sigma[3]), sigma_gas=float(args.sigma_gas),
+            line_window_n_sigma=float(getattr(args, 'line_group_window_n_sigma', 3.0)),
+            fit_validity_n_sigma=float(getattr(args, 'best_degenerate_n_sigma', 2.0)))
     for name in fit.colnames:
         if name in pek.colnames or name.startswith('fbound_'): pek[name]=fit[name]
     elapsed['primary_PEK']+=perf_counter()-started
@@ -1155,6 +1186,7 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
     model=np.zeros_like(gas,dtype=np.float32) if args.secondary else None
     totals=np.zeros(len(catalog),int)
     suffixes=('','_pm','_pek')
+    sigma_limits=(float(args.sigma[3]),float(args.sigma_gas))
     def fit_component_fiber(i):
         """Fit the candidate gas components of one RSS fiber.
 
@@ -1218,9 +1250,11 @@ def run_two_component(wave, gas, error, lsf, stellar, bad, catalog, strong_cat, 
                 data_rows.append([blank_row(pt,i,keys,suffix),blank_row(pt,i,keys,suffix)])
             # PM and PEK use the shared linked engine in the joint Stage 1 arm.
             linked_clusters(wave,gas[i],error[i],bad[i],inst,stellar[i],catalog,
-                            pm_groups,strong,flags,[p,s],data_rows[1],'_pm',only,bounds,timing)
+                            pm_groups,strong,flags,[p,s],data_rows[1],'_pm',only,bounds,timing,
+                            sigma_limits=sigma_limits)
             linked_clusters(wave,gas[i],error[i],bad[i],inst,stellar[i],catalog,
-                            groups,strong,flags,[p,s],data_rows[2],'_pek',only,bounds,timing)
+                            groups,strong,flags,[p,s],data_rows[2],'_pek',only,bounds,timing,
+                            sigma_limits=sigma_limits)
             started=perf_counter()
             overlap=np.zeros(len(keys),bool)
             for c,v in enumerate((p,s)):

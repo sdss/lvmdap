@@ -2967,8 +2967,8 @@ class StPopSynt(object):
         if self.SN_norm_window > 10:
             self._subtract_continuum(model_min)
 
-        # fit Emission Lines
-        self._EL_fit(model_min=model_min)
+        # fit Emission Lines; config windows are rest-frame, shifted by (1 + best_redshift)
+        self._EL_fit(model_min=model_min, correct_wl_range=1)
 
         #   s[raw_flux] is not used anymore. Idk why this is made.
         #   Inside perl code SFS rewrites raw_flux when creates the

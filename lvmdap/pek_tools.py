@@ -14,6 +14,8 @@ import warnings
 import numpy as np
 from scipy.interpolate import griddata
 from lvmdap.linked_line_fitter import fit_linked_lines
+from lvmdap.gas_width import (gas_sigma_max_intrinsic_kms, gas_sigma_max_observed,
+                               invalid_line_fit)
 
 _C = 299792.458
 _ROOT2PI = np.sqrt(2 * np.pi)
@@ -491,7 +493,9 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
                 map_velocity_bounds=None, restart_velocity=None,
                 velocity_start='np_weighted', np_weighted_halfwidth=20.0,
                 strong_members=None, excluded_lines=None, show_progress=True,
-                flux_lower_nsigma=None, fiber_workers=1):
+                flux_lower_nsigma=None, fiber_workers=1,
+                sigma_max_kms=None, sigma_gas=None,
+                line_window_n_sigma=3.0, fit_validity_n_sigma=2.0):
     """Refine the PM Gaussian solution with the common SciPy linked-line fitter.
 
     The default start is the flux-weighted NP cluster velocity. Its bounds
@@ -581,6 +585,19 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
         Noise multiplier setting the lower bound on fitted line flux. Defaults to ``None``.
     fiber_workers : int
         Number of processes used for the independent fiber fits. Defaults to ``1``.
+    sigma_max_kms : float or None
+        YAML ``sigma[3]`` [km/s]. With ``sigma_gas`` it sets the upper gas width,
+        max(sqrt(LSF**2 + (lambda*sigma_max_kms/c)**2), sigma_gas); wider intervals and
+        starts are clamped to it. ``None`` keeps the unclamped interval. Defaults to ``None``.
+    sigma_gas : float or None
+        YAML ``sigma-gas`` [Angstrom, observed Gaussian sigma used by NP]. Defaults to ``None``.
+    line_window_n_sigma : float
+        Half-width of the validity window, in fitted widths (YAML
+        ``line_group_window_n_sigma``). Defaults to ``3.0``.
+    fit_validity_n_sigma : float
+        A fitted cluster is rejected when its flux differs from the aperture flux by
+        more than this many aperture errors (YAML ``best_degenerate_n_sigma``), or when
+        a line has e_flux > |flux|. Defaults to ``2.0``.
 
     Returns
     -------
@@ -1093,6 +1110,18 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
             sigma_bounds = (
                 min(sigma_bounds[0], initial_sigma_kms),
                 max(sigma_bounds[1], initial_sigma_kms))
+            if sigma_max_kms is not None:
+                # Upper gas width: max(sigma[3] with the LSF, sigma-gas); wider
+                # intervals and starts are clamped to it.
+                cap_centers = rest * (1.0 + initial_velocity / _C)
+                cap_inst = np.interp(cap_centers, wave, row_lsf)
+                cap = float(np.nanmax(gas_sigma_max_intrinsic_kms(
+                    cap_centers, cap_inst, sigma_max_kms, sigma_gas)))
+                if np.isfinite(cap) and cap > 0:
+                    upper = min(sigma_bounds[1], cap)
+                    lower = sigma_bounds[0] if sigma_bounds[0] < upper else 0.0
+                    sigma_bounds = (lower, upper)
+                    initial_sigma_kms = min(initial_sigma_kms, upper)
             if not np.isfinite(sigma_bounds[1]) or sigma_bounds[1] <= sigma_bounds[0]:
                 if pm_valid:
                     low = rest.min() * (1.0 + initial_velocity/_C) - fit_padding
@@ -1296,6 +1325,20 @@ def fit_pek_rss(gas_spectrum, error_spectrum, vel_interp, disp_interp,
                                 print(f'PEK fiber {i} cluster {names[0]}..{names[-1]}: '
                                       'accept spatial velocity restart')
 
+            if use_candidate:
+                # Invalid PEK solve (non-finite, e_flux > |flux|, or inconsistent with
+                # its aperture flux): left undefined, so BEST uses another method (NP).
+                centers = rest * (1.0 + np.asarray(candidate['vel'], dtype=float) / _C)
+                cap = (np.inf if sigma_max_kms is None else gas_sigma_max_observed(
+                    centers, np.interp(centers, wave, row_lsf), sigma_max_kms, sigma_gas))
+                reason = invalid_line_fit(
+                    wave, flux[i], err[i], bad[i], centers, candidate['disp'],
+                    candidate['flux'], candidate['e_flux'], cap,
+                    n_width=line_window_n_sigma, n_sigma=fit_validity_n_sigma)
+                if reason:
+                    print(f'# PEK fiber {i} cluster {names[0]}..{names[-1]}: '
+                          f'invalid fit ({reason}); PEK left undefined')
+                    continue
             if not use_candidate:
                 if pm_valid:
                     store_pm(i, names, rest, pm_values, a, b)

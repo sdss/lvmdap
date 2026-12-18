@@ -42,17 +42,25 @@ def fiber_adjacency(lvm_file):
         slit = hdus['SLITMAP'].data
         science = slit['targettype'] == 'science'
         ids = np.asarray(slit['fiberid'][science])
-        xy = np.column_stack((slit['xpmm'][science], slit['ypmm'][science]))
-    if len(ids) < 2 or len(np.unique(ids)) != len(ids) or not np.isfinite(xy).all():
+        if {'xpmm', 'ypmm'} <= set(slit.names):
+            positions = np.column_stack((slit['xpmm'][science], slit['ypmm'][science]))
+        else:
+            for ra_name, dec_name in (('ra', 'dec'), ('fib_ra', 'fib_dec')):
+                if {ra_name, dec_name} <= set(slit.names):
+                    positions = gaia_stars.unit_vectors(slit[ra_name][science], slit[dec_name][science])
+                    break
+            else:
+                raise ValueError('SLITMAP requires focal-plane or sky coordinates for Gaia cleaning')
+    if len(ids) < 2 or len(np.unique(ids)) != len(ids) or not np.isfinite(positions).all():
         raise ValueError('Invalid science-fiber geometry for Gaia cleaning')
-    tree = cKDTree(xy)
-    distance, _ = tree.query(xy, k=2)
+    tree = cKDTree(positions)
+    distance, _ = tree.query(positions, k=2)
     nearest = distance[:, 1]
     if np.any(nearest <= 0):
         raise ValueError('Duplicate science-fiber positions in SLITMAP')
     pitch = np.median(nearest)
     # The next hexagonal-lattice separation is sqrt(3) times the first.
-    edges = tree.query_ball_point(xy, pitch * (1 + np.sqrt(3)) / 2)
+    edges = tree.query_ball_point(positions, pitch * (1 + np.sqrt(3)) / 2)
     return {fiber: {ids[j] for j in adjacent if j != i}
             for i, (fiber, adjacent) in enumerate(zip(ids, edges))}
 

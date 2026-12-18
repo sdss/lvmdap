@@ -21,6 +21,8 @@ from lvmdap import gaia_live
 from lvmdap.dap_core import str_to_bool
 from lvmdap.component_scan import matched_line_grid
 from lvmdap.dap_tools import eline, read_DAP_file, read_tab_EL
+from lvmdap.gas_width import (aperture_error, aperture_flux, blend_groups,
+                               gas_sigma_max_observed, group_window)
 from lvmdap.magellanic_star_cleaning import clean_gaia_star_fibers
 from lvmdap.multicomp_continuum import catalogue_prior_mask
 from lvmdap.production_products import MODEL_COMPONENT_NAMES, compact_extension_name
@@ -178,35 +180,60 @@ def mw_component(header, hdus, pt, measurements):
     return min(velocities, key=velocities.get)
 
 
-def add_line_uncertainty(wave, variance, bad, measurements, component, scale, model_rows):
-    """Add variance from the subtracted line flux uncertainties.
+def subtract_line_groups(wave, mw_model, base_error, variance, bad, measurements, component,
+                         scale, model_rows, lsf, sigma_limits, n_resolution=3.0, n_width=3.0,
+                         n_sigma=2.0):
+    """Rebuild the subtracted foreground line model by blend groups and add its variance.
 
-    Evaluates each available BEST error profile on the observed wavelength grid.
-    Masks the fitted line window where its flux uncertainty is unavailable.
+    BEST lines of each model row whose observed centres are within ``n_resolution``
+    instrumental FWHM are one group.  Widths above the gas limit
+    max(sqrt(LSF**2 + (lambda*sigma[3]/c)**2), sigma-gas) are clamped to it.  A group is
+    subtracted when its line model summed within +-``n_width`` dispersions exceeds
+    ``n_sigma`` times the aperture error of the same window, measured from
+    ``base_error``; its variance is that aperture error spread over the group profile.
+    Groups below the threshold are neither subtracted nor given variance.  Lines without a
+    finite BEST flux error stay subtracted and their window is masked, as before.
 
     Parameters
     ----------
     wave : array-like
-        Wavelength samples in Å, shape (n_wave,). Use the same wavelength frame as the
-        associated spectrum.
-    variance : array-like
-        Per-pixel flux-density variance updated with line-model uncertainty.
+        Wavelength samples in Å, shape (n_wave,).
+    mw_model : numpy.ndarray
+        Foreground line model in frame flux units, shape (n_fiber, n_wave); model rows are
+        replaced in place.
+    base_error : numpy.ndarray
+        1-sigma frame errors before any line-model variance, same shape and units.
+    variance : numpy.ndarray
+        Line-model variance updated in place, same shape and units squared.
     bad : ndarray of bool
         Pixel mask updated for the Local Volume refit.
     measurements : astropy.table.Table
-        BEST line measurements from the first pass.
+        BEST line measurements from the first pass, in pointing-table order.
     component : int
         Gas component number identifying the associated measurements.
     scale : float
         Conversion between fitted and frame flux units.
-    model_rows : array-like
-        Mapping of pointing rows to spectral model rows.
+    model_rows : array-like of bool
+        Rows whose foreground model is rebuilt.
+    lsf : numpy.ndarray
+        Instrumental Gaussian sigma in Å, same shape as ``mw_model``.
+    sigma_limits : tuple
+        ``(sigma[3] [km/s], sigma-gas [Å])`` from the first-pass configuration.
+    n_resolution, n_width, n_sigma : float
+        Grouping separation in FWHM, window half-width in dispersions and subtraction
+        threshold in aperture sigma.
+
+    Returns
+    -------
+    tuple of int
+        Numbers of subtracted and not subtracted groups.
 
     Notes
     -----
-    May modify ``variance`` and ``bad`` in place.
+    May modify ``mw_model``, ``variance`` and ``bad`` in place.
     """
     suffix = f'_best_C{component:02d}'
+    lines = []
     for name in measurements.colnames:
         if not (name.startswith('flux_') and name.endswith(suffix)):
             continue
@@ -219,18 +246,52 @@ def add_line_uncertainty(wave, variance, bad, measurements, component, scale, mo
         error_column = f'e_flux_{line}{suffix}'
         error = (np.ma.asarray(measurements[error_column], dtype=float).filled(np.nan)
                  if error_column in measurements.colnames else np.full_like(flux, np.nan))
-        fitted = (model_rows & np.isfinite(flux) & np.isfinite(velocity) &
-                  (dispersion > 0) & np.isfinite(dispersion))
-        has_error = np.isfinite(error) & (error >= 0)
-        missing = np.flatnonzero(fitted & ~has_error)
-        for i in missing:
+        lines.append((line, rest, flux, velocity, dispersion, error))
+    kept = dropped = 0
+    missing_count = {}
+    for i in np.flatnonzero(model_rows):
+        model = np.zeros(wave.shape, dtype=float)
+        centers, widths, fluxes, rests, velocities = [], [], [], [], []
+        for line, rest, flux, velocity, dispersion, error in lines:
+            if not (np.isfinite(flux[i]) and np.isfinite(velocity[i]) and
+                    np.isfinite(dispersion[i]) and dispersion[i] > 0):
+                continue
             center = rest * (1.0 + velocity[i] / C_KMS)
-            bad[i] |= np.abs(wave - center) <= 3.0 * dispersion[i]
-        if missing.size:
-            print(f'# LV refit: masked {line} in {missing.size} fibers with missing BEST flux uncertainty')
-        for i in np.flatnonzero(fitted & has_error):
-            variance[i] += eline(wave, rest, error[i] / scale, dispersion[i], velocity[i],
-                                 dap_fwhm=1.0)**2
+            inst = float(np.interp(center, wave, lsf[i]))
+            width = min(float(dispersion[i]),
+                        float(gas_sigma_max_observed(center, inst, *sigma_limits)))
+            if not (np.isfinite(error[i]) and error[i] >= 0):
+                bad[i] |= np.abs(wave - center) <= 3.0 * width
+                model += eline(wave, rest, flux[i] / scale, width, velocity[i], dap_fwhm=1.0)
+                missing_count[line] = missing_count.get(line, 0) + 1
+                continue
+            centers.append(center)
+            widths.append(width)
+            fluxes.append(flux[i])
+            rests.append(rest)
+            velocities.append(velocity[i])
+        if centers:
+            centers = np.asarray(centers)
+            inst = np.interp(centers, wave, lsf[i])
+            for group in blend_groups(centers, inst, n_resolution):
+                profile = np.zeros(wave.shape, dtype=float)
+                for k in group:
+                    profile += eline(wave, rests[k], fluxes[k] / scale, widths[k],
+                                     velocities[k], dap_fwhm=1.0)
+                window = group_window(wave, centers[group], np.asarray(widths)[group], n_width)
+                group_flux = aperture_flux(wave, profile, np.zeros(wave.shape, bool), window)
+                group_error = aperture_error(wave, base_error[i], bad[i], window)
+                if (np.isfinite(group_flux) and np.isfinite(group_error)
+                        and group_flux > n_sigma * group_error):
+                    model += profile
+                    variance[i] += (profile / group_flux * group_error)**2
+                    kept += 1
+                else:
+                    dropped += 1
+        mw_model[i] = model
+    for line, count in missing_count.items():
+        print(f'# LV refit: masked {line} in {count} fibers with missing BEST flux uncertainty')
+    return kept, dropped
 
 
 def galaxy_mask(wave, observed, stellar, residual, mw, error, bad, lsf, band, z, half_width):
@@ -600,8 +661,16 @@ def main(argv=None):
     model_rows &= (~bad).any(axis=1)
     mw_variance = np.zeros_like(variance)
     mw_bad = bad.copy()
-    add_line_uncertainty(wave, mw_variance, mw_bad, measurements, component,
-                         float(info.get('flux_scaling', 1e16)), model_rows)
+    first_sigma = info.get('sigma', yaml_config.get('sigma'))
+    first_sigma_gas = info.get('sigma_gas', yaml_config.get('sigma-gas', np.nan))
+    sigma_limits = (float(first_sigma[3]), float(first_sigma_gas))
+    kept, dropped = subtract_line_groups(
+        wave, mw_model, np.sqrt(variance), mw_variance, mw_bad, measurements, component,
+        float(info.get('flux_scaling', 1e16)), model_rows, lsf, sigma_limits,
+        n_resolution=float(yaml_config.get('line_group_n_resolution', 3.0)),
+        n_width=float(yaml_config.get('line_group_window_n_sigma', 3.0)),
+        n_sigma=float(yaml_config.get('lv_clean_subtract_n_sigma', 2.0)))
+    print(f'# LV foreground line groups: {kept} subtracted, {dropped} below threshold')
     galaxy, halpha_velocity = galaxy_mask(
         wave, observed, stellar, residual, mw_model, np.sqrt(variance + mw_variance),
         mw_bad, lsf, band, z, float(info.get('velocity_tolerance', 100.0)))
@@ -666,6 +735,10 @@ def main(argv=None):
                        auto_z_min=z - half_width, auto_z_max=z + half_width)
     yaml_config['redshift'] = [z, yaml_config['redshift'][1], z - half_width, z + half_width]
     yaml_config['sigma'] = [yaml_config['sigma'][0], 10.0, yaml_config['sigma'][2], 300.0]
+    yaml_config['SN_CUT_ST'] = 0.5 * float(yaml_config['SN_CUT'])
+    # The refit integrated spectrum is built from the galaxy fibers only.
+    if galaxy.any():
+        yaml_config['integrated_fiberids'] = [int(f) for f in np.asarray(pt['fiberid'])[galaxy]]
     footprint = info.get('gaia_footprint')
     yaml_config['gaia_footprint'] = original if footprint in (None, '', 'None') else footprint
     write_clean_frame(original, clean_rss, pt, flux, error, wave,

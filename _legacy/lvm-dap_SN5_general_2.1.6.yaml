@@ -148,3 +148,15 @@ gaia_timeout: 300.0
 # Query radius in degrees.
 gaia_radius: 0.2683333333333333
 # gaia_footprint is unset, so the default footprint applies.
+# Stellar kinematics: Tonry-Davis cross-correlation with the fitted RSP model
+# replaces the FIT3D redshift and dispersion (RSS input; not used for cubes).
+stellar_ccf: true
+# Emission-line blend groups: lines closer than this many instrumental FWHM.
+line_group_n_resolution: 3.0
+# Group window half-width in line dispersions (widths clamped to the gas limit).
+line_group_window_n_sigma: 3.0
+# LV cleaning: subtract a foreground line group only above this many aperture sigma.
+lv_clean_subtract_n_sigma: 2.0
+# BEST: a group is degenerate when sum|f| - |sum f| exceeds this many aperture sigma;
+# it is replaced by the aperture flux.
+best_degenerate_n_sigma: 2.0
