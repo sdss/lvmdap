@@ -216,7 +216,7 @@ def auto_rsp_elines_single_main(
         ratio=True, spec_id=None, y_ratio=None, guided_errors=None, fit_sigma_rnd=True,
         fit_gas=True, losvd_rnd_medres_merit=False, verbose=False, full_verbose=False, sps_class=StPopSynt,
         SPS_master=None,bin_AV=51,SN_CUT=  2, strict_redshift_bounds=False, *,
-        strict_sigma_bounds=False, sigma_error_fallback=np.nan,
+        strict_sigma_bounds=False, sigma_error_fallback=np.nan, nl_ratio_smooth_dw=None,
         lvmdap_dir=None):
 
     """Fit one observed spectrum with RSP and gas components.
@@ -437,6 +437,7 @@ def auto_rsp_elines_single_main(
     cf.strict_redshift_bounds = strict_redshift_bounds
     cf.strict_sigma_bounds = strict_sigma_bounds
     cf.sigma_error_fallback = sigma_error_fallback
+    cf.nl_ratio_smooth_dw = nl_ratio_smooth_dw
     print_verbose(f'# redshift_set CF: {cf.redshift_set}', verbose=full_verbose)
     msg_cut = f' - cut value: {cf.CUT_MEDIAN_FLUX:6.4f}'
     if cf.CUT_MEDIAN_FLUX == 0:
@@ -1849,7 +1850,7 @@ def auto_rsp_elines_rnd(
     input_AV=None, delta_AV=None, min_AV=None, max_AV=None, ratio=True, y_ratio=None,
     fit_sigma_rnd=True, out_path=None, SPS_master=None, bin_AV=51, 
     SN_CUT=2, verbose=False, full_verbose=False, strict_redshift_bounds=False, *,
-    strict_sigma_bounds=False, sigma_error_fallback=np.nan,
+    strict_sigma_bounds=False, sigma_error_fallback=np.nan, nl_ratio_smooth_dw=None,
     lvmdap_dir=None):
 
     """Run the random-search RSP workflow for one input spectrum array.
@@ -1980,6 +1981,7 @@ def auto_rsp_elines_rnd(
         SN_CUT=SN_CUT, verbose=verbose, full_verbose=full_verbose,
         strict_redshift_bounds=strict_redshift_bounds, strict_sigma_bounds=strict_sigma_bounds,
         sigma_error_fallback=sigma_error_fallback,
+        nl_ratio_smooth_dw=nl_ratio_smooth_dw,
         lvmdap_dir=lvmdap_dir,
     )
     print_verbose(f"# END: fitting the continuum+emission lines, fit_gas:{fit_gas} ...", verbose=verbose);

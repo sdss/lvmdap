@@ -711,6 +711,11 @@ def _run_dap_yaml(cmd_args):
     # per-bin sigma*. The integrated sigma* stays free. Any failure keeps the previous chain.
     lv_tracer = {}
     if str(getattr(args, 'gas_prior_source', '')) == 'LV':
+        # Owner 2026-12-19: LV galaxies use one template (the brightest spectrum):
+        # grid_self (per-spectrum template) becomes grid.
+        if str(getattr(args, 'stellar_kinematics_method', 'fit3d')).lower() == 'grid_self':
+            args.stellar_kinematics_method = 'grid'
+            print('# Stellar kinematics: LV analysis, grid_self -> grid (brightest-spectrum template)')
         saved_redshift = list(args.redshift)
         try:
             w1 = args.w_range_nl[0]*(1+args.redshift[0])
@@ -821,6 +826,8 @@ def _run_dap_yaml(cmd_args):
         continuum_lines=configured_strong_lines,
         fixed_stellar_redshift=True,
         stellar_kinematics=(lv_tracer.get('template', integrated_ccf.get('template')), z_gas),
+        stellar_template_av=(lv_tracer.get('AV') if 'template' in lv_tracer
+                             else integrated_ccf.get('AV')),
         spectrum_label='Integrated spectrum (unweighted science-fiber mean)',
     )
     # Keep distinct stellar and gas estimates, in absolute redshift units.
@@ -1470,6 +1477,7 @@ def _run_dap_yaml(cmd_args):
                     SN_cut_st_z=SN_CUT_ST,
                     stellar_kinematics=(ccf_template, z_gas),
                     max_stellar_sigma=(1.2 * lv_tracer['sigma'] if 'sigma' in lv_tracer else None),
+                    stellar_template_av=(lv_tracer.get('AV') if 'template' in lv_tracer else None),
                     SPS_master=master,
                     verbose=args.verbose,
                     fit_NP=False,

@@ -1545,7 +1545,17 @@ class StPopSynt(object):
             wl_cent = 5000
             sigma_mean = sigma if sigma_inst is None else np.sqrt(sigma_inst**2 + (wl_cent*sigma/__c__)**2)
             ratio = np.divide(msk_flux, msk_model_now, where=msk_model_now!=0)
-            msk_model_now *= smooth_ratio(ratio, int(sigma_mean), kernel_size_factor=7*__sigma_to_FWHM__)
+            ratio_dw = getattr(self.config, 'nl_ratio_smooth_dw', None)
+            if ratio_dw:
+                # Owner 2026-12-19: 5 A spline of the data/model ratio (as the CCF continuum).
+                from lvmdap.dap_tools import median_fit_spectrum
+                msk_wave = self.spectra['raw_wave'][sel_wavelengths]
+                usable = (msk_model_now != 0) & np.isfinite(ratio)
+                smooth = np.asarray(median_fit_spectrum(msk_wave, np.where(usable, ratio, np.nan),
+                                                        float(ratio_dw), method='spline'), dtype=float)
+                msk_model_now *= np.where(np.isfinite(smooth) & (smooth > 0), smooth, 1.)
+            else:
+                msk_model_now *= smooth_ratio(ratio, int(sigma_mean), kernel_size_factor=7*__sigma_to_FWHM__)
             chi_sq, n_free_param = calc_chi_sq(msk_flux, msk_model_now, msk_sigma_flux,
                                                ssp.n_models + 1)
         return coeffs_now, chi_sq, msk_model_now

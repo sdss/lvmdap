@@ -7291,34 +7291,6 @@ def _stellar_search_parameters(centre, step, low, high):
     return min(max(centre, low), high), step if low < high else 0., low, high
 
 
-def _residual_line_mask(wl, flux, model, eflux, bad, lsf, rest, redshift, tol_kms):
-    """Mask the emission lines found in a residual (owner 2026-12-19).
-
-    Same test as the CCF/NNLS prototype (detect_lines): for each catalogue line,
-    the residual summed over +-(3 instrumental sigma + tol_kms) around the line
-    is compared with 3 times its propagated error; only detected lines are masked.
-    Here the residual is observed flux minus the decomposed stellar spectrum.
-    ``lsf`` is the instrumental Gaussian sigma in Angstrom.
-    """
-    mask = np.zeros(wl.shape, dtype=bool)
-    if not np.isfinite(redshift):
-        return mask
-    residual = np.asarray(flux, dtype=float) - np.asarray(model, dtype=float)
-    eflux = np.asarray(eflux, dtype=float)
-    usable = ~np.asarray(bad, dtype=bool) & np.isfinite(residual) & np.isfinite(eflux) & (eflux > 0)
-    for centre in np.asarray(rest, dtype=float) * (1 + redshift):
-        width = np.interp(centre, wl, lsf, left=np.nan, right=np.nan)
-        if not (np.isfinite(width) and width > 0):
-            continue
-        window = np.abs(wl - centre) <= 3 * width + centre * tol_kms / __c__
-        good = window & usable
-        if good.sum() < 3:
-            continue
-        if np.sum(residual[good]) > 3 * np.sqrt(np.sum(eflux[good] ** 2)):
-            mask |= window
-    return mask
-
-
 def _stellar_sigma_fallback(settings):
     values = np.full(4, np.nan)
     try:
@@ -7426,6 +7398,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
     stellar_kinematics=None,
     ccf_template_out=None,
     max_stellar_sigma=None,
+    stellar_template_av=None,
 ):
     """Fit one RSS spectrum and return its DAP products.
 
@@ -7812,14 +7785,20 @@ def fit_individual_rss_spectrum_or_adopt_result(
     z_centre = z
     sigma_centre, sigma_step, sigma_min, sigma_max = args.sigma[:4]
     if direct_kinematics:
-        # Owner 2026-12-19: the CCF and the FIT3D fit use the observed clean flux,
-        # masking only the emission lines detected (>3 sigma) in the residual
-        # observed - decomposed stellar spectrum. Any failure keeps spec_stellar.
+        # Owner 2026-12-19: the CCF, FIT3D and NNLS use the observed clean flux with one
+        # line mask: the strong lines plus the clearly detected components (the
+        # multi-component continuum mask: S/N >= multicomp_scan_sn_cut). Without that
+        # mask, the strong-line windows at the stellar and gas redshifts.
+        # Any failure keeps spec_stellar.
         try:
-            observed_line_mask = _residual_line_mask(
-                wl, flux, spec_stellar, eflux, bad_pixel_mask, lsf,
-                np.asarray(continuum_lines['wl'], dtype=float), z_line_mask,
-                float(getattr(args, 'velocity_tolerance', 100.0)))
+            if continuum_mask is not None:
+                observed_line_mask = np.asarray(continuum_mask, dtype=bool).copy()
+            else:
+                from lvmdap.multicomp_continuum import catalogue_prior_mask
+                strong = np.asarray(continuum_lines['wl'], dtype=float)
+                observed_line_mask = catalogue_prior_mask(wl, lsf, strong, z_line_mask)
+                if z_gas_input is not None and np.isfinite(z_gas_input):
+                    observed_line_mask |= catalogue_prior_mask(wl, lsf, strong, float(z_gas_input))
         except Exception as exc:
             message = ' '.join(str(exc).splitlines())
             print(f'# Stellar line mask fiber {i_fib}: failed ({type(exc).__name__}: {message}); '
@@ -7841,8 +7820,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
             template, integrated_gas_z = stellar_kinematics
             if template is None:
                 raise ValueError('no integrated RSP template')
-            # Owner 2026-12-19: only the residual-detected lines are masked
-            # (plus bad pixels and the general/sky mask).
+            # Owner 2026-12-19: strong lines plus clearly detected components, bad pixels.
             if observed_line_mask is None:
                 raise ValueError('no residual line mask')
             ccf_mask = bad_pixel_mask | observed_line_mask
@@ -7925,6 +7903,79 @@ def fit_individual_rss_spectrum_or_adopt_result(
             sigma_centre = min(max(float(sigma_centre), sigma_min), sigma_max)
         except Exception as exc:
             print(f'# Stellar sigma limit fiber {i_fib}: not applied ({type(exc).__name__}: {exc})')
+
+    # Optional NNLS stellar kinematics (owner 2026-12-19, YAML stellar_kinematics_method: nnls):
+    # the prototype NNLS fit of the rsp-nl-file templates sets z and sigma*; FIT3D then runs
+    # with both fixed. z range: as set above (CCF or fallback); sigma* range: args.sigma,
+    # with the LV cap. Any failure keeps the FIT3D search configured above.
+    nnls_kin = None
+    kinematics_method = str(getattr(args, 'stellar_kinematics_method', 'fit3d')).lower()
+    if (kinematics_method in ('nnls', 'grid')
+            and direct_kinematics and not adopting_stellar_fit):
+        try:
+            from lvmdap.stellar_nnls import fit_stellar_kinematics_nnls
+            s_centre, s_step, s_low, s_high = _stellar_sigma_fallback(args.sigma)
+            if (kinematics_method == 'nnls' and max_stellar_sigma is not None
+                    and np.isfinite(max_stellar_sigma) and max_stellar_sigma > 0):
+                s_high = min(s_high, float(max_stellar_sigma))
+                s_low = min(s_low, s_high)
+            av_nnls = getattr(SPS_master, 'best_AV', None) if SPS_master is not None else None
+            if av_nnls is None or not np.isfinite(av_nnls):
+                av_nnls = float(args.AV[0])
+            nnls_bad = bad_pixel_mask.copy()
+            if continuum_mask is not None:
+                nnls_bad |= continuum_mask
+            if observed_line_mask is not None:
+                nnls_bad |= observed_line_mask
+            z_range = ((z_fit_min, z_fit_max) if z_fit_step > 0 and z_fit_max > z_fit_min
+                       else (z_centre, z_centre))
+            if kinematics_method == 'grid':
+                # Owner 2026-12-19: 2D (v*, sigma*) grid at 5 km/s with the template of the
+                # previous fit (LV: brightest spectrum), shape matched with the 5 A spline;
+                # v* over z_start +- velocity_tolerance (within the redshift bounds),
+                # sigma* over args.sigma (no 1.2 sigma*_brightest cap); A_V of that fit.
+                from lvmdap.stellar_grid import fit_stellar_kinematics_grid
+                half_width = float(getattr(args, 'velocity_tolerance', 100.0)) / __c__
+                g_lo, g_hi = map(float, args.redshift[2:4])
+                low = max(z_start - half_width, g_lo) if np.isfinite(g_lo) else z_start - half_width
+                high = min(z_start + half_width, g_hi) if np.isfinite(g_hi) else z_start + half_width
+                if not low < high:
+                    low, high = z_start - half_width, z_start + half_width
+                av_grid = (stellar_template_av if stellar_template_av is not None
+                           and np.isfinite(stellar_template_av) else av_nnls)
+                av_nnls = float(av_grid)
+                nnls_kin = fit_stellar_kinematics_grid(
+                    wl, flux, eflux, lsf, nnls_bad, template=stellar_kinematics[0],
+                    w_range_nl=args.w_range_nl, z0=float(z_start), z_range=(low, high),
+                    sigma_range=(s_low, s_high), av=av_nnls,
+                    dw=float(getattr(args, 'stellar_ratio_smooth_dw', None) or 5.),
+                    # Owner 2026-12-19: pass 2 masks only bad pixels (+ general/sky mask)
+                    # and the lines detected in the pass-1 residual.
+                    refine_bad=bad_pixel_mask)
+            else:
+                nnls_kin = fit_stellar_kinematics_nnls(
+                    wl, flux, eflux, lsf, nnls_bad, rsp_file=args.rsp_nl_file,
+                    w_range_nl=args.w_range_nl, z0=float(z_centre), z_range=z_range,
+                    sigma_range=(s_low, s_high), av=float(av_nnls),
+                    line_rest=None,  # same line mask as CCF/FIT3D: no extra detection pass
+                    ratio_dw=getattr(args, 'stellar_ratio_smooth_dw', None),
+                    tol_kms=float(getattr(args, 'velocity_tolerance', 100.0)))
+            z_centre = z_fit_min = z_fit_max = float(nnls_kin['z'])
+            z_fit_step = 0.
+            sigma_centre = sigma_min = sigma_max = float(nnls_kin['sigma'])
+            sigma_step = 0.
+            if fixed_stellar_redshift or verbose:
+                kind = 'integrated' if fixed_stellar_redshift else f'fiber {i_fib}'
+                print(f"# Stellar {kinematics_method.upper()} {kind}: v={nnls_kin['z']*__c__:.1f}+-{nnls_kin['e_z']*__c__:.1f} km/s"
+                      f"{' (edge)' if nnls_kin['z_at_edge'] else ''}, "
+                      f"sigma={nnls_kin['sigma']:.1f}+-{nnls_kin['e_sigma']:.1f} km/s"
+                      f"{' (edge)' if nnls_kin['sigma_at_edge'] else ''}, AV={av_nnls:.2f}, "
+                      f"lines masked {nnls_kin['lines_masked']}")
+        except Exception as exc:
+            message = ' '.join(str(exc).splitlines())
+            print(f'# Stellar {kinematics_method.upper()} fiber {i_fib}: failed ({type(exc).__name__}: {message}); '
+                  f'FIT3D search kept')
+            nnls_kin = None
 
     if adopting_stellar_fit:
         if verbose:
@@ -8014,8 +8065,16 @@ def fit_individual_rss_spectrum_or_adopt_result(
             bin_AV=args.bin_AV,
             SPS_master=SPS_master,
             strict_redshift_bounds=stellar_redshift_only or ccf_search or free_z_search,
-            strict_sigma_bounds=ccf_search,
+            strict_sigma_bounds=ccf_search or nnls_kin is not None,
+            sigma_error_fallback=(nnls_kin['e_sigma'] if nnls_kin is not None else np.nan),
+            # Owner 2026-12-19: optional 5 A ratio continuum in the nonlinear fit (YAML).
+            nl_ratio_smooth_dw=(getattr(args, 'stellar_ratio_smooth_dw', None)
+                                if direct_kinematics else None),
         )
+        if nnls_kin is not None:
+            # FIT3D ran with z and sigma* fixed at the NNLS values: report the NNLS errors.
+            SPS.e_redshift = float(nnls_kin['e_z'])
+            SPS.e_sigma = float(nnls_kin['e_sigma'])
         if free_z_search and z_fit_step > 0:
             # Edge flag (log only): z stopped at the search limit is not a measurement.
             best_z = float(SPS.best_redshift)
@@ -8045,6 +8104,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
                         SPS.models.wavelength,
                         coefficients[positive] @ SPS.models.flux_models[positive])
                 ccf_template_out['sigma'] = float(SPS.best_sigma)
+                ccf_template_out['AV'] = float(SPS.best_AV)
                 ccf_template_out['redshift'] = float(SPS.best_redshift)
             except Exception as exc:
                 print(f'# Integrated CCF template unavailable ({type(exc).__name__}: {exc})')

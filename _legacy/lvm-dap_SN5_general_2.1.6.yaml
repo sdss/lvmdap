@@ -63,6 +63,12 @@ n_iter: 5
 peak_threshold: 2
 n_cut_peaks: 1
 velocity_tolerance: 150
+# Stellar v* and sigma*: fit3d (FIT3D search), nnls (NNLS of the rsp-nl-file templates) or grid (2D v*/sigma*
+# grid at 5 km/s with the previous fit's template, LV: brightest spectrum); nnls/grid then run FIT3D with both fixed
+stellar_kinematics_method: fit3d
+# Optional width (A) of the spline continuum of the data/model ratio in the stellar
+# kinematic fit (FIT3D nonlinear fit and NNLS); null keeps the FIT3D median-ratio smoothing
+stellar_ratio_smooth_dw: null
 min_matches: 3
 max_cluster_span: 300
 max_adjacent_distance: 100

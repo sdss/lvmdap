@@ -10,6 +10,8 @@ LVM-DAP analyzes spectra from the SDSS-V Local Volume Mapper. It fits the integr
 - SIMBAD lookups can try alternate mirrors after a connection or service error. A TAP query error such as a busy-service response can still stop classification. Magellanic Cloud runs continue without star cleaning if the Gaia catalogue cannot be obtained.
 - In the Local Volume refit, an unusable BEST flux error for a Milky Way line triggers masking of that line's fitted ±3σ window in the affected spectrum.
 - DAP and MODEL products record version 2.1.6 and the source commit (`DAP_SHA`).
+- Stellar kinematics (see [Stellar velocity and dispersion](#stellar-velocity-and-dispersion)): a cross-correlation (CCF) guess precedes each direct stellar fit, which now uses the observed spectrum with only the detected emission lines masked. The `RSP` table gains `ccf_*` columns, and the integrated CCF is saved as `ccf_integrated.LABEL.png`.
+- The per-fiber `# Gaia star fit` log lines are printed only with `verbose: true`.
 
 [Reconstruction and fitting details](docs/reconstruction-and-fitting.md)
 
@@ -198,6 +200,28 @@ Cube mode uses its own input path. Keep `--in_rss` and `--lvmsim` off. The full 
 ```sh
 python cmdline_tools/LVMview_DAP_cube.py run-cube.cube.dap.fits --list-planes
 ```
+
+## Stellar velocity and dispersion
+
+Each directly fitted spectrum is processed in this order:
+
+1. Ca H+K absorption fit within ±`velocity_tolerance`/5 of the starting redshift.
+2. Cross-correlation with the RSP template over ±3.5 × `velocity_tolerance`, using the observed spectrum with only the emission lines detected above 3σ masked.
+   - A CCF is valid if its peak is at least 0.2 and its velocity lies within the `redshift` bounds.
+   - A valid CCF restricts the stellar fit to a narrow range around its velocity.
+3. Otherwise the stellar fit searches the redshift over ±`velocity_tolerance` around the starting value, within the `redshift` bounds. A velocity that stops at that limit is reported in the log.
+
+In the Local Volume refit, the brightest continuum spectrum among the galaxy fibers (excluding fibers with an uncleaned Gaia star) is fitted first:
+
+- **Integrated spectrum:** its stellar velocity is restricted to ±`velocity_tolerance` around the brightest spectrum's velocity, and its stellar dispersion stays free.
+- **Individual spectra:** the brightest spectrum's velocity is their starting value and its RSP mixture is their CCF template. Their stellar dispersion is limited to 1.2 times its dispersion.
+
+| YAML key | Survey value | Role |
+| --- | --- | --- |
+| `velocity_tolerance` | 150 km/s | Sets the Ca H+K range (/5), the CCF search (×3.5) and the fallback redshift search (×1) |
+| `sigma` | guess, step, min, max (km/s) | Stellar dispersion search when the CCF does not constrain it |
+| `w-range-nl` | Å | Wavelength range of the nonlinear stellar fit and of the CCF |
+| `n_narrow` | 5 Å | Continuum smoothing used to flatten the spectrum for the CCF |
 
 ## Gas discovery and emission-line fits
 
