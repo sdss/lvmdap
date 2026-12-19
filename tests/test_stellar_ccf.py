@@ -1,218 +1,198 @@
-"""Synthetic stellar CCF checks. This file uses no LVM data."""
-from copy import deepcopy
-from time import perf_counter
+"""Synthetic checks for the per-spectrum CCF and FIT3D dispersion setup."""
+
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from zlib import crc32
 
 from astropy.table import Table
 import numpy as np
 
 from lvmdap import dap_core
-from lvmdap.stellar_ccf import C_KMS, measure_stellar_ccf
+from lvmdap.pyFIT3D.modelling.stellar import _sigma_profile_error
+from lvmdap.random_seed import run_random_seed
+from lvmdap.stellar_ccf import CCF_COLUMNS, C_KMS, NOISY_MOCKS, measure_stellar_ccf
 
 
-WINDOWS = ((3890., 4050.), (3890., 5300.))
-Z_TRUE = 0.0055
-OFFSETS = (35., 100.)
-Z_GUESS = (1 + Z_TRUE) * np.exp(-OFFSETS[0] / C_KMS) - 1
-V_RANGE = 450.
-SIGMA_LSF_ANGSTROM = .6
-SIGMAS = np.arange(0., 301., 5.)
-LINES = (
-    (3889.1, .40, 1.25), (3933.66, .72, 1.65), (3968.47, .63, 1.55),
-    (3970.07, .42, 1.3), (4101.74, .44, 1.65), (4300., .39, 3.2),
-    (4340.47, .52, 1.6), (4861.33, .53, 1.75), (5167.32, .33, .85),
-    (5172.68, .47, 1.05), (5183.60, .46, .95), (5270.40, .40, 1.1),
-)
+WINDOW = (3750., 4200.)
+Z = 0.001
+PRIOR = (Z - 400. / C_KMS, Z + 400. / C_KMS)
+LSF = 0.6
+LINES = ((3889.1, .40, 1.25), (3933.66, .72, 1.65),
+         (3968.47, .63, 1.55), (4101.74, .44, 1.65))
 
 
-def spectrum(wave, redshift, dispersion):
-    """Sample analytically broadened absorption lines with a 0.6 Å LSF."""
-    continuum = 1.15 + 0.00022 * (wave - 4600)
-    absorption = np.zeros_like(wave)
+def spectrum(wave, redshift, lsf):
+    flux = np.ones_like(wave)
     for rest, depth, width in LINES:
-        observed = rest * (1 + redshift)
-        log_width = np.hypot(width * (1 + redshift), SIGMA_LSF_ANGSTROM) / observed
-        broadened = np.hypot(log_width, dispersion / C_KMS)
-        offset = np.log(wave / observed) / broadened
-        absorption += depth * log_width / broadened * np.exp(-0.5 * offset**2)
-    return continuum * (1 - absorption)
+        centre = rest * (1 + redshift)
+        intrinsic = width * (1 + redshift)
+        broadened = np.hypot(intrinsic, lsf)
+        flux -= depth * intrinsic / broadened * np.exp(-0.5 * ((wave - centre) / broadened)**2)
+    return flux
 
 
-def setup(window, z_guess=Z_GUESS):
-    low, high = np.asarray(window) * (1 + z_guess)
-    wave = np.arange(low - 25., high + 25., .5)
-    template = spectrum(wave, z_guess, 0)
-    return wave, template
-
-
-def measure(window, wave, template, data, error=None, mask=None, *, z_guess=Z_GUESS, seed=35145):
-    if error is None:
-        error = np.full_like(data, .01)
-    if mask is None:
-        mask = np.zeros_like(data, dtype=bool)
-    return measure_stellar_ccf(wave, data, error, mask, template, z_guess,
-                               SIGMAS, V_RANGE, window=window, seed=seed)
-
-
-def velocity_error(result):
-    return C_KMS * np.log((1 + result['z']) / (1 + Z_TRUE))
-
-
-def velocity_tolerance(window):
-    """One tenth of the instrumental FWHM at the observed window centre."""
-    centre = np.mean(window) * (1 + Z_TRUE)
-    fwhm = 2 * np.sqrt(2 * np.log(2)) * SIGMA_LSF_ANGSTROM
-    return .1 * C_KMS * fwhm / centre
+def synthetic_spectrum():
+    rest_wave = np.arange(3700., 4251., .5)
+    wave = rest_wave * (1 + Z)
+    template = (rest_wave, spectrum(rest_wave, 0., 0.))
+    return wave, spectrum(wave, Z, LSF), np.full_like(wave, .01), np.full_like(wave, LSF), template
 
 
 class StellarCCFTest(unittest.TestCase):
-    def test_noise_free(self):
-        self._check_calibration(mask_ca_h=False)
+    def test_seeded_measurement(self):
+        wave, flux, error, lsf, template = synthetic_spectrum()
+        bad = np.zeros_like(wave, dtype=bool)
+        operands = (wave, flux, error, lsf, bad, template, Z, PRIOR, WINDOW, 5.)
+        first = measure_stellar_ccf(*operands, seed=35145)
+        second = measure_stellar_ccf(*operands, seed=35145)
+        self.assertIn(first['ccf_valid'], (1, 3))
+        self.assertGreaterEqual(first['ccf_peak'], .2)
+        self.assertTrue(np.isfinite(first['e_ccf_vel']))
+        tolerance = .1 * C_KMS * 2 * np.sqrt(2 * np.log(2)) * LSF / (np.mean(WINDOW) * (1 + Z))
+        self.assertLessEqual(abs(first['ccf_vel'] - C_KMS * Z), tolerance)
+        np.testing.assert_equal(first, second)
 
-    def test_masking(self):
-        self._check_calibration(mask_ca_h=True)
+    def test_all_masked(self):
+        wave, flux, error, lsf, template = synthetic_spectrum()
+        bad = np.ones_like(wave, dtype=bool)
+        result = measure_stellar_ccf(wave, flux, error, lsf, bad, template, Z, PRIOR, WINDOW, 5., seed=6101)
+        self.assertTrue(all(np.isnan(result[column]) for column in CCF_COLUMNS))
+        self.assertTrue(np.isnan(result['unresolved_sigma_limit']))
 
-    def _check_calibration(self, *, mask_ca_h):
-        for window in WINDOWS:
-            for offset in OFFSETS:
-                z_guess = (1 + Z_TRUE) * np.exp(-offset / C_KMS) - 1
-                wave, template = setup(window, z_guess)
-                if mask_ca_h:
-                    mask = np.abs(wave - 3968.47 * (1 + Z_TRUE)) <= 4.
-                else:
-                    mask = np.zeros_like(wave, dtype=bool)
-                for dispersion in (30, 80, 150, 250):
-                    with self.subTest(window=window, offset=offset, dispersion=dispersion):
-                        data = spectrum(wave, Z_TRUE, dispersion)
-                        data[mask] = 1000.
-                        result = measure(window, wave, template, data, mask=mask, z_guess=z_guess)
-                        print(f'CCF calibration {window} masked={mask_ca_h} offset={offset:g} '
-                              f'sigma={dispersion} v={velocity_error(result):+.3f} '
-                              f'disp={result["disp"]:.3f} v_bias={result["v_bias"]:+.3f} '
-                              f'calib_resid={result["calib_resid"]:+.3f} '
-                              f'mocks={result["n_mc_valid"]}/50 reason={result["reason"]}', flush=True)
-                        self.assertTrue(result['valid'], result)
-                        self.assertLessEqual(abs(velocity_error(result)), velocity_tolerance(window), result)
-                        tolerance = .05 if mask_ca_h else .03
-                        self.assertLessEqual(abs(result['disp'] - dispersion), tolerance * dispersion, result)
+    def test_unresolved_result_retains_zero_mc_error_and_calibration_limit(self):
+        wave, flux, error, lsf, template = synthetic_spectrum()
+        bad = np.zeros_like(wave, dtype=bool)
+        velocity = C_KMS * Z
+        unresolved = (velocity, 9., .9)
+        calibration = [(velocity, 10. + i, .9) for i in range(21)]
+        moments = [unresolved, *calibration, *([unresolved] * NOISY_MOCKS)]
+        with patch('lvmdap.stellar_ccf._main_lobe', side_effect=moments):
+            result = measure_stellar_ccf(wave, flux, error, lsf, bad, template, Z, PRIOR, WINDOW, 5., seed=6101)
+        self.assertEqual(result['ccf_valid'], 3)
+        self.assertEqual(result['ccf_disp'], 0.)
+        self.assertEqual(result['e_ccf_disp'], 0.)
+        self.assertEqual(result['unresolved_sigma_limit'], 20.)
 
-    def test_noisy_recovery(self):
-        for window in WINDOWS:
-            wave, template = setup(window)
-            truth = spectrum(wave, Z_TRUE, 80)
-            continuum = 1.15 + .00022 * (wave - 4600)
-            for sn in (5, 15, 50):
-                with self.subTest(window=window, sn=sn):
-                    rng = np.random.default_rng(20261217 + sn)
-                    error = continuum / sn
-                    start = perf_counter()
-                    results = [measure(window, wave, template, truth + rng.normal(0, error), error,
-                                       seed=20261217 + i) for i in range(30)]
-                    seconds = (perf_counter() - start) / len(results)
-                    valid = [item for item in results if item['valid']]
-                    self.assertTrue(valid, [item['reason'] for item in results])
-                    v = np.array([velocity_error(item) for item in valid])
-                    sigma = np.array([item['disp'] - 80 for item in valid])
-                    uncertainty = [item for item in valid if np.isfinite(item['e_z'])]
-                    e_v = np.median([item['e_z'] * C_KMS / (1 + item['z'])
-                                     for item in uncertainty]) if uncertainty else np.nan
-                    e_sigma = np.median([item['e_disp'] for item in uncertainty]) if uncertainty else np.nan
-                    bias_v, bias_sigma = np.median(v), np.median(sigma)
-                    spread_v, spread_sigma = np.std(v), np.std(sigma)
-                    ratio_v, ratio_sigma = e_v / spread_v, e_sigma / spread_sigma
-                    print(f'CCF {window} S/N={sn}: {len(valid)}/30; uncertainty={len(uncertainty)}/30; '
-                          f'v={bias_v:+.3f} scatter={spread_v:.3f} e={e_v:.3f} ratio={ratio_v:.3f}; '
-                          f'disp={bias_sigma:+.3f} scatter={spread_sigma:.3f} '
-                          f'e={e_sigma:.3f} ratio={ratio_sigma:.3f}; {seconds:.4f} s/spectrum',
-                          flush=True)
-                    for measurement, bias, error_median, ratio in (
-                        ('velocity', bias_v, e_v, ratio_v),
-                        ('dispersion', bias_sigma, e_sigma, ratio_sigma),
-                    ):
-                        with self.subTest(measurement=measurement):
-                            self.assertLessEqual(abs(bias), error_median)
-                            self.assertTrue(1 / 1.5 <= ratio <= 1.5, ratio)
 
-    def test_seed(self):
-        for window in WINDOWS:
-            with self.subTest(window=window):
-                wave, template = setup(window)
-                data = spectrum(wave, Z_TRUE, 80)
-                first = measure(window, wave, template, data, seed=6101)
-                repeat = measure(window, wave, template, data, seed=6101)
-                self.assertTrue(first['valid'], first)
-                self.assertGreaterEqual(first['n_mc_valid'], 25)
-                for field in ('e_z', 'e_disp', 'n_mc_valid'):
-                    self.assertEqual(first[field], repeat[field])
+class SigmaProfileTest(unittest.TestCase):
+    def test_parabola_uses_nearby_samples_and_lowest_duplicate(self):
+        sigma = (80., 92., 96., 100., 104., 108., 120.)
+        profile = [(value, 30. + ((value - 100.) / 3.)**2) for value in sigma]
+        profile.append((100., 1000.))
+        fit = np.polynomial.polynomial.polyfit
+        with patch.object(np.polynomial.polynomial, 'polyfit', wraps=fit) as parabola:
+            self.assertAlmostEqual(_sigma_profile_error(profile), 3.)
+        self.assertEqual(len(parabola.call_args.args[0]), 5)
 
-    def test_edges_and_failure(self):
-        for window in WINDOWS:
-            wave, template = setup(window)
-            for name in ('outside_velocity', 'all_masked', 'outside_dispersion'):
-                with self.subTest(window=window, case=name):
-                    outside = (1 + Z_GUESS) * np.exp(535 / C_KMS) - 1
-                    redshift = outside if name == 'outside_velocity' else Z_TRUE
-                    dispersion = 380 if name == 'outside_dispersion' else 80
-                    data = spectrum(wave, redshift, dispersion)
-                    mask = np.full_like(wave, name == 'all_masked', dtype=bool)
-                    result = measure(window, wave, template, data, mask=mask)
-                    self._assert_invalid(result)
+    def test_one_sided_nearby_points_use_the_bracketing_triple(self):
+        profile = [(70., 100.), (80., 0.), (81., .5), (82., 2.), (83., 4.5), (84., 8.)]
+        self.assertAlmostEqual(_sigma_profile_error(profile), np.sqrt(110. / 105.))
 
-    def _assert_invalid(self, result):
-        self.assertFalse(result['valid'], result)
-        self.assertTrue(result['reason'])
-        self.assertTrue(all(np.isnan(result[key]) for key in ('z', 'e_z', 'disp', 'e_disp', 'r')))
+    def test_fallbacks(self):
+        self.assertTrue(np.isnan(_sigma_profile_error([(45., 2.), (45., 1.)])))
+        self.assertEqual(_sigma_profile_error([(45., 1.), (60., 2.)]), 15.)
+        self.assertEqual(_sigma_profile_error([(10., 1.), (20., 2.), (30., 5.)]), 20.)
+        self.assertEqual(_sigma_profile_error([(10., 10.), (20., 0.), (30., np.nan)],
+                                              fit_curvature=False), 20.)
+        with patch.object(np.polynomial.polynomial, 'polyfit', side_effect=np.linalg.LinAlgError):
+            self.assertEqual(_sigma_profile_error([(10., 12.), (20., 2.), (30., 12.)]), 20.)
 
-    def test_default_off_identity(self):
-        for window in WINDOWS:
-            with self.subTest(window=window):
-                self._check_default_off(window)
 
-    def _check_default_off(self, window):
-        wave, template = setup(window)
-        data = spectrum(wave, Z_TRUE, 80)
-        error = np.ones_like(wave)
+class FIT3DSetupTest(unittest.TestCase):
+    def _fit_inputs(self, sigma, *, dispersion=0., error=0., unresolved_limit=20., seed_state=(123, 7),
+                    ccf_vel=Z * C_KMS, velocity_tolerance=None, max_stellar_sigma=None):
+        wave, flux, eflux, lsf, template = synthetic_spectrum()
         args = SimpleNamespace(
-            redshift=[Z_GUESS, 0., Z_GUESS - .001, Z_GUESS + .001],
-            plot=False, mask_file=None, rsp_file='rsp.fits', rsp_nl_file='rsp_nl.fits',
-            config_file='fit.config', w_range=window, w_range_nl=window,
-            flux_scale=(-1, 1), emission_lines_file=None, ignore_gas=True,
-            single_gas_fit=True, sigma_gas=1., sigma=(1., 10., .1, 300.),
-            AV=(0., .1, 0., 1.), sigma_inst=.6, label='test', output_path='.',
-            bin_AV=10)
-        state = SimpleNamespace(
-            best_redshift=Z_GUESS, e_redshift=.0001, best_sigma=70., e_sigma=20.,
-            spectra={'model_ssp_min_uncorr': template, 'model_joint': template})
-        decomposition = {'stellar_interpolated': data,
-                         'line_mask': np.zeros_like(wave, dtype=bool),
-                         'eline_residual': np.zeros_like(wave)}
-        def make_fit(*_, **__):
-            sps = deepcopy(state)
-            sps.output_fits_hdu = lambda **_: sps.spectra['model_joint'].copy()
-            return None, sps
+            redshift=[Z, 0., *PRIOR], sigma=sigma, plot=False, mask_file=None,
+            rsp_file='rsp.fits', rsp_nl_file='rsp_nl.fits', config_file='fit.config',
+            w_range=WINDOW, w_range_nl=WINDOW, flux_scale=(-1, 1), emission_lines_file=None,
+            ignore_gas=True, single_gas_fit=True, sigma_gas=1., AV=(0., .1, 0., 1.),
+            sigma_inst=LSF, label='test', output_path='.', bin_AV=10,
+        )
+        if velocity_tolerance is not None:
+            args.velocity_tolerance = velocity_tolerance
+        decomposition = {'stellar_interpolated': flux, 'eline_residual': np.zeros_like(wave),
+                         'line_mask': np.zeros_like(wave, dtype=bool)}
+        result = dict(ccf_vel=ccf_vel, e_ccf_vel=2., ccf_disp=dispersion, e_ccf_disp=error,
+                      ccf_peak=.9, ccf_valid=3, unresolved_sigma_limit=unresolved_limit)
+        token = run_random_seed.set(seed_state)
+        try:
+            with (patch.object(dap_core, 'decompose_spectrum_masked_iterative', return_value=decomposition),
+                  patch.object(dap_core, 'process_elines_spec'),
+                  patch.object(dap_core, 'fit_emission_line_system', return_value=None) as ca_hk,
+                  patch.object(dap_core, 'measure_stellar_ccf', return_value=result) as ccf,
+                  patch.object(dap_core, 'auto_rsp_elines_rnd', side_effect=RuntimeError('FIT3D intercepted')) as fit):
+                with self.assertRaisesRegex(RuntimeError, 'FIT3D intercepted'):
+                    dap_core.fit_individual_rss_spectrum_or_adopt_result(
+                        wave, flux, eflux, lsf, Table({'id': ['fiber']}), 0,
+                        Table({'wl': np.array([], dtype=float)}), [], {}, args,
+                        stellar_kinematics=(template, Z), fit_PM=False, fit_NP=False,
+                        max_stellar_sigma=max_stellar_sigma,
+                    )
+            self.assertEqual(run_random_seed.get(), seed_state)
+            self.assertEqual(ccf.call_args.kwargs['seed'].entropy,
+                             [seed_state[0] if seed_state else 0, crc32(b'fiber')])
+            self.ccf_kwargs = ccf.call_args.kwargs
+            self.ca_hk_kwargs = ca_hk.call_args.kwargs
+            return fit.call_args.kwargs
+        finally:
+            run_random_seed.reset(token)
 
-        with (patch.object(dap_core, 'decompose_spectrum_masked_iterative',
-                           return_value=decomposition),
-              patch.object(dap_core, 'process_elines_spec'),
-              patch.object(dap_core, 'auto_rsp_elines_rnd', side_effect=make_fit) as rsp,
-              patch.object(dap_core, '_adopt_stellar_ccf') as ccf,
-              patch.object(dap_core, '_residual_continuum', return_value=(np.zeros_like(wave), 25., 0)),
-              patch.object(dap_core, 'create_rsp_table', side_effect=lambda i, sps: Table(
-                  {'id_fib': [i], 'z': [sps.best_redshift], 'disp': [sps.best_sigma]})),
-              patch.object(dap_core, 'create_coeffs_table', return_value=Table({'id_fib': [0]})),
-              patch.object(dap_core, 'create_elines_table', return_value=Table({'id_fib': [0]}))):
-            def run(**kwargs):
-                return dap_core.fit_individual_rss_spectrum_or_adopt_result(
-                    wave, data, error, error, Table({'id': ['fiber']}), 0, Table(),
-                    [], {}, args, fixed_stellar_redshift=True, fit_PM=False, fit_NP=False, **kwargs)
-            default = run()
-            explicit = run(stellar_ccf=False)
-            ccf.assert_not_called()
-            self.assertEqual(rsp.call_args_list[0].kwargs, rsp.call_args_list[1].kwargs)
-            for original, disabled in zip(rsp.call_args_list[0].args, rsp.call_args_list[1].args):
-                np.testing.assert_array_equal(original, disabled)
-            np.testing.assert_array_equal(default[0].as_array(), explicit[0].as_array())
-            np.testing.assert_array_equal(default[-2], explicit[-2])
-            self.assertEqual(explicit[-1].best_sigma, state.best_sigma)
+    def test_unresolved_and_resolved_search_ranges(self):
+        cases = (
+            ((35., 5., .1, 300.), 0., 0., 20., (20., 5., .1, 20.)),
+            ((10., 3., .1, 15.), 0., 2., 20., (10., 3., .1, 15.)),
+            ((35., 5., 25., 300.), 0., 0., 20., (35., 5., 25., 300.)),
+            ((10., 5., .1, 300.), 90., 5., np.nan, (90., 5., 75., 105.)),
+            ((35., 5., 20., 300.), 0., 0., 20., (20., 0., 20., 20.)),
+            ((10., 5., .1, 30.), 90., 5., np.nan, (10., 5., .1, 30.)),
+            ((12., 5., 30., .1), 0., 0., 20., (12., 0., 12., 12.)),
+            ((np.nan, np.nan, .1, 300.), 0., 0., 20., (.1, 0., .1, 20.)),
+        )
+        for yaml_sigma, dispersion, error, limit, expected in cases:
+            with self.subTest(sigma=yaml_sigma, dispersion=dispersion, limit=limit):
+                fit = self._fit_inputs(yaml_sigma, dispersion=dispersion, error=error, unresolved_limit=limit)
+                self.assertEqual(tuple(fit[key] for key in ('input_sigma', 'delta_sigma', 'min_sigma', 'max_sigma')),
+                                 expected)
+
+    def test_ccf_seed_without_run_context(self):
+        self._fit_inputs((10., 5., .1, 300.), seed_state=None)
+
+    def test_ca_hk_range_and_ccf_search_follow_velocity_tolerance(self):
+        self._fit_inputs((10., 5., .1, 300.), velocity_tolerance=150.)
+        self.assertAlmostEqual(self.ca_hk_kwargs['velocity_range'], 30.)
+        self.assertAlmostEqual(self.ccf_kwargs['half_range_kms'], 525.)
+
+    def test_failed_ccf_gives_free_z_search(self):
+        # Owner 2026-12-19: CCF not valid -> FIT3D z search over z_stars +- velocity_tolerance.
+        sigma = (10., 5., .1, 300.)
+        fit = self._fit_inputs(sigma, ccf_vel=np.nan, dispersion=np.nan, error=np.nan,
+                               unresolved_limit=np.nan, velocity_tolerance=150.)
+        half = 150. / C_KMS
+        self.assertAlmostEqual(fit['input_redshift'], Z)
+        self.assertAlmostEqual(fit['min_redshift'], max(Z - half, PRIOR[0]))
+        self.assertAlmostEqual(fit['max_redshift'], min(Z + half, PRIOR[1]))
+        self.assertAlmostEqual(fit['delta_redshift'], half / 10)
+        self.assertEqual(tuple(fit[key] for key in ('input_sigma', 'delta_sigma', 'min_sigma', 'max_sigma')),
+                         sigma)
+        self.assertTrue(fit['strict_redshift_bounds'])
+        self.assertFalse(fit['strict_sigma_bounds'])
+
+    def test_lv_sigma_cap(self):
+        # Owner 2026-12-19 (LV): per-bin sigma* <= 1.2 sigma* of the brightest spectrum.
+        for ccf_vel in (Z * C_KMS, np.nan):
+            with self.subTest(ccf_vel=ccf_vel):
+                fit = self._fit_inputs((10., 5., .1, 300.), ccf_vel=ccf_vel, dispersion=np.nan,
+                                       error=np.nan, unresolved_limit=np.nan, max_stellar_sigma=60.)
+                self.assertLessEqual(fit['max_sigma'], 60.)
+                self.assertLessEqual(fit['input_sigma'], fit['max_sigma'])
+                self.assertLessEqual(fit['min_sigma'], fit['max_sigma'])
+
+    def test_valid_ccf_sets_narrow_strict_search(self):
+        fit = self._fit_inputs((10., 5., .1, 300.))
+        half = 15. / C_KMS
+        self.assertAlmostEqual(fit['min_redshift'], max(Z - half, PRIOR[0]))
+        self.assertAlmostEqual(fit['max_redshift'], min(Z + half, PRIOR[1]))
+        self.assertAlmostEqual(fit['delta_redshift'], half / 10)
+        self.assertTrue(fit['strict_redshift_bounds'])

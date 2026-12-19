@@ -1,4 +1,4 @@
-"""Bin an lvmSFrame into hexagonal apertures of science fibers."""
+"""Bin an LVM frame into hexagonal or square apertures using its SLITMAP."""
 
 import argparse
 
@@ -15,13 +15,17 @@ def main(argv=None):
         Command-line tokens for this invocation. Defaults to ``None``.
     """
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('source', metavar='lvmSFrame-EXPNUM.fits')
+    parser.add_argument('source', metavar='INPUT.fits')
     parser.add_argument('outdir', metavar='OUTPUT_DIR')
     parser.add_argument(
         '--hex-radius', type=int, default=DEFAULT_HEX_RADIUS, metavar='RINGS',
-        help='Rings around each bin centre: 1 = 7 fibers, 2 = 19 (default), 3 = 37',
+        help=('Rings around each bin centre. Radius 1 gives 7 hex or 9 square members. '
+              'Radius 2 gives 19 hex or 25 square members (default).'),
     )
     args = parser.parse_args(argv)
     if args.hex_radius < 1:
         parser.error('--hex-radius must be a positive integer')
-    bin_sframe(args.source, args.outdir, hex_radius=args.hex_radius)
+    try:
+        bin_sframe(args.source, args.outdir, hex_radius=args.hex_radius)
+    except ValueError as exc:
+        parser.error(str(exc))

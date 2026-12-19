@@ -17,6 +17,7 @@ from scipy.interpolate import interp1d
 from scipy.ndimage import median_filter
 from astropy.io.fits.verify import VerifyWarning
 
+import matplotlib
 from matplotlib import use as mpl_use
 mpl_use('Agg')
 
@@ -1086,7 +1087,7 @@ def _map_marker_diameter(ax, ra, dec, bin_size, sf):
 def map_plot_DAP(tab_DAP,line='flux_Halpha_6562.85', \
                  vmin=0, vmax=0, title=None, filename='junk',\
                  cmap='Spectral', fsize=5, figs_dir='.',fig_type='png',\
-                 gamma=1.0, sf=1.0, tab_pt=None, bin_size=1):
+                 gamma=1.0, sf=1.0, tab_pt=None, bin_size=1, include_nonpositive=False):
 
     """Draw a fiber map for one DAP measurement column.
 
@@ -1124,6 +1125,8 @@ def map_plot_DAP(tab_DAP,line='flux_Halpha_6562.85', \
         Scale factor applied to the plotted fiber diameter of 35.6 arcsec. Defaults to ``1.0``.
     tab_pt : astropy.table.Table
         Pointing table aligned with the input data rows. Defaults to ``None``.
+    include_nonpositive : bool
+        Include finite signed and zero fluxes in automatic limits and the map.
 
     Returns
     -------
@@ -1166,7 +1169,7 @@ def map_plot_DAP(tab_DAP,line='flux_Halpha_6562.85', \
     if title is None:
         title = line.replace("_", " ")
     if vmin == vmax:
-        if line.startswith('flux_'):
+        if line.startswith('flux_') and not include_nonpositive:
             visible &= C > 0
         if not visible.any():
             print(f'# Map skipped: no usable values for {line}')
@@ -1206,7 +1209,8 @@ def map_plot_DAP_rgb(tab_DAP,\
                      rgb_scale=(1.0,1.0,1.0),\
                  vmin=0, vmax=0, titles=('r','g','b'), filename='junk',\
                 fsize=5, figs_dir='.',fig_type='png',\
-                     gamma=1.0, sf=1.0, tab_pt=None,fs=18, equal=True, bin_size=1):
+                     gamma=1.0, sf=1.0, tab_pt=None,fs=18, equal=True, bin_size=1,
+                     include_nonpositive=False):
 
     """Draw an RGB map from three DAP measurements.
 
@@ -1253,6 +1257,8 @@ def map_plot_DAP_rgb(tab_DAP,\
     equal : bool
         If True, use equal angular scales on both axes (aspect 1/cos(Dec)). Defaults to
         ``True``.
+    include_nonpositive : bool
+        Include fibers with finite zero or signed flux in the map.
 
     Returns
     -------
@@ -1295,7 +1301,11 @@ def map_plot_DAP_rgb(tab_DAP,\
         for key in rgb_key
     ]) * rgb_scale
     visible = on_sky & np.any(np.isfinite(rgb), axis=1)
-    if vmin == vmax:
+    if vmin == vmax and include_nonpositive and visible.any():
+        finite_rgb = rgb[visible]
+        vmin, vmax = _map_display_limits(finite_rgb[np.isfinite(finite_rgb)])
+        vmin, vmax = min(0.0, vmin), max(0.0, vmax)
+    elif vmin == vmax:
         positive = np.isfinite(rgb) & (rgb > 0) & on_sky[:, None]
         if not positive.any():
             print('# RGB map skipped: no positive channel fluxes')
@@ -4855,7 +4865,7 @@ def plot_spec_art_hdu(dir='output/', hdu = None,\
         
 
     ax0.text(x_min+0.05*(x_max-x_min),y_min+0.85*(y_max-y_min),text,fontsize=21)
-    ax2.set_xlabel(r'rest-frame wavelength [\AA]', fontsize=23)
+    ax2.set_xlabel(r'observed-frame wavelength [\AA]', fontsize=23)
     ax2.set_ylim(y0_d,y1_d)
     if (plot_el == True):
         for vals in tab_el:
@@ -9792,7 +9802,7 @@ def plot_rss_spectrum_colored(
         vmax=np.nanmax(wave)
     )
 
-    cmap_obj = cm.get_cmap(cmap)
+    cmap_obj = matplotlib.colormaps[matplotlib.rcParams['image.cmap'] if cmap is None else cmap]
 
     # (n_wave, 3)
     wavelength_rgb = cmap_obj(

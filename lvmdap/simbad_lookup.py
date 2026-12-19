@@ -4,7 +4,7 @@ from functools import partial
 
 from astroquery.exceptions import RemoteServiceError, TimeoutError as QueryTimeout
 from astroquery.simbad import Simbad, conf
-from pyvo.dal.exceptions import DALFormatError, DALServiceError
+from pyvo.dal.exceptions import DALFormatError, DALQueryError, DALServiceError
 from requests.exceptions import RequestException
 
 
@@ -23,7 +23,7 @@ def simbad_redshift_query(method, *args, **kwargs):
             try:
                 client.add_votable_fields('rvz_redshift')
                 return getattr(client, method)(*args, **kwargs)
-            except (DALFormatError, DALServiceError, QueryTimeout,
+            except (DALFormatError, DALQueryError, DALServiceError, QueryTimeout,
                     RemoteServiceError, RequestException) as exc:
                 last_error = exc
     raise DALServiceError(f'SIMBAD lookup failed on {", ".join(servers)}: {last_error}') from last_error

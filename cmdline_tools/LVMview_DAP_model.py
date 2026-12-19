@@ -376,8 +376,12 @@ def read_dap(dap_file: str) -> tuple[Table, dict[str, np.ndarray]]:
     while the MODEL cube rows follow the PT order.
     """
     with fits.open(dap_file, memmap=True) as hdus:
-        compact = hdus[0].header.get('OUTPROF') == 'compact'
+        header = hdus[0].header
+        compact = header.get('OUTPROF') == 'compact'
         pt = Table(hdus['PT'].data)
+        if 'MWSRC' in header and 'MWCOMP' in header:
+            pt.meta['lv_mw_measurements'] = ('remeasured' if header.get('MWMETH') == 'REMEASURED'
+                                             else 'first-pass')
     tab = read_DAP_file(dap_file) if read_DAP_file is not None else _read_dap_simple(dap_file)
 
     pos = {k: i for i, k in enumerate(_text(tab['id']))}
@@ -494,7 +498,7 @@ def read_model(model_file: str, *, with_error=False):
     wave = hdr['CRVAL1'] + hdr['CDELT1'] * (np.arange(nwave) - (crpix - 1))
     names = [str(hdr.get(f'NAME{i}', f'chan{i}')) for i in range(nchan)]
     names = [MODEL_INTERNAL_NAMES.get(name, name) for name in names]
-    archived_mw = hdr.get('OUTPROF') == 'compact' and 'MWSRC' in hdr and 'MWCOMP' in hdr
+    archived_mw = 'MWSRC' in hdr and 'MWCOMP' in hdr
 
     virtual = []
     if hdr.get('OUTPROF') == 'compact':
@@ -1130,6 +1134,10 @@ class DAPViewApp(tk.Tk):
             if self.dap_col not in self.cols:
                 self._select_default_column()
             self.map_label = self.dap_col
+            mw_measurements = self.pt.meta.get('lv_mw_measurements')
+            if mw_measurements and self.dap_col.lower().endswith('_c02'):
+                source = 'Subtracted MW' if mw_measurements == 'remeasured' else 'First-pass MW'
+                self.map_label = f'{source} | {self.dap_col}'
             self.map_vals = self.cols.get(self.dap_col)
         if not self.var_lock.get():
             self.auto_scale(redraw=False)

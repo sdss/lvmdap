@@ -208,11 +208,12 @@ def clean_magellanic_star_fibers(lvm_file, options, pt, flux, error, bad, code_v
 
     return clean_gaia_star_fibers(
         lvm_file, catalog, pt, flux, error, bad, seeing, method=method,
-        wave=wave, rsp_file=rsp_file, emission_mask=emission_mask)
+        wave=wave, rsp_file=rsp_file, emission_mask=emission_mask,
+        verbose=bool(options.get('verbose', False)))
 
 
 def clean_gaia_star_fibers(lvm_file, catalog, pt, flux, error, bad, seeing,
-                           *, method, wave, rsp_file, emission_mask):
+                           *, method, wave, rsp_file, emission_mask, verbose=False):
     """Apply the Gaia foreground cleaning to spectra and a loaded catalogue."""
     parallax, parallax_error = (gaia_stars.values(catalog, key)
                                 for key in ('parallax', 'parallax_error'))
@@ -283,9 +284,10 @@ def clean_gaia_star_fibers(lvm_file, catalog, pt, flux, error, bad, seeing,
         flux[i, apply] -= model[apply]
         error[i, apply] = np.hypot(error[i, apply], model_error[apply])
         replaced[i] = True
-        print('# Gaia star fit ' + json.dumps(dict(
-            fiberid=int(fiber), template_pairs=pairs, chi_sq_reduced=chi_sq,
-            star_background_ratio=ratio)))
+        if verbose:
+            print('# Gaia star fit ' + json.dumps(dict(
+                fiberid=int(fiber), template_pairs=pairs, chi_sq_reduced=chi_sq,
+                star_background_ratio=ratio)))
     pt['gaia_mw_star'] = contains_mw
     pt['cleaned'] = replaced
     warning = contains_mw & ~replaced

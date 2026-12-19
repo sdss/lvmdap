@@ -216,6 +216,7 @@ def auto_rsp_elines_single_main(
         ratio=True, spec_id=None, y_ratio=None, guided_errors=None, fit_sigma_rnd=True,
         fit_gas=True, losvd_rnd_medres_merit=False, verbose=False, full_verbose=False, sps_class=StPopSynt,
         SPS_master=None,bin_AV=51,SN_CUT=  2, strict_redshift_bounds=False, *,
+        strict_sigma_bounds=False, sigma_error_fallback=np.nan,
         lvmdap_dir=None):
 
     """Fit one observed spectrum with RSP and gas components.
@@ -347,8 +348,6 @@ def auto_rsp_elines_single_main(
     if (SPS_master==None):
         cf = ConfigAutoSSP(config_file, redshift_set=redshift_set, sigma_set=sigma_set,
                            AV_set=AV_set, lvmdap_dir=lvmdap_dir)
-        if strict_redshift_bounds:
-            cf.strict_redshift_bounds = True
         if guided_errors is not None:
             fit_gas = False
         SPS = sps_class(config=cf,
@@ -435,6 +434,9 @@ def auto_rsp_elines_single_main(
 
 
 
+    cf.strict_redshift_bounds = strict_redshift_bounds
+    cf.strict_sigma_bounds = strict_sigma_bounds
+    cf.sigma_error_fallback = sigma_error_fallback
     print_verbose(f'# redshift_set CF: {cf.redshift_set}', verbose=full_verbose)
     msg_cut = f' - cut value: {cf.CUT_MEDIAN_FLUX:6.4f}'
     if cf.CUT_MEDIAN_FLUX == 0:
@@ -488,7 +490,7 @@ def auto_rsp_elines_single_main(
             SPS.e_redshift = 0.0
             print_verbose(f'- Redshift: {SPS.best_redshift:.8f} +- {SPS.e_redshift:.8f}', verbose=verbose)
             SPS.best_sigma = cf.sigma
-            SPS.e_sigma = 0.0
+            SPS.e_sigma = np.nan
             print_verbose(f'- Sigma:    {SPS.best_sigma:.8f} +- {SPS.e_sigma:.8f}', verbose=verbose)
             
         # SPS.non_linear_fit(guided_sigma)
@@ -574,7 +576,7 @@ def auto_rsp_elines_single_main(
             SPS.best_sigma = SPS_master.best_sigma
         except:
             SPS.best_sigma = cf.sigma
-        SPS.e_sigma = 0.0
+        SPS.e_sigma = np.nan
         print_verbose(f'- Sigma:    {SPS.best_sigma:.8f} +- {SPS.e_sigma:.8f}', verbose=verbose)
         try:
             SPS.best_Av = SPS_master.best_Av
@@ -1847,6 +1849,7 @@ def auto_rsp_elines_rnd(
     input_AV=None, delta_AV=None, min_AV=None, max_AV=None, ratio=True, y_ratio=None,
     fit_sigma_rnd=True, out_path=None, SPS_master=None, bin_AV=51, 
     SN_CUT=2, verbose=False, full_verbose=False, strict_redshift_bounds=False, *,
+    strict_sigma_bounds=False, sigma_error_fallback=np.nan,
     lvmdap_dir=None):
 
     """Run the random-search RSP workflow for one input spectrum array.
@@ -1975,7 +1978,8 @@ def auto_rsp_elines_rnd(
         plot=plot, single_ssp=False, ratio=ratio, y_ratio=y_ratio, fit_sigma_rnd=fit_sigma_rnd,
         sps_class=StellarSynthesis, SPS_master=SPS_master , bin_AV = bin_AV, 
         SN_CUT=SN_CUT, verbose=verbose, full_verbose=full_verbose,
-        strict_redshift_bounds=strict_redshift_bounds,
+        strict_redshift_bounds=strict_redshift_bounds, strict_sigma_bounds=strict_sigma_bounds,
+        sigma_error_fallback=sigma_error_fallback,
         lvmdap_dir=lvmdap_dir,
     )
     print_verbose(f"# END: fitting the continuum+emission lines, fit_gas:{fit_gas} ...", verbose=verbose);

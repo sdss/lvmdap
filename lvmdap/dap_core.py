@@ -124,6 +124,7 @@ from lvmdap.dap_tools import read_DAP_file, map_plot_DAP, map_plot_DAP_rgb, nana
 from lvmdap.pyFIT3D.common.io import array_to_fits, trim_waves, write_img_header, array_to_hdu
 from lvmdap.dap_tools import eline, get_X_sq_out_mod
 from lvmdap.modelling.auto_rsp_tools import auto_rsp_elines_rnd
+from lvmdap.stellar_ccf import CCF_COLUMNS, measure_stellar_ccf
 from lvmdap.dap_tools import decompose_spectrum, decompose_spectrum_masked_iterative
 from lvmdap.dap_tools import find_redshift_elines,print_solution
 from lvmdap.dap_tools import find_redshift_weights,running_std_spec
@@ -2503,8 +2504,8 @@ def parse_dap_arguments(cmd_args=None):
 
     lvmdap_dir = dap_config_args.get('lvmdap_dir', '')
 
-    parser.add_argument('--stellar_ccf', '--stellar-ccf', type=str_to_bool,
-                        nargs='?', const=True, default=argparse.SUPPRESS)
+    dap_config_args.pop('stellar_ccf', None)
+    dap_config_args.pop('stellar-ccf', None)
     for key in ('gaia_foreground', 'gaia_refresh', 'gaia_offline'):
         parser.add_argument('--' + key, '--' + key.replace('_', '-'),
                             type=str_to_bool, nargs='?', const=True,
@@ -3796,7 +3797,7 @@ def estimate_integrated_redshift(
 
     return args, out_decompose_flux_rss, find_z_out_w, z_guess
 #----------------------------------------------------------------
-def create_rsp_table(id_fib, SPS):
+def create_rsp_table(id_fib, SPS, ccf=None):
     """Create an Astropy table with the RSP fitting results.
 
     Called after every stellar fit by ``fit_individual_rss_spectrum`` and
@@ -3833,8 +3834,9 @@ def create_rsp_table(id_fib, SPS):
         dtype=['int64'] + ['float64'] * (len(a_rsp_cols) - 1)
     )
 
+    for column in CCF_COLUMNS:
+        tab_rsp[column] = [np.nan if ccf is None else ccf[column]]
     return tab_rsp
-
 
 def create_coeffs_table(id_fib, SPS):
     """Create an Astropy table with the RSP Monte Carlo coefficients.
@@ -7282,135 +7284,105 @@ def fit_rss_pm_clusters(wl, gas_spec, eflux, lsf, stellar_model, pm_clusters,
                     fit3d_bootstrap_strong[f'{field}_{name}_pm'] = np.nan
 
 
-def _plot_stellar_ccf(result, fit3d_z, args, i_fib, *, kind, show):
-    """Plot the observed CCF against velocity: on screen, or saved as a PNG."""
-    curve = result.get('ccf_curve')
-    if curve is None or 'ccf' not in curve:
+def _stellar_search_parameters(centre, step, low, high):
+    """Return a finite, ordered FIT3D search with its input inside the bounds."""
+    if not np.all(np.isfinite((centre, step, low, high))) or low > high or step < 0:
+        raise ValueError('invalid stellar search range')
+    return min(max(centre, low), high), step if low < high else 0., low, high
+
+
+def _residual_line_mask(wl, flux, model, eflux, bad, lsf, rest, redshift, tol_kms):
+    """Mask the emission lines found in a residual (owner 2026-12-19).
+
+    Same test as the CCF/NNLS prototype (detect_lines): for each catalogue line,
+    the residual summed over +-(3 instrumental sigma + tol_kms) around the line
+    is compared with 3 times its propagated error; only detected lines are masked.
+    Here the residual is observed flux minus the decomposed stellar spectrum.
+    ``lsf`` is the instrumental Gaussian sigma in Angstrom.
+    """
+    mask = np.zeros(wl.shape, dtype=bool)
+    if not np.isfinite(redshift):
+        return mask
+    residual = np.asarray(flux, dtype=float) - np.asarray(model, dtype=float)
+    eflux = np.asarray(eflux, dtype=float)
+    usable = ~np.asarray(bad, dtype=bool) & np.isfinite(residual) & np.isfinite(eflux) & (eflux > 0)
+    for centre in np.asarray(rest, dtype=float) * (1 + redshift):
+        width = np.interp(centre, wl, lsf, left=np.nan, right=np.nan)
+        if not (np.isfinite(width) and width > 0):
+            continue
+        window = np.abs(wl - centre) <= 3 * width + centre * tol_kms / __c__
+        good = window & usable
+        if good.sum() < 3:
+            continue
+        if np.sum(residual[good]) > 3 * np.sqrt(np.sum(eflux[good] ** 2)):
+            mask |= window
+    return mask
+
+
+def _stellar_sigma_fallback(settings):
+    values = np.full(4, np.nan)
+    try:
+        for index, value in enumerate(settings[:4]):
+            try:
+                values[index] = float(value)
+            except (TypeError, ValueError, OverflowError):
+                continue
+    except (TypeError, ValueError, OverflowError):
+        pass
+    centre, step, low, high = values
+    if not (np.isfinite(low) and np.isfinite(high) and 0 <= low <= high):
+        fixed = centre if np.isfinite(centre) and centre >= 0 else 0.
+        return fixed, 0., fixed, fixed
+    centre = centre if np.isfinite(centre) else low
+    step = step if np.isfinite(step) and step > 0 else 0.
+    return _stellar_search_parameters(centre, step, low, high)
+
+
+def _plot_stellar_ccf(ccf, fit3d_z, args, i_fib, *, kind, show):
+    """Plot the stellar CCF and its sigma calibration: on screen, or saved as a PNG."""
+    curve = ccf.get('_curve') if isinstance(ccf, dict) else None
+    if not isinstance(curve, dict) or 'ccf' not in curve:
         return
     from matplotlib.figure import Figure
     if show:
         import matplotlib.pyplot as plt
-        fig = plt.figure(figsize=(8, 4.5))
+        fig = plt.figure(figsize=(11, 4.5))
     else:
-        fig = Figure(figsize=(8, 4.5))
-    ax = fig.add_subplot()
-    ax.axvspan(*curve['search_kms'], color='0.9', label='search range')
-    ax.plot(curve['velocity'], curve['ccf'], color='k', lw=1, label='CCF')
-    ax.axvline(__c__ * curve['z_guess'], color='0.5', ls=':', label='CCF centre')
+        fig = Figure(figsize=(11, 4.5))
+    ax, ax_cal = fig.subplots(1, 2, gridspec_kw=dict(width_ratios=(1.6, 1)))
+    ax.axvspan(*curve['search_kms'], color='0.92', label='search range')
+    ax.plot(curve['velocity'], curve['ccf'], color='tab:cyan', lw=1.5, label='CCF')
+    ax.axhline(0.2, color='0.6', lw=0.8, ls=':', label='peak threshold 0.2')
+    ax.axvline(__c__ * curve['z_centre'], color='0.5', ls=':', label='CCF centre (Ca H+K)')
+    if np.isfinite(curve.get('centre', np.nan)):
+        ax.axvline(curve['centre'], color='k', ls=':', label='moment v')
+    if np.isfinite(ccf.get('ccf_vel', np.nan)):
+        ax.axvline(ccf['ccf_vel'], color='tab:red', ls='--', label='CCF v')
     if np.isfinite(fit3d_z):
-        ax.axvline(__c__ * fit3d_z, color='tab:blue', ls='--', label='FIT3D')
-    if result['valid']:
-        ax.axvline(__c__ * result['z'], color='tab:red', label='CCF')
+        ax.axvline(__c__ * fit3d_z, color='tab:green', ls='-.', label='FIT3D v')
     ax.set_xlabel('velocity [km/s]')
     ax.set_ylabel('normalized CCF')
-    status = (f"v={__c__ * result['z']:.1f} km/s, sigma={result['disp']:.1f} km/s"
-              if result['valid'] else f"failed: {result['reason']}")
-    ax.set_title(f'{args.label} fiber {i_fib} {kind} stellar CCF: {status}', fontsize=9)
-    ax.legend(fontsize=8)
+    valid = np.isfinite(ccf.get('ccf_vel', np.nan))
+    status = (f"v={ccf['ccf_vel']:.1f}+-{ccf['e_ccf_vel']:.1f}, "
+              f"sigma={ccf['ccf_disp']:.1f}+-{ccf['e_ccf_disp']:.1f} km/s"
+              if valid else 'not valid: previous method')
+    ax.set_title(f"{args.label} {kind} stellar CCF (peak {ccf['ccf_peak']:.2f}): {status}", fontsize=9)
+    ax.legend(fontsize=7)
+    if curve.get('calibration_sigma'):
+        ax_cal.plot(curve['calibration_sigma'], curve['calibration_width'], 'o-', color='tab:blue',
+                    label='mock calibration')
+    if np.isfinite(curve.get('width', np.nan)):
+        ax_cal.axhline(curve['width'], color='k', ls=':', label='measured moment width')
+    ax_cal.set_xlabel('intrinsic sigma* [km/s]')
+    ax_cal.set_ylabel('moment width [km/s]')
+    ax_cal.legend(fontsize=7)
+    fig.tight_layout()
     if show:
         import matplotlib.pyplot as plt
         plt.show()
         plt.close(fig)
     else:
         fig.savefig(os.path.join(args.output_path, f'ccf_{kind}.{args.label}.png'), dpi=100)
-
-
-def _adopt_stellar_ccf(SPS, wl, spec_stellar, eflux, lsf, mask, args, z, i_fib, pt_id,
-                       *, redshift_only=False, redshift_bounds=None, integrated=None):
-    """Replace the fitted stellar kinematics and continuum only for a valid CCF.
-
-    ``integrated`` (integrated spectrum only) is a dict with ``center`` (the YAML
-    redshift[0]) and ``halfrange_kms`` (YAML ``velocity_tolerance``): the CCF is centred there, searches only that
-    half-range and correlates the mean-subtracted data and RSP template (no continuum
-    division).
-    """
-    from zlib import crc32
-
-    from scipy.interpolate import interp1d
-    from lvmdap.random_seed import run_random_seed
-    from lvmdap.stellar_ccf import measure_stellar_ccf
-
-    sigma_min, sigma_max = map(float, args.sigma[2:4])
-    if not (np.isfinite(sigma_min) and np.isfinite(sigma_max)
-            and 0 <= sigma_min <= sigma_max and sigma_max > 0):
-        print(f'# Stellar CCF fiber {i_fib}: invalid dispersion bounds; FIT3D kinematics kept')
-        return
-    unresolved_steps = int(np.ceil(sigma_min / 5))
-    steps = int(np.ceil((sigma_max - sigma_min) / 5))
-    sigma_grid = np.unique(np.r_[np.linspace(0, sigma_min, unresolved_steps + 1),
-                                 np.linspace(sigma_min, sigma_max, steps + 1)])
-    if integrated is not None:
-        z = float(integrated['center'])
-        half_range = float(integrated['halfrange_kms'])
-    else:
-        low, high = args.redshift[2:4] if redshift_bounds is None else redshift_bounds
-        half_range = (high - low) * __c__ / (2 * (1 + z))
-    ssp = SPS.models
-    coefficients = np.asarray(SPS.coeffs_ssp_MC, dtype=float)
-    selected = np.isfinite(coefficients) & (coefficients > 0)
-    if not selected.any():
-        print(f'# Stellar CCF fiber {i_fib}: no fitted template coefficients; FIT3D kinematics kept')
-        return
-    rest_model = coefficients[selected] @ ssp.flux_models[selected]
-    usable_lsf = np.isfinite(lsf) & (lsf > 0)
-    if not usable_lsf.any():
-        print(f'# Stellar CCF fiber {i_fib}: no usable instrumental LSF; FIT3D kinematics kept')
-        return
-    instrument = np.where(usable_lsf, lsf, np.median(lsf[usable_lsf]))
-    # Gaussian quadrature samples the shift-convolved model at the per-pixel LSF.
-    nodes, weights = np.polynomial.hermite.hermgauss(12)
-    sample = wl[:, None] + np.sqrt(2) * instrument[:, None] * nodes
-    zero_dispersion_model = interp1d(ssp.wavelength, rest_model, assume_sorted=True,
-                                    bounds_error=False, fill_value='extrapolate')
-
-    def stellar_model(redshift, dispersion):
-        if dispersion == 0:
-            samples = zero_dispersion_model(sample / (1 + redshift))
-        else:
-            samples = shift_convolve(
-                sample.ravel(), ssp.wavelength, rest_model, redshift, dispersion,
-                sigma_inst=0.).reshape(sample.shape)
-        convolved = samples @ (weights / np.sqrt(np.pi))
-        return spec_apply_dust(wl / (1 + redshift), convolved, SPS.best_AV,
-                               R_V=SPS.R_V, extlaw=SPS.extlaw)
-
-    mask = mask | ~usable_lsf | load_general_wavelength_mask(wl, getattr(args, 'mask_file', None))
-    state = run_random_seed.get()
-    seed = np.random.SeedSequence([state[0] if state is not None else 0,
-                                   crc32(str(pt_id).encode())])
-    result = measure_stellar_ccf(
-        wl, spec_stellar, eflux, mask, stellar_model(z, 0.), z, sigma_grid, half_range,
-        window=args.w_range_nl, seed=seed, divide_continuum=integrated is None)
-    # plot=1: every CCF on screen; otherwise the integrated-spectrum CCFs are saved as PNG.
-    if getattr(args, 'plot', 0) or integrated is not None:
-        kind = (('integrated_' if integrated is not None else '')
-                + ('redshift' if redshift_only else 'full'))
-        _plot_stellar_ccf(result, float(SPS.best_redshift), args, i_fib, kind=kind,
-                          show=bool(getattr(args, 'plot', 0)))
-    if not result['valid']:
-        print(f"# Stellar CCF fiber {i_fib}: {result['reason']}; FIT3D kinematics kept")
-        return
-    if redshift_only:
-        SPS.best_redshift = result['z']
-        return
-    # Match the fitted continuum amplitude in the existing RSP normalization window.
-    reference = np.asarray(SPS.spectra['model_ssp_min_uncorr'])
-    model = stellar_model(result['z'], result['disp'])
-    norm = SPS.spectra['sel_norm_window'] & ~mask
-    norm &= np.isfinite(reference) & (reference > 0) & np.isfinite(model) & (model > 0)
-    if not norm.any():
-        print(f'# Stellar CCF fiber {i_fib}: no usable template normalization; FIT3D kinematics kept')
-        return
-    model *= np.median(reference[norm]) / np.median(model[norm])
-    SPS.best_redshift, SPS.e_redshift = result['z'], result['e_z']
-    SPS.best_sigma, SPS.e_sigma = result['disp'], result['e_disp']
-    SPS.spectra['model_ssp_min_uncorr'] = model
-    SPS.spectra['model_joint'] = model + SPS.spectra['raw_model_elines']
-    if getattr(args, 'verbose', False) or result['n_mc_valid'] < 25:
-        print(f"# Stellar CCF fiber {i_fib}: r={result['r']:.2f}, "
-              f"mock velocity bias={result['v_bias']:.2f} km/s, "
-              f"calibration residual={result['calib_resid']:.2f} km/s, "
-              f"{result['n_mc_valid']}/50 valid noisy mocks")
 
 
 def fit_individual_rss_spectrum_or_adopt_result(
@@ -7451,8 +7423,9 @@ def fit_individual_rss_spectrum_or_adopt_result(
     spectrum_label=None,
     np_direct_names=False,
     np_monte_carlo=True,
-    stellar_ccf=False,
-    stellar_ccf_integrated=None,
+    stellar_kinematics=None,
+    ccf_template_out=None,
+    max_stellar_sigma=None,
 ):
     """Fit one RSS spectrum and return its DAP products.
 
@@ -7568,12 +7541,18 @@ def fit_individual_rss_spectrum_or_adopt_result(
         Whether NP errors come from Monte Carlo realizations (True) or analytic propagation
         (False), for all lines or per line. Not set by any caller in lvmdap. Defaults to
         ``True``.
-    stellar_ccf : bool
-        Use template cross-correlation after a new per-fiber fit. Defaults to ``False``.
-    stellar_ccf_integrated : dict or None
-        Integrated spectrum only: ``center`` (YAML redshift[0]) and ``halfrange_kms`` of the
-        CCF search; the CCF then correlates the mean-subtracted data and RSP template.
-        Defaults to ``None``.
+    stellar_kinematics : tuple or None
+        Undusted rest-frame integrated template and integrated gas redshift. When given, a CCF
+        within +-3.5 ``velocity_tolerance`` precedes the stellar fit (bins, cube spaxels and the full
+        integrated fit). A valid CCF sets a narrow FIT3D search; otherwise the previous method
+        is used unchanged. The template is None when no integrated mixture is available.
+    ccf_template_out : dict or None
+        Redshift-only fit only: receives ``'template'``, the undusted rest-frame mixture of the
+        positive fitted coefficients, for the CCF of the full integrated fit, plus ``'sigma'``
+        and ``'redshift'``, the stellar dispersion and redshift of that fit.
+    max_stellar_sigma : float or None
+        LV analysis only (owner 2026-12-19): upper limit of the stellar dispersion search in
+        km/s (1.2 x sigma* of the brightest continuum spectrum). None leaves ``args.sigma``.
 
     Returns
     -------
@@ -7631,6 +7610,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
     args = copy(args_copy)
     if stellar_redshift_only:
         args.plot = False
+    if stellar_redshift_only or stellar_kinematics is not None:
         args.redshift = list(args.redshift)
     if str(getattr(args, 'pm_fit_engine', 'fit3d')).lower() not in ('fit3d', 'scipy', 'both'):
         raise ValueError('pm_fit_engine must be fit3d, scipy or both')
@@ -7646,6 +7626,10 @@ def fit_individual_rss_spectrum_or_adopt_result(
 
     pt_id = tab_PT['id'][i_fib]
     z = float(args.redshift[0] if z_guess is None else z_guess)
+    z_line_mask = z
+    # Starting (integrated z_stars) redshift: centre of the free FIT3D z search
+    # used when the per-bin CCF is not valid (owner 2026-12-19).
+    z_start = z
     # Fitting bounds are absolute redshifts: recenter their old offsets
     # around the adopted redshift without double-counting the old center.
     z_fit_min = z + (float(args.redshift[2]) - float(args.redshift[0]))
@@ -7745,7 +7729,8 @@ def fit_individual_rss_spectrum_or_adopt_result(
                     line_wavelengths=list_abs_lines,
                     redshift=z,
                     fit_padding = 30,
-                    velocity_range=float(getattr(args, "velocity_range", 30.0)),
+                    # Owner 2026-12-19: Ca H+K velocity range = velocity_tolerance/5.
+                    velocity_range=float(getattr(args, 'velocity_tolerance', 100.0)) / 5,
                     sigma_guess=1.2,
                     sigma_bounds=(0.5, 2.0),
                     error_scale=1,
@@ -7789,8 +7774,9 @@ def fit_individual_rss_spectrum_or_adopt_result(
                     z_fit_max = z + (float(args.redshift[3]) - float(args.redshift[0]))
 
                     if stellar_redshift_only:
-                        # Decision 5: Ca H&K centres the joint RSP velocity search.
-                        half_width = float(getattr(args, 'velocity_tolerance', 100.0)) / (3 * __c__)
+                        # Decision 5: Ca H&K centres the joint RSP velocity search
+                        # (half-width velocity_tolerance/5, owner 2026-12-19).
+                        half_width = float(getattr(args, 'velocity_tolerance', 100.0)) / (5 * __c__)
                         z_fit_min, z_fit_max = z - half_width, z + half_width
                         z_fit_step = half_width / 10
 
@@ -7813,6 +7799,132 @@ def fit_individual_rss_spectrum_or_adopt_result(
 
     if continuum_mask is not None:
         stellar_emission_mask |= bad_pixel_mask
+
+    ccf = None
+    # Owner procedure (follow-up 02): Ca H+K as before, then a CCF within
+    # +-velocity_tolerance. A valid CCF sets a narrow FIT3D search around its
+    # velocity; any CCF failure keeps the previous method unchanged.
+    direct_kinematics = (stellar_kinematics is not None and not adopting_stellar_fit
+                         and not stellar_redshift_only)
+    ccf_search = False
+    free_z_search = False
+    observed_line_mask = None
+    z_centre = z
+    sigma_centre, sigma_step, sigma_min, sigma_max = args.sigma[:4]
+    if direct_kinematics:
+        # Owner 2026-12-19: the CCF and the FIT3D fit use the observed clean flux,
+        # masking only the emission lines detected (>3 sigma) in the residual
+        # observed - decomposed stellar spectrum. Any failure keeps spec_stellar.
+        try:
+            observed_line_mask = _residual_line_mask(
+                wl, flux, spec_stellar, eflux, bad_pixel_mask, lsf,
+                np.asarray(continuum_lines['wl'], dtype=float), z_line_mask,
+                float(getattr(args, 'velocity_tolerance', 100.0)))
+        except Exception as exc:
+            message = ' '.join(str(exc).splitlines())
+            print(f'# Stellar line mask fiber {i_fib}: failed ({type(exc).__name__}: {message}); '
+                  f'decomposed stellar spectrum kept')
+            observed_line_mask = None
+        velocity_search = sigma_search = None
+        try:
+            from zlib import crc32
+
+            from lvmdap.random_seed import run_random_seed
+
+            z_lo, z_hi = map(float, args.redshift[2:4])
+            if not (np.isfinite(z_lo) and np.isfinite(z_hi) and -1 < z_lo <= z_hi):
+                raise ValueError('invalid redshift bounds')
+            prior = (z_lo, z_hi)
+            # Owner 2026-12-19: CCF search +-3.5 x velocity_tolerance; a CCF velocity
+            # outside the redshift bounds does not pass the validation.
+            half_range_kms = 3.5 * float(getattr(args, 'velocity_tolerance', 100.0))
+            template, integrated_gas_z = stellar_kinematics
+            if template is None:
+                raise ValueError('no integrated RSP template')
+            # Owner 2026-12-19: only the residual-detected lines are masked
+            # (plus bad pixels and the general/sky mask).
+            if observed_line_mask is None:
+                raise ValueError('no residual line mask')
+            ccf_mask = bad_pixel_mask | observed_line_mask
+            if continuum_mask is not None:
+                ccf_mask |= continuum_mask
+            seed_state = run_random_seed.get()
+            ccf_seed = np.random.SeedSequence([
+                seed_state[0] if seed_state is not None else 0, crc32(str(pt_id).encode()),
+            ])
+            ccf = measure_stellar_ccf(
+                wl, flux, eflux, lsf, ccf_mask, template, z, prior, args.w_range_nl,
+                float(getattr(args, 'n_narrow', 3)), seed=ccf_seed,
+                half_range_kms=half_range_kms,
+            )
+            if np.isfinite(ccf['ccf_vel']):
+                centre = ccf['ccf_vel'] / __c__
+                error = ccf['e_ccf_vel']
+                half_width = (max(15., 3 * error) if np.isfinite(error) else 15.) / __c__
+                low, high = max(centre - half_width, prior[0]), min(centre + half_width, prior[1])
+                velocity_search = _stellar_search_parameters(centre, half_width / 10, low, high)
+
+                sigma_search = _stellar_sigma_fallback(args.sigma)
+                centre, step, low, high = sigma_search
+                unresolved_limit = ccf.get('unresolved_sigma_limit', np.nan)
+                if np.isfinite(unresolved_limit):
+                    if low <= unresolved_limit:
+                        sigma_search = _stellar_search_parameters(
+                            centre, step, low, min(high, unresolved_limit))
+                elif np.isfinite(ccf['ccf_disp']) and np.isfinite(ccf['e_ccf_disp']):
+                    centre = ccf['ccf_disp']
+                    half_width = 3 * float(ccf['e_ccf_disp'])
+                    if not np.isfinite(half_width):
+                        raise ValueError('non-finite CCF dispersion range')
+                    sigma_search = _stellar_search_parameters(
+                        centre, step, max(low, centre - half_width), min(high, centre + half_width),
+                    )
+        except Exception as exc:
+            message = ' '.join(str(exc).splitlines())
+            print(f'# Stellar CCF fiber {i_fib}: failed ({type(exc).__name__}: {message}); '
+                  f'previous method kept')
+            ccf = dict.fromkeys(CCF_COLUMNS, np.nan)
+            velocity_search = sigma_search = None
+
+        if velocity_search is not None and sigma_search is not None:
+            ccf_search = True
+            z_centre, z_fit_step, z_fit_min, z_fit_max = velocity_search
+            sigma_centre, sigma_step, sigma_min, sigma_max = sigma_search
+        else:
+            # Owner 2026-12-19: CCF not valid -> FIT3D fits z freely over
+            # z_stars +- velocity_tolerance (FIT3D's own chi2(z) refinement);
+            # sigma* search as before (args.sigma).
+            try:
+                half_width = float(getattr(args, 'velocity_tolerance', 100.0)) / __c__
+                z_lo, z_hi = map(float, args.redshift[2:4])
+                low = max(z_start - half_width, z_lo) if np.isfinite(z_lo) else z_start - half_width
+                high = min(z_start + half_width, z_hi) if np.isfinite(z_hi) else z_start + half_width
+                z_centre, z_fit_step, z_fit_min, z_fit_max = _stellar_search_parameters(
+                    z, half_width / 10, low, high)
+                free_z_search = True
+            except Exception as exc:
+                message = ' '.join(str(exc).splitlines())
+                print(f'# Stellar free z search fiber {i_fib}: failed ({type(exc).__name__}: '
+                      f'{message}); previous method kept')
+                z_centre = z
+        if fixed_stellar_redshift or verbose:
+            kind = 'integrated' if fixed_stellar_redshift else f'fiber {i_fib}'
+            print(f"# Stellar CCF {kind}: "
+                  f"{'valid' if ccf_search else ('not valid, free z search' if free_z_search else 'not valid, previous method')}; "
+                  f"v={ccf['ccf_vel']:.1f}+-{ccf['e_ccf_vel']:.1f} km/s, "
+                  f"sigma={ccf['ccf_disp']:.1f}+-{ccf['e_ccf_disp']:.1f} km/s, "
+                  f"peak={ccf['ccf_peak']:.3f}")
+
+    if (max_stellar_sigma is not None and not adopting_stellar_fit
+            and np.isfinite(max_stellar_sigma) and max_stellar_sigma > 0):
+        # LV analysis (owner 2026-12-19): sigma* <= 1.2 sigma* of the brightest spectrum.
+        try:
+            sigma_min, sigma_max = float(sigma_min), float(sigma_max)
+            sigma_max = min(sigma_max, float(max_stellar_sigma))
+            sigma_min = min(sigma_min, sigma_max)
+            sigma_centre = min(max(float(sigma_centre), sigma_min), sigma_max)
+        except Exception as exc:
+            print(f'# Stellar sigma limit fiber {i_fib}: not applied ({type(exc).__name__}: {exc})')
 
     if adopting_stellar_fit:
         if verbose:
@@ -7847,13 +7959,25 @@ def fit_individual_rss_spectrum_or_adopt_result(
             print(f'# Fitting the stellar population model for fiber {i_fib}')
 
         rsp_mask = args.mask_file
-        if continuum_mask is not None:
+        fit_flux = spec_stellar
+        if observed_line_mask is not None:
+            # Owner 2026-12-19: whole FIT3D fit on the observed clean flux,
+            # masking residual-detected lines, bad pixels and the general mask.
+            from lvmdap.multicomp_continuum import intervals
+            fit_flux = flux
+            exclude = observed_line_mask | bad_pixel_mask
+            if continuum_mask is not None:
+                exclude |= continuum_mask
+            rsp_mask = intervals(wl, exclude)
+            if args.mask_file and os.path.isfile(args.mask_file):
+                rsp_mask = np.vstack((np.loadtxt(args.mask_file, ndmin=2), rsp_mask))
+        elif continuum_mask is not None:
             from lvmdap.multicomp_continuum import intervals
             rsp_mask = intervals(wl, stellar_emission_mask | bad_pixel_mask)
             if args.mask_file and os.path.isfile(args.mask_file):
                 rsp_mask = np.vstack((np.loadtxt(args.mask_file, ndmin=2), rsp_mask))
         _, SPS = auto_rsp_elines_rnd(
-            wl, spec_stellar, eflux,
+            wl, fit_flux, eflux,
             ssp_file=args.rsp_file,
             ssp_nl_fit_file=args.rsp_nl_file,
             config_file=args.config_file,
@@ -7869,14 +7993,14 @@ def fit_individual_rss_spectrum_or_adopt_result(
             fit_gas=not (args.ignore_gas or stellar_redshift_only),
             refine_gas=not args.single_gas_fit,
             sigma_gas=args.sigma_gas,
-            input_redshift=z,
+            input_redshift=z_centre,
             delta_redshift=z_fit_step,
             min_redshift=z_fit_min,
             max_redshift=z_fit_max,
-            input_sigma=args.sigma[0],
-            delta_sigma=args.sigma[1],
-            min_sigma=args.sigma[2],
-            max_sigma=args.sigma[3],
+            input_sigma=sigma_centre,
+            delta_sigma=sigma_step,
+            min_sigma=sigma_min,
+            max_sigma=sigma_max,
             input_AV=args.AV[0],
             delta_AV=args.AV[1],
             min_AV=args.AV[2],
@@ -7889,24 +8013,41 @@ def fit_individual_rss_spectrum_or_adopt_result(
             full_verbose=bool(getattr(args, 'full_verbose', False)),
             bin_AV=args.bin_AV,
             SPS_master=SPS_master,
-            strict_redshift_bounds=stellar_redshift_only,
+            strict_redshift_bounds=stellar_redshift_only or ccf_search or free_z_search,
+            strict_sigma_bounds=ccf_search,
         )
+        if free_z_search and z_fit_step > 0:
+            # Edge flag (log only): z stopped at the search limit is not a measurement.
+            best_z = float(SPS.best_redshift)
+            if min(best_z - z_fit_min, z_fit_max - best_z) <= z_fit_step:
+                print(f'# Stellar z fiber {i_fib}: at the search edge '
+                      f'(v={best_z*__c__:.1f} km/s, range {z_fit_min*__c__:.1f}..{z_fit_max*__c__:.1f})')
 
-    if stellar_ccf and not adopting_stellar_fit:
-        if stellar_redshift_only or fixed_stellar_redshift:
-            finite_error = np.isfinite(eflux)
-            median_error = np.median(eflux[finite_error]) if finite_error.any() else np.nan
-            fit_kind = 'redshift-only' if stellar_redshift_only else 'full'
-            print(f'# Integrated stellar CCF {fit_kind} eflux: median={median_error:.6g}, '
-                  f'zeros={np.count_nonzero(eflux == 0)}, '
-                  f'non-finite={np.count_nonzero(~finite_error)}, pixels={eflux.size}')
-        _adopt_stellar_ccf(SPS, wl, spec_stellar, eflux, lsf,
-                           stellar_emission_mask | bad_pixel_mask, args, z, i_fib, pt_id,
-                           redshift_only=stellar_redshift_only,
-                           redshift_bounds=(z_fit_min, z_fit_max) if stellar_redshift_only else None,
-                           integrated=stellar_ccf_integrated)
+    # CCF plot: the integrated one is saved as a PNG (on screen with plot=1);
+    # bins and spaxels only on screen with plot=1. A plotting failure never stops the fit.
+    if ccf is not None and (fixed_stellar_redshift or getattr(args, 'plot', 0)):
+        try:
+            _plot_stellar_ccf(ccf, float(SPS.best_redshift), args, i_fib,
+                              kind='integrated' if fixed_stellar_redshift else f'fiber{i_fib}',
+                              show=bool(getattr(args, 'plot', 0)))
+        except Exception as exc:
+            print(f'# Stellar CCF plot failed ({type(exc).__name__}: {exc})')
 
     if stellar_redshift_only:
+        if ccf_template_out is not None:
+            # Integrated CCF template: positive coefficients of this fit, rest
+            # frame, no dust and no stellar broadening.
+            try:
+                coefficients = np.asarray(SPS.coeffs_ssp_MC, dtype=float)
+                positive = np.isfinite(coefficients) & (coefficients > 0)
+                if positive.any():
+                    ccf_template_out['template'] = (
+                        SPS.models.wavelength,
+                        coefficients[positive] @ SPS.models.flux_models[positive])
+                ccf_template_out['sigma'] = float(SPS.best_sigma)
+                ccf_template_out['redshift'] = float(SPS.best_redshift)
+            except Exception as exc:
+                print(f'# Integrated CCF template unavailable ({type(exc).__name__}: {exc})')
         return float(SPS.best_redshift)
 
     # ------------------------------------------------------------
@@ -8032,7 +8173,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
         # One row per template: the same block of rows as the adopted model uses.
         tab_coeffs = tab_coeffs_adopt[i_fib*n_rsp:(i_fib+1)*n_rsp]
     else:
-        tab_rsp = create_rsp_table(i_fib, SPS)
+        tab_rsp = create_rsp_table(i_fib, SPS, ccf=ccf)
         tab_coeffs = create_coeffs_table(i_fib, SPS)
     tab_rsp['res_smooth_scale'] = [smooth_scale] * len(tab_rsp)
     tab_rsp['res_smooth_scale'].unit = 'Angstrom'
@@ -8958,6 +9099,9 @@ def interpolate_rsp_coeffs(
     for col in tab_rsp_st.colnames:
 
         if col in skip_rsp:
+            continue
+        if col in CCF_COLUMNS:
+            tab_rsp_interp[col] = np.full(n_fibers, np.nan)
             continue
 
         if verbose:

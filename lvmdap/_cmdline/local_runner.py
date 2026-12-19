@@ -201,9 +201,6 @@ def run_prepared(lvm_file, label, target_yaml, output, catalog, lv, profile, wor
         print(f'{label}: refit incomplete, first-pass output is in {preliminary}', file=sys.stderr)
         return status or 1
 
-    for path in preliminary.iterdir():
-        path.rename(output / f'preliminar_{path.name}')
-    preliminary.rmdir()
     return 0
 
 

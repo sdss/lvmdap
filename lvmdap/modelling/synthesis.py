@@ -1238,7 +1238,7 @@ class StellarSynthesis(StPopSynt):
                 self.best_coeffs_nl_fit = self.get_last_coeffs_sigma()
             else:
                 self.best_sigma=cf.losvd_set[0]
-                self.e_sigma=0.0               
+                self.e_sigma = getattr(cf, 'sigma_error_fallback', np.nan)
             print_verbose(f'- Sigma:    {self.best_sigma:.8f} +- {self.e_sigma:.8f}', verbose=self.verbose)
             if self.sigma_inst is None:
                 self.sigma_mean = self.best_sigma

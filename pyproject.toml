@@ -70,6 +70,7 @@ astropy = [
 astroquery = {version = ">=0.4.11,<0.5", python = ">=3.11"}
 specutils = "^1.7.0"
 joblib = "^1.1.0"
+threadpoolctl = "*"
 pyPipe3D = "^1.1.5"
 emcee = "^3.1.2"
 PyAstronomy = "^0.18.0"

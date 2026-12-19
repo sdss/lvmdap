@@ -229,6 +229,49 @@ def _fit_WLS_invmat_alternative(flux, eflux, flux_models, verbose=False, full_ve
 
     return coeffs, chi_sq, model_now
 
+
+def _sigma_profile_error(profile, *, fit_curvature=True):
+    """Estimate the local Δχ² = 1 error from the sampled σ profile."""
+    sampled_span = np.nan
+    try:
+        samples = np.asarray(profile, dtype=float)
+        if not samples.size:
+            return sampled_span
+        sigma, chi_sq = samples.T
+        sampled = sigma[np.isfinite(sigma)]
+        if sampled.size < 2 or sampled.min() == sampled.max():
+            return sampled_span
+        sampled_span = sampled.max() - sampled.min()
+        if not fit_curvature:
+            return sampled_span
+        finite = np.isfinite(sigma) & np.isfinite(chi_sq)
+        unique, inverse = np.unique(sigma[finite], return_inverse=True)
+        if unique.size < 2:
+            return sampled_span
+
+        scores = np.full(unique.size, np.inf)
+        np.minimum.at(scores, inverse, chi_sq[finite])
+        minimum = np.argmin(scores)
+        if minimum == 0 or minimum == unique.size - 1:
+            return sampled_span
+        delta = scores - scores[minimum]
+        local = np.flatnonzero(delta < 10.)
+        if local.size <= 3 or not (local[0] < minimum < local[-1]):
+            local = slice(minimum - 1, minimum + 2)
+
+        offset = unique[local] - unique[minimum]
+        scale = np.max(np.abs(offset))
+        coefficients, (_, rank, _, _) = np.polynomial.polynomial.polyfit(
+            offset / scale, delta[local], deg=2, full=True)
+        if rank != 3 or not np.all(np.isfinite(coefficients)) or coefficients[2] <= 0:
+            return sampled_span
+        error = scale / np.sqrt(coefficients[2])
+        return error if np.isfinite(error) else sampled_span
+    except Exception:
+        # An uncertainty estimate must not interrupt the stellar fit.
+        return sampled_span
+
+
 class SSPModels(object):
     """
     A helper class to deal with SSP models. It reads the models directly
@@ -1929,6 +1972,8 @@ class StPopSynt(object):
         for sigma, delta in self.loop_par_func(min_sigma, max_sigma, delta_sigma,
                                                update_parameter_function=update_parameter_function,
                                                update_delta_function=update_delta_function):
+            if getattr(cf, 'strict_sigma_bounds', False) and sigma < min_sigma:
+                continue
             self.n_loops_sigma += 1
             self.n_loops_nl_fit += 1
             yield sigma, delta
@@ -1939,7 +1984,10 @@ class StPopSynt(object):
         delta_frac = 0.33
         min_sigma = self.best_sigma - half_range*cf.delta_sigma
         max_sigma = self.best_sigma + half_range*cf.delta_sigma
-        if min_sigma <= 0.0: min_sigma = 10.0
+        if getattr(cf, 'strict_sigma_bounds', False):
+            min_sigma = max(cf.min_sigma, min_sigma)
+        elif min_sigma <= 0.0:
+            min_sigma = 10.0
         if max_sigma > cf.max_sigma: max_sigma = cf.max_sigma
         delta_sigma = delta_frac*cf.delta_sigma
 
@@ -2066,10 +2114,28 @@ class StPopSynt(object):
         _best_med = 1e12
         msk_flux = s['raw_flux'][s['sel_nl_wl']]
         msk_sigma_flux = s['raw_sigma_flux'][s['sel_nl_wl']]
+        profile = []
+        profile_failed = False
+        try:
+            usable = np.isfinite(msk_flux) & np.isfinite(msk_sigma_flux) & (msk_sigma_flux > 0)
+        except Exception:
+            profile_failed = True
+
+        def record_profile(sigma, model):
+            nonlocal profile_failed
+            chi_sq = np.nan
+            if not profile_failed:
+                try:
+                    model = model[usable]
+                    if model.size and np.all(np.isfinite(model)):
+                        residual = (msk_flux[usable] - model) / msk_sigma_flux[usable]
+                        chi_sq = np.dot(residual, residual)
+                except Exception:
+                    profile_failed = True
+            profile.append((sigma, chi_sq))
+
         delta_sigma = cf.delta_sigma
-        delta_chain = []
         for sigma, delta_sigma in self._loop_sigma_broad(guided=guided):
-            delta_chain.append(delta_sigma)
             n_loops += 1
             print_verbose(f'sigma -------------------- {sigma}', verbose=self.full_verbose)
             ##############################################################################
@@ -2111,6 +2177,7 @@ class StPopSynt(object):
             if medres_merit:
                 chi_sq = _med
             ##############################################################################
+            record_profile(sigma, msk_model_now)
             self.update_sigma_params(coeffs=coeffs_now, sigma=sigma, chi_sq=chi_sq)
             # self.plot_last_sigma(model_now)
             self.plot_last(model=model_now, sel=s['sel_nl_wl'], redshift=self.best_redshift, chi_sq=chi_sq, AV=self.best_AV, sigma=sigma)
@@ -2180,9 +2247,7 @@ class StPopSynt(object):
         if self.sigma_inst is None:
             smooth_cont = True
             calc_coeffs = True
-        delta_chain = []
         for sigma, delta_sigma in self._loop_sigma_narrow(guided=guided):
-            delta_chain.append(delta_sigma)
             print_verbose(f'sigma -------------------- {sigma}', verbose=self.full_verbose)
             n_loops += 1
             # BUFGIX EL: (2020-06-08)
@@ -2222,6 +2287,7 @@ class StPopSynt(object):
             if medres_merit:
                 chi_sq = _med
             ##############################################################################
+            record_profile(sigma, msk_model_now)
             self.update_sigma_params(coeffs=coeffs_now, sigma=sigma, chi_sq=chi_sq)
             self.plot_last(model=model_now, sel=s['sel_nl_wl'], redshift=self.best_redshift, chi_sq=chi_sq, AV=self.best_AV, sigma=sigma)
             # self.plot_last_sigma(model_now)
@@ -2245,54 +2311,8 @@ class StPopSynt(object):
                 print_verbose(f'found min chi_sq ]=-------- {chi_sq}', verbose=self.full_verbose)
                 print_verbose(f'updating best coeffs ]=---- {coeffs_now}', verbose=self.full_verbose)
                 print_verbose(f'updating best sigma ]=----- {sigma}', verbose=self.full_verbose)
-        _sigma = self.get_last_sigma()
-        if _sigma != self.best_sigma:
-            # delta_y = _med - _best_med
-            delta_y = chi_sq - self.best_chi_sq_sigma
-            # print(delta_y)
-            # delta_y /= (msk_flux/msk_sigma_flux).mean() if not medres_merit else 1
-            delta_x = _sigma - self.best_sigma
-            slope = delta_y/delta_x
-            if slope != 0:
-                e_sigma = self.best_sigma/slope
-                if self.sigma_inst is not None:
-                    e_sigma /= __c__
-                if guided or (self.sigma_inst is None):
-                    e_sigma /= 10
-            else:
-                e_sigma = np.median(delta_chain)
-                # e_sigma = cf.delta_sigma
-        else:
-            e_sigma = np.median(delta_chain)
-            # e_sigma = cf.delta_sigma
-        e_sigma = np.abs(e_sigma)
         self.best_sigma = np.abs(self.best_sigma)
-        # The error in the sigma guided version
-        if guided:
-            sigma_chain = self.sigma_chain[n_first_loop + 1:]
-            chi_chain = self.chi_sq_sigma_chain[n_first_loop + 1:]
-            sigma_s = np.asarray(sigma_chain)
-            chi_s = np.asarray(chi_chain)
-            # med_s = np.asarray(med_chain[n_first_loop + 1:])
-            # _s = sigma_s/med_s**4
-            _s = sigma_s/chi_s**4
-            # _m = 1/med_s**4
-            _c = 1/chi_s**4
-            sigma_sum = _s.sum()
-            chi_sum = _c.sum()
-            # med_sum = _m.sum()
-            if chi_sum != 0:
-                sigma_sum /= chi_sum
-            # if med_sum != 0:
-            #     sigma_sum /= med_sum
-            st_sigma = pdl_stats(_s)
-            st_chi = pdl_stats(_c)
-            # st_med = pdl_stats(_m)
-            # e_sigma = 0.33*(st_sigma[_STATS_POS['pRMS']]/st_med[_STATS_POS['mean']])
-            e_sigma = 0.33*(st_sigma[_STATS_POS['pRMS']]/st_chi[_STATS_POS['mean']])
-            if np.isnan(e_sigma):
-                e_sigma = 0.5*sigma
-        self.e_sigma = e_sigma
+        self.e_sigma = _sigma_profile_error(profile, fit_curvature=not profile_failed)
         print_verbose(f'n_loops ------------------- {n_loops}', verbose=self.full_verbose)
         print_verbose(f'n_loops_sigma ------------- {self.n_loops_sigma}', verbose=self.full_verbose)
         print_verbose(f'n_loops_nl_fit ------------ {self.n_loops_nl_fit}', verbose=self.full_verbose)

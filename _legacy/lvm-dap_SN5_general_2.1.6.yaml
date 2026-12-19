@@ -28,9 +28,7 @@ w-range:
 mask-file: ../_legacy/mask_bands_LVM_sky.txt
 config-file: ../_legacy/auto_ssp_LVM.config
 clear_outputs: true
-w-range-nl:
-- 3890
-- 4050
+w-range-nl: [3750, 4200]
 bin-nl: 1
 bin-AV: 50
 mask_file: none
@@ -148,9 +146,6 @@ gaia_timeout: 300.0
 # Query radius in degrees.
 gaia_radius: 0.2683333333333333
 # gaia_footprint is unset, so the default footprint applies.
-# Stellar kinematics: Tonry-Davis cross-correlation with the fitted RSP model
-# replaces the FIT3D redshift and dispersion (RSS input; not used for cubes).
-stellar_ccf: true
 # Emission-line blend groups: lines closer than this many instrumental FWHM.
 line_group_n_resolution: 3.0
 # Group window half-width in line dispersions (widths clamped to the gas limit).

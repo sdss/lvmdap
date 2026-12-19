@@ -14,6 +14,7 @@ os.environ["VECLIB_MAXIMUM_THREADS"] = "1" # export VECLIB_MAXIMUM_THREADS=1
 os.environ["NUMEXPR_NUM_THREADS"] = "1" # export NUMEXPR_NUM_THREADS=1
 
 import argparse
+import time
 import numpy as np
 import yaml
 from pprint import pprint
@@ -521,9 +522,22 @@ def _main(cmd_args=sys.argv[1:]):
     print("##############################################")
     return 0
 
-  edit_yaml(args.config_yaml, args.output_yaml, overrides,
-            create_missing=args.create_missing or args.gas_regions is not None or hvcor_zero
-            or "gaia_prior_source" in overrides)
+  config = edit_yaml(args.config_yaml, None, overrides,
+                     create_missing=args.create_missing or args.gas_regions is not None or hvcor_zero
+                     or "gaia_prior_source" in overrides)
+  if "random_seed" not in config:
+    try:
+      with open(args.output_yaml, "r", encoding="utf-8") as stream:
+        previous = yaml.safe_load(stream)
+    except FileNotFoundError:
+      previous = None
+    if isinstance(previous, dict) and "random_seed" in previous:
+      config["random_seed"] = previous["random_seed"]
+    else:
+      config["random_seed"] = int(time.strftime("%y%m%d%H%M"))
+  with open(args.output_yaml, "w", encoding="utf-8") as stream:
+    yaml.safe_dump(config, stream, sort_keys=False, default_flow_style=False, allow_unicode=True)
+  print(f"#   random_seed              {config['random_seed']}")
   print(f"# Written: {args.output_yaml}")
   print("##############################################")
 

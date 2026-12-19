@@ -1,12 +1,14 @@
-"""Bin the science fibers of an lvmSFrame into hexagonal apertures.
+"""Bin the science rows of an LVM frame using its SLITMAP geometry.
 
-Owner rules (2026-12-14, reviews/tasks/BINNED-SFRAME-EXAMPLES_2.1.5_CODEX_TASK.md): science fibers only;
-hexagons tiling the IFU lattice; per pixel, sums over the good members only (MASK == 0, finite FLUX,
-finite IVAR > 0, fibstatus == 0): FLUX = sum, IVAR = 1/sum(1/ivar), SKY = sum, LSF = mean. Mask the aperture
-pixel if any member with fibstatus == 0 has a bad pixel, or if no member is good.
-Output lvmSFrame-bin-EXPNUM.fits with PRIMARY, FLUX, IVAR, MASK, WAVE, LSF, SKY, SLITMAP.
+Native hexagonal lattices use hexagonal apertures and regular X/Y square grids
+use (2r+1) by (2r+1) blocks. Drop apertures with fewer than half their nominal
+members in service. In each remaining aperture, sum valid FLUX and optional
+SKY and add variances. Scale these sums to a full-aperture flux using the ratio
+of nominal to in-service members. Scale IVAR by the inverse square of this
+factor. LSF and position are means. A spectral pixel is masked if any
+in-service member is bad or no valid member contributes.
 
-Usage: lvm-dap-bin-frame lvmSFrame-EXPNUM.fits OUTPUT_DIR [--hex-radius RINGS]
+Usage: lvm-dap-bin-frame INPUT.fits OUTPUT_DIR [--hex-radius RINGS]
 """
 import re
 from pathlib import Path
@@ -15,7 +17,7 @@ import numpy as np
 from astropy.io import fits
 from astropy.table import Table
 
-from lvmdap.gaia_live import exposure_geometry
+from lvmdap.gaia_stars import unit_vectors
 
 DEFAULT_HEX_RADIUS = 2
 
@@ -143,118 +145,178 @@ def assign(qr, radius=DEFAULT_HEX_RADIUS):
     return best, np.array(centres)
 
 
+def square_coordinates(xy):
+    """Return integer X/Y grid coordinates for a regular square lattice."""
+    if not np.isfinite(xy).all():
+        raise ValueError('SLITMAP X/Y positions must be finite')
+    x, ix = np.unique(xy[:, 0], return_inverse=True)
+    y, iy = np.unique(xy[:, 1], return_inverse=True)
+    if min(len(x), len(y)) < 2:
+        raise ValueError('SLITMAP X/Y need at least two positions on each axis')
+    steps = np.concatenate((np.diff(x), np.diff(y)))
+    if not np.allclose(steps, np.median(steps), rtol=1e-4, atol=0):
+        raise ValueError('SLITMAP X/Y do not share one constant square-grid pitch')
+    grid = np.column_stack((ix, iy))
+    if len(np.unique(grid, axis=0)) != len(grid):
+        raise ValueError('SLITMAP X/Y contain duplicate grid positions')
+    return grid
+
+
+def aperture_layout(slit, radius):
+    """Identify a supported lattice and assign one aperture to each science row."""
+    if {'xpmm', 'ypmm'} <= set(slit.colnames):
+        xy = np.column_stack((slit['xpmm'], slit['ypmm'])).astype(float)
+        if len(xy) >= 2 and np.isfinite(xy).all() and len(np.unique(xy, axis=0)) == len(xy):
+            try:
+                coordinates, _, _, _ = axial(xy)
+            except (ValueError, np.linalg.LinAlgError):
+                pass
+            else:
+                if len(np.unique(coordinates, axis=0)) == len(coordinates):
+                    group, centres = assign(coordinates, radius=radius)
+                    return 'hex', 1 + 3 * radius * (radius + 1), coordinates, group, centres
+
+    if {'X', 'Y'} <= set(slit.colnames):
+        positions = np.column_stack((slit['X'], slit['Y'])).astype(float)
+        coordinates = square_coordinates(positions)
+        width = 2 * radius + 1
+        blocks, group = np.unique(coordinates // width, axis=0, return_inverse=True)
+        return 'square', width**2, coordinates, group.ravel(), blocks * width + radius
+
+    raise ValueError('Unsupported SLITMAP layout: expected one hexagonal xpmm/ypmm lattice '
+                     'or a regular square X/Y grid')
+
+
+def _exposure_number(source, header):
+    match = re.search(r'(?<!\d)\d{8}(?!\d)', source.name)
+    if match:
+        return match.group()
+    value = str(header.get('EXPOSURE', '')).strip()
+    if not re.fullmatch(r'[0-9]{1,8}', value):
+        raise ValueError('Need an eight-digit exposure number in the filename or a valid primary EXPOSURE')
+    return value.zfill(8)
+
+
+def _field_center(header, fibers):
+    """Keep the original Gaia footprint using the existing spherical mean convention."""
+    ra, dec = header.get('BINRA'), header.get('BINDEC')
+    if (isinstance(ra, (int, float)) and isinstance(dec, (int, float))
+            and np.isfinite(ra) and np.isfinite(dec)):
+        return ra, dec
+    valid = np.isfinite(fibers['ra']) & np.isfinite(fibers['dec'])
+    if 'telescope' in fibers.colnames:
+        valid &= np.char.lower(np.char.strip(np.asarray(fibers['telescope'], 'U'))) == 'sci'
+    if not valid.any():
+        raise ValueError('No finite science SLITMAP sky positions')
+    x, y, z = np.mean(unit_vectors(fibers['ra'][valid], fibers['dec'][valid]), axis=0)
+    return np.rad2deg(np.arctan2(y, x)) % 360, np.rad2deg(np.arctan2(z, np.hypot(x, y)))
+
+
 def bin_sframe(source, outdir, *, hex_radius=DEFAULT_HEX_RADIUS):
-    """Write a binned LVM SFrame using hexagonal apertures.
-
-    Combines good members, propagates any-member pixel masks, preserves the spectral FITS layout,
-    and stamps the input exposure's Gaia centre.
-
-    Parameters
-    ----------
-    source : str or pathlib.Path
-        Native SFrame filename containing the eight-digit exposure ID and its spectral
-        extensions.
-    outdir : str or pathlib.Path
-        Directory where the binned SFrame is written or replaced.
-    hex_radius : int
-        Number of rings around the central fiber. Defaults to two (19 fibers).
-
-    Notes
-    -----
-    Writes ``OUTDIR/lvmSFrame-bin-EXPNUM.fits`` (overwritten if present), where EXPNUM is the
-    eight-digit exposure number taken from the input file name.
-
-    May print progress, diagnostics, or the result to the terminal.
-    """
+    """Write an area-corrected binned frame with the original field centre."""
+    if not isinstance(hex_radius, (int, np.integer)) or hex_radius < 1:
+        raise ValueError('hex radius must be a positive integer')
     source, outdir = Path(source), Path(outdir)
-    expnum = re.search(r'(\d{8})', source.name).group(1)
-    out = outdir / f'lvmSFrame-bin-{expnum}.fits'
-    _, ra, dec, _ = exposure_geometry(source)
     with fits.open(source, memmap=False) as h:
-        slit = Table(h['SLITMAP'].data)
-        science = np.where(slit['targettype'] == 'science')[0]
-        xy = np.column_stack([slit['xpmm'][science], slit['ypmm'][science]]).astype(float)
-        qr, centred, a1, a2 = axial(xy)
-        group, centres = assign(qr, radius=hex_radius)
-        aperture_size = 1 + 3 * hex_radius * (hex_radius + 1)
-        flux, ivar = h['FLUX'].data[science], h['IVAR'].data[science]
-        mask, lsf, sky = h['MASK'].data[science], h['LSF'].data[science], h['SKY'].data[science]
-        fiber_ok = np.asarray(slit['fibstatus'][science]) == 0
-        good = (mask == 0) & np.isfinite(flux) & np.isfinite(ivar) & (ivar > 0) & fiber_ok[:, None]
-
-        order = np.unique(group)
-        n, nw = len(order), flux.shape[1]
-        bflux = np.zeros((n, nw), flux.dtype)
-        bivar = np.zeros((n, nw), ivar.dtype)
-        bsky = np.zeros((n, nw), sky.dtype)
-        blsf = np.zeros((n, nw), lsf.dtype)
-        bmask = np.zeros((n, nw), mask.dtype)
-        rows = []
-        for k, g in enumerate(order):
-            m = np.where(group == g)[0]
-            gm = good[m]
-            ngood = gm.sum(0)
-            ok = ngood > 0
-            with np.errstate(divide='ignore', invalid='ignore'):
-                var = np.where(gm, 1.0 / ivar[m], 0.0).sum(0)
-                bflux[k] = np.where(ok, np.where(gm, flux[m], 0).sum(0), 0)
-                bivar[k] = np.where(ok & (var > 0), 1.0 / var, 0)
-                bsky[k] = np.where(ok, np.where(gm, sky[m], 0).sum(0), 0)
-                blsf[k] = np.where(ok, np.where(gm, lsf[m], 0).sum(0) / np.maximum(ngood, 1),
-                                   np.nanmean(lsf[m], axis=0))
-            bmask[k] = np.where(ok & (ngood == np.count_nonzero(fiber_ok[m])), 0, 1)
-            c = centres[g]
-            centre = m[np.argmin(hexdist(qr[m, 0] - c[0], qr[m, 1] - c[1]))]
-            row = {name: slit[name][science[centre]] for name in slit.colnames}
-            members_ok = m[fiber_ok[m]] if fiber_ok[m].any() else m
-            for name in ('ra', 'dec', 'xpmm', 'ypmm'):
-                row[name] = np.mean(np.asarray(slit[name][science[members_ok]], dtype=float))
-            row['fiberid'] = k + 1
-            row['targettype'] = 'science'
-            row['fibstatus'] = 0 if ok.any() else 1
-            row['nmember'] = len(m)
-            row['members'] = ','.join(str(slit['fiberid'][science[j]]) for j in m)
-            rows.append(row)
-        table = Table(rows=rows, names=slit.colnames + ['nmember', 'members'])
-        for name in slit.colnames:
-            table[name] = table[name].astype(slit[name].dtype)
-
         primary = fits.PrimaryHDU(header=h[0].header.copy())
-        primary.header['BINNED'] = (int(aperture_size), 'fibers per complete hexagonal aperture')
+        expnum = _exposure_number(source, primary.header)
+        out = outdir / f'lvmSFrame-bin-{expnum}.fits'
+        if not re.fullmatch(r'[0-9]{1,8}', str(primary.header.get('EXPOSURE', '')).strip()):
+            primary.header['EXPOSURE'] = int(expnum)
+
+        slit = Table(h['SLITMAP'].data)
+        science = slit[slit['targettype'] == 'science']
+        if not len(science):
+            raise ValueError('SLITMAP contains no science rows')
+        grid, aperture_size, coordinates, group, centres = aperture_layout(science, hex_radius)
+        ra, dec = _field_center(primary.header, slit if grid == 'hex' else science)
+        active = np.asarray(science['fibstatus']) == 0
+        coverage = np.bincount(group[active], minlength=len(centres))
+        keep = np.flatnonzero(2 * coverage >= aperture_size)
+        dropped = len(centres) - len(keep)
+        if not len(keep):
+            raise ValueError(f'All {dropped} {grid} apertures have less than half their members in service')
+
+        spectral = ['FLUX', 'IVAR', 'MASK', 'LSF']
+        if 'SKY' in h:
+            spectral.append('SKY')
+        arrays = {name: h[name].data for name in spectral}
+        shape = arrays['FLUX'].shape
+        if len(shape) != 2 or shape[0] != len(slit) or any(a.shape != shape for a in arrays.values()):
+            raise ValueError('Spectral images must have matching shapes and one row per SLITMAP entry')
+        binned = {name: np.zeros((len(keep), shape[1]), dtype=data.dtype)
+                  for name, data in arrays.items()}
+        positions = [name for name in ('ra', 'dec', 'xpmm', 'ypmm', 'X', 'Y')
+                     if name in slit.colnames]
+        source_rows = np.flatnonzero(slit['targettype'] == 'science')
+        rows = []
+        for k, aperture in enumerate(keep):
+            members = np.flatnonzero(group == aperture)
+            good_members = members[active[members]]
+            index = source_rows[good_members]
+            correction = aperture_size / len(good_members)
+
+            flux = arrays['FLUX'][index]
+            ivar = arrays['IVAR'][index]
+            lsf = arrays['LSF'][index]
+            good = ((arrays['MASK'][index] == 0) & np.isfinite(flux)
+                    & np.isfinite(ivar) & (ivar > 0))
+            count = good.sum(axis=0)
+            with np.errstate(divide='ignore', invalid='ignore'):
+                variance = np.where(good, 1.0 / ivar, 0).sum(axis=0)
+                binned['FLUX'][k] = np.where(good, flux, 0).sum(axis=0) * correction
+                binned['IVAR'][k] = np.divide(1.0, variance * correction**2,
+                                               out=np.zeros_like(variance), where=variance > 0)
+                binned['LSF'][k] = np.where(
+                    count > 0, np.where(good, lsf, 0).sum(axis=0) / np.maximum(count, 1),
+                    np.nanmean(lsf, axis=0))
+            binned['MASK'][k] = count < len(good_members)
+            if 'SKY' in arrays:
+                binned['SKY'][k] = np.where(good, arrays['SKY'][index], 0).sum(axis=0) * correction
+
+            offsets = coordinates[members] - centres[aperture]
+            if grid == 'hex':
+                distance = hexdist(offsets[:, 0], offsets[:, 1])
+            else:
+                distance = np.max(np.abs(offsets), axis=1)
+            centre = members[np.argmin(distance)]
+            row = {name: science[name][centre] for name in slit.colnames}
+            for name in positions:
+                row[name] = np.mean(np.asarray(science[name][good_members], dtype=float))
+            row.update(fiberid=k + 1, targettype='science', fibstatus=0 if count.any() else 1,
+                       nmember=len(members), members=','.join(str(i) for i in science['fiberid'][members]),
+                       ngood=len(good_members), areacorr=correction)
+            rows.append(row)
+
+        table = Table(rows=rows, names=slit.colnames + ['nmember', 'members', 'ngood', 'areacorr'])
+        for name in slit.colnames:
+            dtype = slit[name].dtype
+            if name in positions and dtype.kind in 'iu':
+                dtype = np.float64
+            table[name] = table[name].astype(dtype)
+
+        primary.header['BINNED'] = (int(aperture_size), 'members per complete aperture')
         primary.header['BINSRC'] = (source.name, 'unbinned input frame')
-        primary.header['NBIN'] = (n, 'number of apertures')
-        primary.header['BINRULE'] = ('mask if any member is bad', 'members with fibstatus == 0')
-        primary.header['BINRA'] = (float(ra), 'original field centre RA [deg] (exposure_geometry)')
-        primary.header['BINDEC'] = (float(dec), 'original field centre Dec [deg] (exposure_geometry)')
+        primary.header['NBIN'] = (len(keep), 'number of written apertures')
+        primary.header['BINGRID'] = (grid, 'SLITMAP binning geometry')
+        primary.header['BINRULE'] = ('area-corrected flux; mask bad active members', 'full aperture')
+        primary.header['BINAREA'] = ('flux*BINNED/ngood', 'full-aperture flux scaling')
+        primary.header['BINMINCV'] = (0.5, 'minimum in-service aperture fraction')
+        primary.header['NBINDROP'] = (dropped, 'apertures dropped below minimum coverage')
+        primary.header['BINRA'] = (float(ra), 'original field centre RA [deg]')
+        primary.header['BINDEC'] = (float(dec), 'original field centre Dec [deg]')
 
-        def image(name, data):
-            """Build one output image HDU that reuses the input extension's header.
-
-            Called by ``bin_sframe`` for FLUX, IVAR, MASK, WAVE, LSF and SKY, so each binned extension keeps
-            the header keywords (units, wavelength calibration) of the corresponding SFrame extension.
-
-            Parameters
-            ----------
-            name : str
-                Extension name in the input SFrame (e.g. ``'FLUX'``); its header is copied and the new
-                HDU gets the same name.
-            data : numpy.ndarray
-                Binned data for that extension, shape (n_aperture, n_wave), or the wavelength vector for
-                WAVE.
-
-            Returns
-            -------
-            astropy.io.fits.ImageHDU
-                Image extension named ``name`` holding ``data`` with a copy of the input extension
-                header.
-            """
-            return fits.ImageHDU(data, header=h[name].header.copy(), name=name)
-
-        slit_hdu = fits.BinTableHDU(table, name='SLITMAP')
-        hdus = fits.HDUList([primary, image('FLUX', bflux), image('IVAR', bivar), image('MASK', bmask),
-                             image('WAVE', h['WAVE'].data), image('LSF', blsf), image('SKY', bsky), slit_hdu])
+        images = [fits.ImageHDU(data, header=h[name].header.copy(), name=name)
+                  for name, data in (
+                      ('FLUX', binned['FLUX']), ('IVAR', binned['IVAR']),
+                      ('MASK', binned['MASK']), ('WAVE', h['WAVE'].data),
+                      ('LSF', binned['LSF']))]
+        if 'SKY' in binned:
+            images.append(fits.ImageHDU(binned['SKY'], header=h['SKY'].header.copy(), name='SKY'))
+        hdus = fits.HDUList([primary, *images, fits.BinTableHDU(table, name='SLITMAP')])
         outdir.mkdir(parents=True, exist_ok=True)
         hdus.writeto(out, overwrite=True)
-    sizes = np.array([r['nmember'] for r in rows])
-    print(f'{out}: {n} apertures (members per aperture: min {sizes.min()}, median {int(np.median(sizes))}, '
-          f'max {sizes.max()}; {np.sum(sizes == aperture_size)} complete)')
+    sizes = coverage[keep]
+    print(f'{out}: {len(keep)} {grid} apertures ({dropped} dropped; in-service members per '
+          f'aperture: min {sizes.min()}, median {int(np.median(sizes))}, max {sizes.max()}; '
+          f'{np.count_nonzero(sizes == aperture_size)} full)')

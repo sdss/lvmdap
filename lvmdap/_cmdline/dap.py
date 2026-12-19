@@ -250,13 +250,8 @@ def _run_dap_yaml(cmd_args):
     #####################################################################
     _mem.report('after_imports')
     args = parse_dap_arguments(cmd_args)
-    # Omit an inactive option from INFO and replay to preserve their default bytes.
-    if not str_to_bool(getattr(args, 'stellar_ccf', False)):
-        vars(args).pop('stellar_ccf', None)
     replay_config = {key: value for key, value in vars(args).items()
                      if key not in ('lvm_file', 'label', 'config_yaml')}
-    # Configured redshift[0], before any automatic update: centre of the integrated CCF.
-    z_config = float(args.redshift[0])
     args = initialize_dap_parameters(args)
     fiber_workers = vars(args).pop('fiber_workers')
     stellar_workers = 1 if args.plot else fiber_workers
@@ -709,15 +704,68 @@ def _run_dap_yaml(cmd_args):
         integrated_continuum_mask = masks[0]
         if stage1: stage_times['V1_integrated_scan_and_mask'] += perf_counter()-scan_start
 
+    # LV analysis only (owner 2026-12-19): first fit the brightest continuum spectrum
+    # (galaxy fibers, excluding fibers with an uncleaned Gaia MW star). Its velocity
+    # restricts the integrated stellar velocity to +-velocity_tolerance and centres the
+    # per-bin search; its RSP mixture is the CCF template; 1.2 x its sigma* caps the
+    # per-bin sigma*. The integrated sigma* stays free. Any failure keeps the previous chain.
+    lv_tracer = {}
+    if str(getattr(args, 'gas_prior_source', '')) == 'LV':
+        saved_redshift = list(args.redshift)
+        try:
+            w1 = args.w_range_nl[0]*(1+args.redshift[0])
+            w2 = args.w_range_nl[1]*(1+args.redshift[0])
+            window = (wl__w >= w1) & (wl__w <= w2)
+            with np.errstate(all='ignore'):
+                continuum = np.nanmean(np.where(~bad_pixels[:, window], rss_flux[:, window], np.nan),
+                                       axis=-1)
+            fiberids = np.asarray(tab_PT['fiberid'])
+            candidates = np.isfinite(continuum)
+            if integrated_fiberids:
+                candidates &= np.isin(fiberids, np.asarray(integrated_fiberids))
+            uncleaned = getattr(args, 'gaia_uncleaned_fiberids', None)
+            if uncleaned:
+                candidates &= ~np.isin(fiberids, np.asarray(uncleaned))
+            if not candidates.any():
+                raise ValueError('no candidate spectrum')
+            i_bright = int(np.flatnonzero(candidates)[np.argmax(continuum[candidates])])
+            lsf_bright = np.where(np.isfinite(LSF_rss[i_bright]) & (LSF_rss[i_bright] > 0),
+                                  LSF_rss[i_bright], lsf_mean)
+            with fiber_random_state(4, i_bright):
+                z_bright = fit_individual_rss_spectrum_or_adopt_result(
+                    wl=wl__w, flux=rss_flux[i_bright], eflux=rss_eflux[i_bright], lsf=lsf_bright,
+                    tab_PT=tab_PT, i_fib=i_bright, tab_el=integrated_lines,
+                    el_clusters=integrated_line_clusters, hdr_flux=hdr_flux,
+                    args_copy=args, z_guess=float(args.redshift[0]), z_gas_input=z_gas,
+                    bad_pixel_mask=bad_pixels[i_bright],
+                    continuum_lines=configured_strong_lines, SN_cut_st_z=SN_CUT_ST,
+                    stellar_redshift_only=True, ccf_template_out=lv_tracer)
+            args.redshift[:] = saved_redshift
+            if not np.isfinite(z_bright):
+                raise ValueError('non-finite redshift')
+            lv_tracer['z'] = float(z_bright)
+            half = float(getattr(args, 'velocity_tolerance', 100.0)) / __c__
+            low, high = max(args.redshift[2], z_bright - half), min(args.redshift[3], z_bright + half)
+            if not low < high:
+                low, high = z_bright - half, z_bright + half
+            args.redshift[2], args.redshift[3] = low, high
+            print(f'# LV brightest continuum spectrum: fiberid {int(fiberids[i_bright])}, '
+                  f'v*={z_bright*__c__:.1f} km/s, sigma*={lv_tracer.get("sigma", np.nan):.1f} km/s; '
+                  f'integrated stellar range {low*__c__:.1f}..{high*__c__:.1f} km/s')
+        except Exception as exc:
+            args.redshift[:] = saved_redshift
+            message = ' '.join(str(exc).splitlines())
+            print(f'# LV brightest continuum spectrum: failed ({type(exc).__name__}: {message}); '
+                  f'previous chain kept')
+            lv_tracer = {}
+
     # The continuum-weighted spectrum sets only the stellar redshift.
-    stellar_ccf = getattr(args, 'stellar_ccf', False) and not args.in_cube
-    stellar_ccf_integrated = dict(
-        center=z_config,
-        halfrange_kms=float(getattr(args, 'velocity_tolerance', 100.0)))
     z_flux = integrated['int_flux_cw']
     z_error = integrated['int_eflux_cw']
     z_bad = ~np.isfinite(z_flux) | ~np.isfinite(z_error) | (z_error <= 0)
-    z_stars = float(args.redshift[0])
+    z_stars = float(lv_tracer.get('z', args.redshift[0]))
+    # Receives the redshift-only fit's RSP mixture: the integrated CCF template.
+    integrated_ccf = {}
     if not z_bad.all():
         repaired, repaired_error = repair_masked_rss_spectra(
             z_flux[None], z_error[None], z_bad[None])
@@ -728,8 +776,7 @@ def _run_dap_yaml(cmd_args):
             args_copy=args, z_guess=z_stars, z_gas_input=z_gas,
             bad_pixel_mask=z_bad, continuum_mask=integrated_continuum_mask,
             continuum_lines=configured_strong_lines, SN_cut_st_z=args.SN_CUT_INT,
-            stellar_redshift_only=True, stellar_ccf=stellar_ccf,
-            stellar_ccf_integrated=stellar_ccf_integrated)
+            stellar_redshift_only=True, ccf_template_out=integrated_ccf)
     cw_fallback = integrated['int_cw_fallback']
     print(f'# Integrated stellar redshift: {z_stars:.8f} '
           f'(unweighted redshift fallback: {cw_fallback})')
@@ -773,8 +820,7 @@ def _run_dap_yaml(cmd_args):
         pm_strong_clusters=integrated_line_clusters,
         continuum_lines=configured_strong_lines,
         fixed_stellar_redshift=True,
-        stellar_ccf=stellar_ccf,
-        stellar_ccf_integrated=stellar_ccf_integrated,
+        stellar_kinematics=(lv_tracer.get('template', integrated_ccf.get('template')), z_gas),
         spectrum_label='Integrated spectrum (unweighted science-fiber mean)',
     )
     # Keep distinct stellar and gas estimates, in absolute redshift units.
@@ -1274,7 +1320,8 @@ def _run_dap_yaml(cmd_args):
 
         cleaning_options = {**gaia_options,
                             'gaia_refresh': str_to_bool(gaia_options['gaia_refresh']),
-                            'gaia_offline': str_to_bool(gaia_options['gaia_offline'])}
+                            'gaia_offline': str_to_bool(gaia_options['gaia_offline']),
+                            'verbose': str_to_bool(getattr(args, 'verbose', False))}
         cleaning_method = args.gaia_star_cleaning_method
         subtraction_args = {}
         if cleaning_method == 'subtract':
@@ -1368,6 +1415,20 @@ def _run_dap_yaml(cmd_args):
         bright_fibers = np.flatnonzero(mask_st)
         parallel_stellar = stellar_workers > 1 and nspec > 1
         stellar_master = SPS
+        # LV: the brightest-spectrum template; otherwise the integrated mixture.
+        ccf_template = lv_tracer.get('template')
+        if ccf_template is None:
+            try:
+                mixture = np.asarray(tab_m_coeffs['N.Coeff'], dtype=float)
+                rsp_indices = np.asarray(tab_m_coeffs['rsp'], dtype=int)
+                positive = np.isfinite(mixture) & (mixture > 0)
+                if positive.any():
+                    models = SPS.models
+                    ccf_template = (models.wavelength,
+                                    mixture[positive] @ models.flux_models[rsp_indices[positive]])
+            except Exception as exc:
+                message = ' '.join(str(exc).splitlines())
+                print(f'# Stellar CCF integrated template: failed ({type(exc).__name__}: {message}); Ca H+K fallback')
 
         def fit_bright_fiber(i):
             """Fit the stellar continuum for a bright RSS fiber.
@@ -1403,11 +1464,12 @@ def _run_dap_yaml(cmd_args):
                     gas_velocity_search_lines=configured_strong_lines,
                     hdr_flux=hdr_flux,
                     args_copy=args,
-                    z_guess=args.redshift[0],
+                    z_guess=lv_tracer.get('z', args.redshift[0]),
                     plot=args.plot,
                     adopt_st_z = True,
                     SN_cut_st_z=SN_CUT_ST,
-                    stellar_ccf=getattr(args, 'stellar_ccf', False) and not args.in_cube,
+                    stellar_kinematics=(ccf_template, z_gas),
+                    max_stellar_sigma=(1.2 * lv_tracer['sigma'] if 'sigma' in lv_tracer else None),
                     SPS_master=master,
                     verbose=args.verbose,
                     fit_NP=False,

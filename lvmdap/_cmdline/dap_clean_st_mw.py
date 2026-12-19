@@ -7,10 +7,12 @@ official FITS products.
 import argparse
 import csv
 from fcntl import LOCK_EX, flock
+from os.path import relpath
 from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 from astropy.io import fits
 from astropy.table import Table
@@ -18,15 +20,30 @@ import numpy as np
 import yaml
 
 from lvmdap import gaia_live
-from lvmdap.dap_core import str_to_bool
+from lvmdap.dap_core import (
+    add_best_global_quality, add_emission_fit_quality, add_gas_sigma_kms,
+    create_best_emission_model, create_elines_model_el, create_elines_model_pm,
+    fit_rss_pm_clusters, reconstruct_pm_from_strong, select_best_emission_lines,
+    select_pm_strong_clusters, split_fe_table, split_fits_emission_hdus, str_to_bool,
+)
 from lvmdap.component_scan import matched_line_grid
-from lvmdap.dap_tools import eline, read_DAP_file, read_tab_EL
-from lvmdap.gas_width import (aperture_error, aperture_flux, blend_groups,
+from lvmdap.dap_tools import (
+    cluster_emission_lines, eline, map_plot_DAP, map_plot_DAP_rgb,
+    read_DAP_file, read_tab_EL,
+)
+from lvmdap.fiber_parallel import fiber_results
+from lvmdap.flux_elines_tools import flux_elines_RSS_EW_cl
+from lvmdap.gas_width import (aperture_error, aperture_flux, blend_groups, correct_degenerate_best_groups,
                                gas_sigma_max_observed, group_window)
 from lvmdap.magellanic_star_cleaning import clean_gaia_star_fibers
 from lvmdap.multicomp_continuum import catalogue_prior_mask
-from lvmdap.production_products import MODEL_COMPONENT_NAMES, compact_extension_name
+from lvmdap.output_precision import cast_output_table, resolve_output_precision
+from lvmdap.pek_tools import fit_pek_rss, interpolate_ha_kinematics
+from lvmdap.production_products import MODEL_COMPONENT_NAMES, compact_extension_name, component_column
+from lvmdap.random_seed import fiber_random_state, run_random_seed
 from lvmdap.simbad_lookup import simbad_redshift_query
+from lvmdap.strong_priority import line_keys
+from lvmdap.table_accumulator import TableAccumulator
 
 
 CATALOG = Path(__file__).resolve().parents[2] / '_legacy' / 'lvm_LV_galaxies.csv'
@@ -433,8 +450,138 @@ def write_clean_frame(original, destination, pt, flux, error, wave, nx_range, ny
         hdus.writeto(destination, overwrite=True)
 
 
+def measure_mw_foreground(wave, model, variance, bad, lsf, stellar, pt, info):
+    """Measure the MW plane using the cleaned spectrum's variance.
+
+    Observed, interpolated MW model and Gaia-star errors are combined in
+    quadrature where star subtraction was applied.
+    """
+    settings = SimpleNamespace(**info)
+    scale = float(info.get('flux_scaling', 1e16))
+    gas = np.asarray(model, dtype=float) * scale
+    error = np.sqrt(variance) * scale
+    valid_lsf = np.isfinite(lsf) & (lsf > 0)
+    with np.errstate(divide='ignore', over='ignore', invalid='ignore'):
+        fit_bad = (bad | ~valid_lsf | ~np.isfinite(gas) | ~np.isfinite(error)
+                   | (error <= 0) | ~np.isfinite(1.0 / error**2))
+    gas[fit_bad] = error[fit_bad] = np.nan
+    if valid_lsf.all():
+        instrument = lsf
+    else:
+        mean_lsf = np.ma.median(np.ma.array(lsf, mask=~valid_lsf), axis=0).filled(np.nan)
+        instrument = np.where(valid_lsf, lsf, mean_lsf)
+
+    catalog = read_tab_EL(settings.emission_lines_file_long)
+    rest = np.asarray(catalog['wl'], dtype=float)
+    separated = np.abs(rest[:, None] - rest)
+    separated[separated == 0] = np.inf
+    catalog['blended'] = np.min(separated, axis=1) < 4 * float(settings.sigma_gas)
+    span = float(info.get('max_cluster_span', 300.0))
+    adjacent = float(info.get('max_adjacent_distance', 100.0))
+    clusters, _ = cluster_emission_lines(catalog, max_cluster_span=span,
+                                         max_adjacent_distance=adjacent)
+    strong = select_pm_strong_clusters(
+        catalog, read_tab_EL(settings.emission_lines_file), span, adjacent)
+    z = info.get('gas_prior_redshift')
+    z = float(settings.redshift[0] if z is None else z)
+    half_width = float(info.get('gas_map_velocity_half_range_kms',
+                                info.get('velocity_tolerance', 100.0)))
+    fixed = str_to_bool(info.get('gas_map_fixed_velocity', False))
+    workers = int(info.get('fiber_workers', 1))
+    spectral_header = fits.Header({'CRVAL1': wave[0], 'CRPIX1': 1.0,
+                                   'CDELT1': wave[1] - wave[0]})
+
+    def measure_fiber(i):
+        continuum = np.asarray(stellar[i], dtype=float) * scale
+        pm = Table({'id': pt['id'][i:i + 1], 'id_fib': [i]})
+        with fiber_random_state(2, i):
+            fit_rss_pm_clusters(
+                wave, gas[i], error[i], instrument[i], continuum,
+                strong, pm, z, settings, i_fib=i,
+                gas_fit_halfwidth=half_width, gas_velocity_fixed=fixed,
+                z_gas_input=z, bad_pixel_mask=fit_bad[i])
+            pm = reconstruct_pm_from_strong(
+                wave, gas[i], error[i], instrument[i], fit_bad[i],
+                catalog, clusters, pm, continuum)
+            data, names = flux_elines_RSS_EW_cl(
+                gas[i:i + 1], spectral_header, max(30, int(info.get('N_MC', 30))),
+                catalog, z * C_KMS, 0.8, eflux__wyx=error[i:i + 1],
+                flux_ssp__wyx=continuum[None, :], sigma_we=1.0,
+                template_velocity_range=min(60.0, half_width), fixed_velocity=fixed,
+                bad_pixel_mask=fit_bad[i:i + 1], _direct_names=True)
+        if fixed:
+            for name in pm.colnames:
+                if name.startswith('e_vel_'):
+                    pm[name][:] = np.nan
+        np_lines = Table(data.T, names=names)
+        np_lines['id'], np_lines['id_fib'] = pt['id'][i:i + 1], [i]
+        add_emission_fit_quality(
+            pm, wave, gas[i], create_elines_model_pm(wave, pm)[0],
+            error[i], bad_pixel_mask=fit_bad[i], suffix='_pm')
+        add_emission_fit_quality(
+            np_lines, wave, gas[i], create_elines_model_el(wave, np_lines)[0],
+            error[i], bad_pixel_mask=fit_bad[i])
+        return np_lines, pm
+
+    print(f'# Remeasuring the subtracted MW foreground in {len(pt)} fibers')
+    np_rows, pm_rows = TableAccumulator(batch_size=64), TableAccumulator(batch_size=64)
+    seed = info.get('random_seed')
+    token = run_random_seed.set(None if seed is None else (int(seed), 0))
+    try:
+        for np_row, pm_row in fiber_results(measure_fiber, len(pt), workers, 'lv_c02'):
+            np_rows.append(np_row)
+            pm_rows.append(pm_row)
+    finally:
+        run_random_seed.reset(token)
+    np_lines, pm = np_rows.finish(), pm_rows.finish()
+
+    velocity, dispersion = interpolate_ha_kinematics(pt, pm, sn_cut=float(settings.SN_CUT))
+    center = z * C_KMS
+    velocity = np.where(np.isfinite(velocity), velocity, center)
+    pek, pek_model = fit_pek_rss(
+        gas, error, velocity, dispersion, catalog, pm, np_lines, wl=wave,
+        lsf_spectrum=instrument, bad_pixel_mask=fit_bad,
+        fixed_velocity=center if fixed else None,
+        map_velocity_bounds=(center - half_width, center + half_width),
+        restart_velocity=center if str_to_bool(info.get('pek_halpha_restart', False)) else None,
+        velocity_tolerance=info.get('pek_velocity_tolerance'),
+        dispersion_tolerance=info.get('pek_dispersion_tolerance'),
+        velocity_start=info.get('pek_velocity_start', 'np_weighted'),
+        np_weighted_halfwidth=float(info.get('pek_np_weighted_halfwidth', 20.0)),
+        flux_lower_nsigma=info.get('pek_flux_lower_nsigma'),
+        fit_padding=float(info.get('pek_fit_padding', 20.0)),
+        max_cluster_span=float(info.get('pek_max_cluster_span', 75.0)),
+        max_adjacent_distance=float(info.get('pek_max_adjacent_distance', 25.0)),
+        fiber_workers=workers, sigma_max_kms=float(settings.sigma[3]),
+        sigma_gas=float(settings.sigma_gas),
+        line_window_n_sigma=float(info.get('line_group_window_n_sigma', 3.0)),
+        fit_validity_n_sigma=float(info.get('best_degenerate_n_sigma', 2.0)))
+    pek['id'] = pt['id']
+    add_emission_fit_quality(pek, wave, gas, pek_model, error, fit_bad, suffix='_pek')
+    del pek_model
+    for table, suffix in ((np_lines, ''), (pm, '_pm'), (pek, '_pek')):
+        add_gas_sigma_kms(table, wave, instrument, suffix=suffix)
+
+    best = select_best_emission_lines(
+        catalog, np_lines, pm, pek, wl=wave, gas_spectrum=gas, error_spectrum=error,
+        bad_pixel_mask=fit_bad, el_clusters=clusters,
+        retain_partial=str_to_bool(info.get('retain_partial', False)))
+    anchor_name = 'vel_Halpha_6562.85_best'
+    anchor = (np.ma.asarray(best[anchor_name], dtype=float).filled(np.nan)
+              if anchor_name in best.colnames else np.full(len(pt), np.nan))
+    correct_degenerate_best_groups(
+        best, line_keys(catalog), wave, gas, error, fit_bad, instrument,
+        np.where(np.isfinite(anchor), anchor, center),
+        (float(settings.sigma[3]), float(settings.sigma_gas)),
+        n_resolution=float(info.get('line_group_n_resolution', 3.0)),
+        n_width=float(info.get('line_group_window_n_sigma', 3.0)),
+        n_sigma=float(info.get('best_degenerate_n_sigma', 2.0)))
+    add_best_global_quality(best, wave, gas, create_best_emission_model(wave, best), error, fit_bad)
+    return {'NP': np_lines, 'PM': pm, 'PEK': pek, 'BEST': best}
+
+
 def archive_mw_component(source, dap_path, model_path, component, pt, observed, mw_model,
-                         model_rows, source_model_header):
+                         model_rows, source_model_header, foreground_tables, precision, scale):
     """Append the subtracted first-pass MW data to the completed LV refit.
 
     After the LV refit the official product retains the original spectrum and the subtracted
@@ -460,6 +607,12 @@ def archive_mw_component(source, dap_path, model_path, component, pt, observed, 
         Mapping of pointing rows to spectral model rows.
     source_model_header : astropy.io.fits.Header
         FITS metadata copied into the derived product.
+    foreground_tables : dict
+        Remeasured NP, PM, PEK, and BEST tables in first-pass PT order.
+    precision : int
+        Output table precision in bits.
+    scale : float
+        Multiplier from MODEL flux density to the DAP fit units.
 
     Raises
     ------
@@ -492,7 +645,7 @@ def archive_mw_component(source, dap_path, model_path, component, pt, observed, 
             match = emission_extension.fullmatch(hdu.name)
             if not match or match[3] != component_suffix:
                 continue
-            name = compact_extension_name(match[1], int(match[2] or 1), 2)
+            name = 'FIRSTPASS_' + compact_extension_name(match[1], int(match[2] or 1), 2)
             ids = np.asarray(hdu.data['id'], dtype=str)
             if len(set(ids)) != len(ids) or not set(ids).issubset(refit_index):
                 raise ValueError(f'{hdu.name} has duplicate or unmatched fiber IDs')
@@ -506,8 +659,33 @@ def archive_mw_component(source, dap_path, model_path, component, pt, observed, 
                     if column.endswith(component_suffix):
                         copied.columns.change_name(column, column.removesuffix(component_suffix) + '_C02')
             copied.header['MW'] = True
+            copied.header['MWCOMP'] = component
             copied.header.add_history('First-pass measurements of the MW component.')
             dap.append(copied)
+
+        for method, measurements in foreground_tables.items():
+            if not np.array_equal(np.asarray(measurements['id'], dtype=str), first_ids):
+                raise ValueError(f'{method} foreground measurements are out of PT order')
+            aligned = measurements[order]
+            aligned['id_fib'] = np.arange(len(refit_ids), dtype=np.int64)
+            for band, table in zip('BRI', split_fe_table(aligned)):
+                stem = f'{method}_ELINES_{band}'
+                for name in table.colnames:
+                    output_name = component_column(name, 2)
+                    if output_name != name:
+                        table.rename_column(name, output_name)
+                for chunk, hdu in enumerate(split_fits_emission_hdus(table, stem), 1):
+                    hdu.name = compact_extension_name(stem, chunk, 2)
+                    if hdu.name in dap:
+                        raise ValueError(f'LV refit already contains {hdu.name}')
+                    hdu.header['MW'] = True
+                    hdu.header['MWMETH'] = ('REMEASURED', 'Gas fit to the subtracted MW plane')
+                    hdu.header['MWERR'] = ('OBS+FGVAR+STAR', 'Observed, MW and Gaia-star variance')
+                    hdu.header['MWEWREF'] = ('FIRSTPASS', 'First-pass stellar model')
+                    hdu.header['MWFSCALE'] = (scale, 'MODEL flux density to DAP fit units')
+                    hdu.header.add_history('Fits use unmasked samples with positive cleaned variance.')
+                    hdu.header.add_history('Observed, MW-model and Gaia-star errors added in quadrature.')
+                    dap.append(cast_output_table(hdu, precision))
 
         second = model_rows[order].astype(np.uint8)
         if 'second' in refit_pt.columns.names:
@@ -548,16 +726,17 @@ def archive_mw_component(source, dap_path, model_path, component, pt, observed, 
         image.header[f'CONTENT{nplanes}'] = (model_name, 'Contents of this MODEL plane')
         for product in (dap, model):
             product[0].header['MWRESULT'] = 2
-            product[0].header['MWSRC'] = source.name
+            product[0].header['MWSRC'] = relpath(source.resolve(), dap_path.parent)
             product[0].header['MWCOMP'] = component
+            product[0].header['MWMETH'] = ('REMEASURED', 'C02 gas fit to the subtracted MW plane')
 
         with TemporaryDirectory(dir=dap_path.parent) as tmp:
             staged_dap = Path(tmp) / dap_path.name
             staged_model = Path(tmp) / model_path.name
             dap.writeto(staged_dap)
             model.writeto(staged_model)
-            staged_dap.replace(dap_path)
             staged_model.replace(model_path)
+            staged_dap.replace(dap_path)
 
 
 def main(argv=None):
@@ -717,8 +896,14 @@ def main(argv=None):
 
     clean_gaia_star_fibers(
         original, stars, pt, flux, error, bad, seeing, method='subtract',
-        wave=wave, rsp_file=info['rsp_file'], emission_mask=star_emission_mask)
+        wave=wave, rsp_file=info['rsp_file'], emission_mask=star_emission_mask,
+        verbose=bool(info.get('verbose', False)))
     flux[bad] = error[bad] = np.nan
+
+    foreground_tables = measure_mw_foreground(
+        wave, mw_model, error**2, bad, lsf, stellar, pt,
+        {**info, 'sigma': first_sigma, 'sigma_gas': first_sigma_gas,
+         'fiber_workers': yaml_config.get('fiber_workers', info.get('fiber_workers', 1))})
 
     out = args.output_dir.resolve()
     if out == args.dap_file.resolve().parent:
@@ -739,6 +924,11 @@ def main(argv=None):
     # The refit integrated spectrum is built from the galaxy fibers only.
     if galaxy.any():
         yaml_config['integrated_fiberids'] = [int(f) for f in np.asarray(pt['fiberid'])[galaxy]]
+    # Fibers with a Gaia MW star that was not cleaned: excluded when the LV refit picks
+    # the brightest continuum spectrum (owner 2026-12-19).
+    if 'gaia_clean_warning' in pt.colnames:
+        warning = np.asarray(pt['gaia_clean_warning']) != 0
+        yaml_config['gaia_uncleaned_fiberids'] = [int(f) for f in np.asarray(pt['fiberid'])[warning]]
     footprint = info.get('gaia_footprint')
     yaml_config['gaia_footprint'] = original if footprint in (None, '', 'None') else footprint
     write_clean_frame(original, clean_rss, pt, flux, error, wave,
@@ -751,7 +941,29 @@ def main(argv=None):
     refit_suffix = '.fits.gz' if str_to_bool(yaml_config.get('gzip', False)) else '.fits'
     archive_mw_component(args.dap_file, out / f'{label}.dap{refit_suffix}',
                          out / f'{label}.model{refit_suffix}', component, pt,
-                         observed, mw_model, model_rows, header)
+                         observed, mw_model, model_rows, header, foreground_tables,
+                         resolve_output_precision(yaml_config.get('output_float_precision', 64)),
+                         float(info.get('flux_scaling', 1e16)))
+    if int(yaml_config.get('do_plots', 0)) == 1:
+        # Use the same values published to the DAP tables, including storage precision.
+        try:
+            map_table = read_DAP_file(out / f'{label}.dap{refit_suffix}')
+            keys = tuple(f'flux_{line}_best_C02' for line in
+                         ('[NII]_6583.45', 'Halpha_6562.85', '[OIII]_5006.84'))
+            bin_size = input_header.get('BINNED', 1) or 1
+            map_plot_DAP(
+                map_table, line=keys[1], title='Subtracted MW Hα flux (C02)',
+                bin_size=bin_size, filename=f'{label}_{keys[1]}',
+                cmap='plasma', fsize=8, figs_dir=out,
+                fig_type=yaml_config.get('out_plot_format', 'png'), gamma=0.3,
+                include_nonpositive=True)
+            map_plot_DAP_rgb(
+                map_table, rgb_key=keys, rgb_scale=(1, 1, 6), bin_size=bin_size,
+                titles=('[NII] MW', r'H$\alpha$ MW', '[OIII] MW'),
+                filename=f'{label}_C02', fsize=6, figs_dir=out, gamma=0.35,
+                fs=15, include_nonpositive=True)
+        except Exception as exc:
+            print(f'# Unable to plot the remeasured MW foreground: {exc}')
     return 0
 
 

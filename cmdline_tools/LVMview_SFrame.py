@@ -34,6 +34,7 @@ from typing import Iterable, Optional, Tuple
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+import matplotlib
 import numpy as np
 from astropy.io import fits
 from astropy.table import Table
@@ -811,7 +812,7 @@ class IFSViewApp(tk.Tk):
 
     def _current_cmap(self):
         name = self.var_cmap.get()
-        cmap = cm.get_cmap(name)
+        cmap = matplotlib.colormaps[name]
         if self.var_invert.get():
             cmap = cmap.reversed()
         return cmap
