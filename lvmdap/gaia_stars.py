@@ -23,6 +23,46 @@ PHYSICAL = ('teff_gspphot logg_gspphot mh_gspphot distance_gspphot ag_gspphot '
             'feh_gspspec alphafe_gspspec').split()
 AP_COLUMNS = [k+s for k in PHYSICAL for s in ('', '_lower', '_upper')] + ['flags_gspspec']
 RADIUS_DEG = 15.1/60 + 1/60
+FIBER_RADIUS = 17.65  # native LVM fiber aperture radius, arcsec
+
+
+def fiber_radii(lvm_file, fiberids, radius=FIBER_RADIUS):
+    """Aperture radius of each spectrum, in arcseconds.
+
+    Owner 2026-12-19: the Gaia match uses the actual size of each spectrum's aperture. A binned
+    frame (SLITMAP column ``nmember``) gets the equal-area radius ``radius * sqrt(nmember)``;
+    unbinned frames, rows without a valid ``nmember`` and unreadable files keep ``radius``.
+
+    Parameters
+    ----------
+    lvm_file : str or pathlib.Path
+        Input LVM frame whose SLITMAP describes the spectra.
+    fiberids : array-like
+        Fiber (or bin) identifiers of the spectra, in output order.
+    radius : float
+        Native fiber aperture radius in arcseconds. Defaults to ``FIBER_RADIUS``.
+
+    Returns
+    -------
+    numpy.ndarray
+        One aperture radius per spectrum, in arcseconds.
+    """
+    fiberids = np.asarray(fiberids)
+    out = np.full(len(fiberids), float(radius))
+    try:
+        from astropy.io import fits
+        with fits.open(lvm_file) as hdus:
+            slit = hdus['SLITMAP'].data
+            if 'nmember' not in slit.columns.names:
+                return out
+            members = dict(zip(np.asarray(slit['fiberid']).tolist(),
+                               np.asarray(slit['nmember'], dtype=float).tolist()))
+    except Exception:
+        return out
+    n = np.array([members.get(f, np.nan) for f in fiberids.tolist()], dtype=float)
+    valid = np.isfinite(n) & (n >= 1)
+    out[valid] = float(radius) * np.sqrt(n[valid])
+    return out
 
 
 def unit_vectors(ra, dec):
@@ -94,8 +134,8 @@ def light_fraction(sep, radius, seeing):
     ----------
     sep : array-like
         Star-to-fiber angular offsets in arcseconds.
-    radius : float
-        Angular fiber aperture radius in arcseconds.
+    radius : float or array-like
+        Angular fiber aperture radius in arcseconds (one value or one per separation).
     seeing : float
         Seeing FWHM in arcseconds.
 
@@ -104,16 +144,16 @@ def light_fraction(sep, radius, seeing):
     array-like
         Fraction of source light entering each fiber aperture.
 
-    Raises
-    ------
-    ValueError
-        Reported for ``Aperture radius exceeds the supported PSF lookup domain``.
+    Notes
+    -----
+    Apertures larger than the lookup domain (radius > 100 seeing sigma, e.g. binned
+    apertures) use the value at 100 sigma for the same edge offset: at that size the aperture
+    edge is straight on the scale of the seeing profile.
     """
     sigma = seeing/np.sqrt(8*np.log(2))
+    radius = np.asarray(radius, dtype=float)
     offset, r = np.broadcast_arrays(np.asarray(sep)/sigma-radius/sigma, radius/sigma)
-    if r.size and r.max() > 100:
-        raise ValueError('Aperture radius exceeds the supported PSF lookup domain')
-    points = np.stack((np.clip(offset,-10,10), r),axis=-1)
+    points = np.stack((np.clip(offset,-10,10), np.minimum(r, 100.)),axis=-1)
     return aperture_lookup()(points)
 
 
@@ -129,8 +169,9 @@ def pairs(fibers, stars, radius, seeing):
         Pointing rows with RA and Dec in degrees.
     stars : astropy.table.Table
         Gaia catalogue rows with RA and Dec in degrees.
-    radius : float
-        Fiber aperture radius in arcseconds.
+    radius : float or array-like
+        Fiber aperture radius in arcseconds: one value, or one per fiber row (binned
+        frames, see ``fiber_radii``).
     seeing : float
         Seeing FWHM in arcseconds.
 
@@ -145,14 +186,16 @@ def pairs(fibers, stars, radius, seeing):
     ValueError
         Reported for ``Fiber radius and seeing must be positive and finite``.
     """
-    if not np.isfinite(radius+seeing) or min(radius, seeing) <= 0:
+    radius = np.broadcast_to(np.asarray(radius, dtype=float), (len(fibers),))
+    if (not np.isfinite(seeing) or seeing <= 0 or not np.all(np.isfinite(radius))
+            or np.any(radius <= 0)):
         raise ValueError('Fiber radius and seeing must be positive and finite')
     f = unit_vectors(fibers['ra'], fibers['dec'])
     s = unit_vectors(stars['ra'], stars['dec'])
     fi = np.flatnonzero(np.isfinite(f).all(axis=1))
     si = np.flatnonzero(np.isfinite(s).all(axis=1))
-    limit = (radius+3*seeing)/3600
-    neighborhoods = cKDTree(s[si]).query_ball_point(f[fi], chord(limit))
+    limit = (radius+3*seeing)/3600  # degrees, per fiber row
+    neighborhoods = cKDTree(s[si]).query_ball_point(f[fi], chord(limit[fi]))
     counts = np.fromiter(map(len, neighborhoods), dtype=np.intp, count=len(fi))
     if not np.any(counts):
         empty = np.empty(0,np.intp)
@@ -161,8 +204,8 @@ def pairs(fibers, stars, radius, seeing):
     star = si[np.concatenate(neighborhoods).astype(np.intp)]
     distance = np.linalg.norm(f[fiber]-s[star],axis=1)
     sep = np.rad2deg(2*np.arcsin(distance/2))*3600
-    frac = light_fraction(sep, radius, seeing)
-    keep = (frac >= .01) & (sep < limit*3600)
+    frac = light_fraction(sep, radius[fiber], seeing)
+    keep = (frac >= .01) & (sep < limit[fiber]*3600)
     return fiber[keep],star[keep],sep[keep],frac[keep]
 
 
@@ -268,8 +311,9 @@ def match(fibers, stars, continuum, stat, scat, radius=17.65, seeing=2., dominat
         Statistical detection limit per fiber in flux-density units.
     scat : array-like
         Scatter-based detection limit per fiber in flux-density units.
-    radius : float
-        Angular fiber aperture radius in arcseconds. Defaults to ``17.65``.
+    radius : float or array-like
+        Angular fiber aperture radius in arcseconds, one value or one per fiber row.
+        Defaults to ``17.65``.
     seeing : float
         Seeing FWHM in arcseconds. Defaults to ``2.0``.
     dominated : float

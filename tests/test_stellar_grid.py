@@ -24,7 +24,8 @@ def _template():
 
 def _observed(z_true, sigma_true, tilt=0.2, noise=0.01):
     twave, tflux = _template()
-    pixels = np.hypot(sigma_true * SIGMA_REFERENCE / C_KMS, LSF / (1 + z_true)) / 0.5
+    # templates already at the instrumental resolution: only sigma* broadens them
+    pixels = sigma_true * SIGMA_REFERENCE / C_KMS / 0.5
     wl = 3700. + 0.5 * np.arange(1200)
     model = np.interp(wl / (1 + z_true), twave, gaussian_filter1d(tflux, pixels))
     flux = model * (1 + tilt * (wl - 4000.) / 300.)
@@ -58,8 +59,9 @@ class GridKinematicsTest(unittest.TestCase):
     def test_two_pass_masks_residual_emission(self):
         z_true, sigma_true = 0.002, 120.
         wl, flux, error, template = _observed(z_true, sigma_true)
-        # weak H8 and [Ne III] 3869 emission (narrow) inside the absorption spectrum
-        for rest, amp in ((3889.05, 0.08), (3868.75, 0.08)):
+        # H8 and [Ne III] 3869 emission (narrow) inside the absorption spectrum, above the
+        # 5 sigma detection threshold (owner 2026-12-19; 0.08 was below it for [Ne III])
+        for rest, amp in ((3889.05, 0.15), (3868.75, 0.15)):
             flux = flux + amp * np.exp(-0.5 * ((wl - rest * (1 + z_true)) / LSF) ** 2)
         pass1_bad = np.zeros(wl.shape, bool)
         result = fit_stellar_kinematics_grid(

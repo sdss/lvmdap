@@ -220,7 +220,9 @@ def clean_gaia_star_fibers(lvm_file, catalog, pt, flux, error, bad, seeing,
     mw = (np.isfinite(parallax) & np.isfinite(parallax_error) &
           (parallax_error > 0) & (parallax >= 5 * parallax_error))
     foreground = catalog[mw]
-    fiber_index, star_index, _, _ = gaia_stars.pairs(pt, foreground, 17.65, seeing)
+    # Owner 2026-12-19: actual aperture size (binned frames: equal-area radius).
+    fiber_index, star_index, _, _ = gaia_stars.pairs(
+        pt, foreground, gaia_stars.fiber_radii(lvm_file, pt['fiberid']), seeing)
     subtract = method == 'subtract'
     if subtract and len(fiber_index):
         from lvmdap.gaia_photometry import load_rsp

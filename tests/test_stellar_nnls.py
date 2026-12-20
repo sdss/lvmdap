@@ -35,7 +35,8 @@ class NNLSKinematicsTest(unittest.TestCase):
             path = os.path.join(tmp, 'rsp.fits')
             twave, tflux = _templates(path)
             z_true, sigma_true = 0.002, 120.
-            pixels = np.hypot(sigma_true * SIGMA_REFERENCE / C_KMS, LSF / (1 + z_true)) / 0.5
+            # templates already at the instrumental resolution: only sigma* broadens them
+            pixels = sigma_true * SIGMA_REFERENCE / C_KMS / 0.5
             mix = 0.7 * tflux[0] + 0.3 * tflux[2]
             wl = 3700. + 0.5 * np.arange(1200)
             model = np.interp(wl / (1 + z_true), twave, gaussian_filter1d(mix, pixels))

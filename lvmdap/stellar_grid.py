@@ -6,16 +6,17 @@ that fit's A_V, is compared with the observed spectrum on a grid of v* and sigma
 
 * wavelength window ``w-range-nl`` (rest frame) shifted by the starting redshift; the caller's
   mask (bad pixels, strong lines plus clearly detected components) is excluded;
-* the template is broadened by one Gaussian combining sigma* (at 3975 A) and the instrumental
-  LSF, then shifted to v*;
+* the template is broadened by a Gaussian of sigma* only (at 3975 A), then shifted to v*; no LSF
+  convolution: the RSP templates already have the LVM instrumental resolution (owner 2026-12-19);
 * only the shape is compared: the model is multiplied by a smooth curve, a weighted
   least-squares cubic spline with knots every ``dw`` A (5 A, as the CCF continuum), so the
   continuum level and slope do not enter the chi2;
 * the minimum of the chi2 grid is refined with a 2D quadratic over its 3x3 neighbourhood.
 
-Two passes when ``refine_bad`` is given (owner 2026-12-19): the pass-1 template (best v*, sigma*)
+Two passes when ``refine_bad`` is given (owner 2026-12-19; in the DAP only with YAML
+``stellar_grid_two_pass: true``, default false): the pass-1 template (best v*, sigma*)
 is matched to the observed spectrum by inverting the 5 A shape removal (template x C_obs/C_model,
-C = 5 A median-bin continuum) and subtracted, leaving the emission lines; residual peaks above 3 sigma of the residual's robust RMS over a running 21 A
+C = 5 A median-bin continuum) and subtracted, leaving the emission lines; residual peaks above 5 sigma of the residual's robust RMS over a running 21 A
 window are masked (+-3 sigma_obs), and the grid is repeated masking only ``refine_bad``
 (bad pixels, general/sky mask) and those lines.
 
@@ -32,8 +33,9 @@ from lvmdap.pyFIT3D.modelling.dust import spec_apply_dust
 from lvmdap.stellar_nnls import SIGMA_REFERENCE, C_KMS, _parabola
 
 _DEGREE = 3
-# Second-pass emission detection (owner 2026-12-19): 3 sigma over a running 21 A window.
-DETECT_NSIGMA = 3.
+# Second-pass emission detection (owner 2026-12-19): default 5 sigma (raised from 3 by the owner) over a
+# running 21 A window; YAML stellar_grid_detect_nsigma overrides it.
+DETECT_NSIGMA = 5.
 DETECT_WIDTH = 21.
 SIGMA_INT_KMS = 30.  # as multicomp_sigma_int_kms, for the mask width
 
@@ -88,7 +90,8 @@ def _quadratic_2d(chi, i, j, hz, hs):
 
 
 def fit_stellar_kinematics_grid(wl, flux, eflux, lsf, bad, *, template, w_range_nl, z0,
-                                z_range, sigma_range, av, step_kms=5., dw=5., refine_bad=None):
+                                z_range, sigma_range, av, step_kms=5., dw=5., refine_bad=None,
+                                detect_nsigma=DETECT_NSIGMA):
     """Return v* (as redshift) and sigma* (km/s) of the 2D grid fit, with errors.
 
     ``template`` is (rest wavelength, flux) without dust and stellar broadening. ``z_range`` and
@@ -133,8 +136,9 @@ def fit_stellar_kinematics_grid(wl, flux, eflux, lsf, bad, *, template, w_range_
               if s_hi > s_lo else np.array([s_lo]))
 
     def broadened(sigma):
-        pixels = np.sqrt((sigma * SIGMA_REFERENCE / C_KMS) ** 2 + (lsf_obs / (1 + z0)) ** 2) / dtw
-        return gaussian_filter1d(tf, pixels, mode='nearest')
+        # Owner 2026-12-19: sigma* only; the RSP templates already have the LVM LSF.
+        pixels = sigma * SIGMA_REFERENCE / C_KMS / dtw
+        return gaussian_filter1d(tf, pixels, mode='nearest') if pixels > 0 else tf.copy()
 
     def grid_pass(use):
         """One grid fit over the pixels ``use``."""
@@ -181,7 +185,7 @@ def fit_stellar_kinematics_grid(wl, flux, eflux, lsf, bad, *, template, w_range_
     result['lines_masked'] = []
     if refine_bad is None:
         return result
-    # Owner 2026-12-19: second pass. Emission = residual > DETECT_NSIGMA x its robust RMS over a running DETECT_WIDTH
+    # Owner 2026-12-19: second pass. Emission = residual > detect_nsigma x its robust RMS over a running DETECT_WIDTH
     # window (positive, runs of >= 2 pixels), each run widened by +-3 sigma_obs.
     # Pass 2 masks only refine_bad (bad pixels, general/sky mask) and these lines.
     base = (np.asarray(refine_bad, dtype=bool) | ~np.isfinite(flux) | ~np.isfinite(eflux)
@@ -211,7 +215,7 @@ def fit_stellar_kinematics_grid(wl, flux, eflux, lsf, bad, *, template, w_range_
         if b - a >= 5:
             near = ru[a:b]
             local[k] = 1.4826 * np.median(np.abs(near - np.median(near)))
-    high = usable & np.isfinite(local) & (local > 0) & (residual > DETECT_NSIGMA * local)
+    high = usable & np.isfinite(local) & (local > 0) & (residual > float(detect_nsigma) * local)
     edges = np.flatnonzero(np.diff(np.r_[False, high, False]))
     detected = np.zeros(wl.shape, dtype=bool)
     found = []

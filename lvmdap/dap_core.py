@@ -7934,7 +7934,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
                 # previous fit (LV: brightest spectrum), shape matched with the 5 A spline;
                 # v* over z_start +- velocity_tolerance (within the redshift bounds),
                 # sigma* over args.sigma (no 1.2 sigma*_brightest cap); A_V of that fit.
-                from lvmdap.stellar_grid import fit_stellar_kinematics_grid
+                from lvmdap.stellar_grid import fit_stellar_kinematics_grid, DETECT_NSIGMA
                 half_width = float(getattr(args, 'velocity_tolerance', 100.0)) / __c__
                 g_lo, g_hi = map(float, args.redshift[2:4])
                 low = max(z_start - half_width, g_lo) if np.isfinite(g_lo) else z_start - half_width
@@ -7949,9 +7949,15 @@ def fit_individual_rss_spectrum_or_adopt_result(
                     w_range_nl=args.w_range_nl, z0=float(z_start), z_range=(low, high),
                     sigma_range=(s_low, s_high), av=av_nnls,
                     dw=float(getattr(args, 'stellar_ratio_smooth_dw', None) or 5.),
-                    # Owner 2026-12-19: pass 2 masks only bad pixels (+ general/sky mask)
-                    # and the lines detected in the pass-1 residual.
-                    refine_bad=bad_pixel_mask)
+                    # Owner 2026-12-19: optional pass 2 (YAML stellar_grid_two_pass, default
+                    # off) masks only bad pixels (+ general/sky mask) and the lines detected
+                    # in the pass-1 residual.
+                    refine_bad=(bad_pixel_mask if bool(getattr(args, 'stellar_grid_two_pass', False))
+                                else None),
+                    # Owner 2026-12-19: pass-2 detection threshold, YAML stellar_grid_detect_nsigma.
+                    detect_nsigma=(float(args.stellar_grid_detect_nsigma)
+                                   if getattr(args, 'stellar_grid_detect_nsigma', None) is not None
+                                   else DETECT_NSIGMA))
             else:
                 nnls_kin = fit_stellar_kinematics_nnls(
                     wl, flux, eflux, lsf, nnls_bad, rsp_file=args.rsp_nl_file,

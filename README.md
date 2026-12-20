@@ -12,6 +12,9 @@ LVM-DAP analyzes spectra from the SDSS-V Local Volume Mapper. It fits the integr
 - DAP and MODEL products record version 2.1.6 and the source commit (`DAP_SHA`).
 - Stellar kinematics (see [Stellar velocity and dispersion](#stellar-velocity-and-dispersion)): a cross-correlation (CCF) guess precedes each direct stellar fit, which now uses the observed spectrum with only the detected emission lines masked. The `RSP` table gains `ccf_*` columns, and the integrated CCF is saved as `ccf_integrated.LABEL.png`.
 - The per-fiber `# Gaia star fit` log lines are printed only with `verbose: true`.
+- Stellar kinematics method (`stellar_kinematics_method`): `fit3d`, `nnls`, `grid` or `grid_self`. The survey configuration uses `grid_self`: the first fit keeps the FIT3D search and the Local Volume refit measures v\* and σ\* on a 2D grid with the brightest spectrum's template (see [Stellar kinematics method](#stellar-kinematics-method)).
+- The RSP templates are not convolved with the instrumental LSF in the NNLS and grid methods: they already have the LVM resolution.
+- Gaia foreground matching on binned frames uses the size of each aperture: an equal-area radius of 17.65″ × √`nmember` instead of one native fiber at the bin centre. The same radius is used by the Gaia star cleaning.
 
 [Reconstruction and fitting details](docs/reconstruction-and-fitting.md)
 
@@ -119,7 +122,7 @@ lvm-dap-conf lvmSFrame-00004297.fits gaia-compact fit-gaia.yaml --output-profile
 lvm-dap-conf lvmSFrame-00004297.fits gaia-full fit-gaia.yaml --output-profile full
 ```
 
-Check `GAIASTAT` in the DAP primary header for the query or cache status. If the Gaia archive cannot be reached, the run still completes with `GAIASTAT = failed` and no Gaia annotation. Both profiles include `GAIA_STARS`, `GAIA_FIBER` and the Gaia columns in `PT` when annotation succeeds. The foreground annotation measures contamination without changing the stellar fit.
+Check `GAIASTAT` in the DAP primary header for the query or cache status. If the Gaia archive cannot be reached, the run still completes with `GAIASTAT = failed` and no Gaia annotation. Both profiles include `GAIA_STARS`, `GAIA_FIBER` and the Gaia columns in `PT` when annotation succeeds. The foreground annotation measures contamination without changing the stellar fit. For a binned frame (`SLITMAP` column `nmember`), each aperture is matched with an equal-area radius of 17.65″ × √`nmember`; unbinned frames use the native fiber radius of 17.65″.
 
 ### Common YAML settings
 
@@ -206,7 +209,7 @@ python cmdline_tools/LVMview_DAP_cube.py run-cube.cube.dap.fits --list-planes
 Each directly fitted spectrum is processed in this order:
 
 1. Ca H+K absorption fit within ±`velocity_tolerance`/5 of the starting redshift.
-2. Cross-correlation with the RSP template over ±3.5 × `velocity_tolerance`, using the observed spectrum with only the emission lines detected above 3σ masked.
+2. Cross-correlation with the RSP template over ±3.5 × `velocity_tolerance`, using the observed spectrum. The line mask is the same for the CCF and the stellar fit: the strong catalogue lines (±3σ of the observed line width) at the stellar and gas redshifts and at the detected gas components, plus the unidentified emission peaks of the continuum mask; without a continuum mask, the strong catalogue lines at the stellar and gas redshifts.
    - A CCF is valid if its peak is at least 0.2 and its velocity lies within the `redshift` bounds.
    - A valid CCF restricts the stellar fit to a narrow range around its velocity.
 3. Otherwise the stellar fit searches the redshift over ±`velocity_tolerance` around the starting value, within the `redshift` bounds. A velocity that stops at that limit is reported in the log.
@@ -214,7 +217,7 @@ Each directly fitted spectrum is processed in this order:
 In the Local Volume refit, the brightest continuum spectrum among the galaxy fibers (excluding fibers with an uncleaned Gaia star) is fitted first:
 
 - **Integrated spectrum:** its stellar velocity is restricted to ±`velocity_tolerance` around the brightest spectrum's velocity, and its stellar dispersion stays free.
-- **Individual spectra:** the brightest spectrum's velocity is their starting value and its RSP mixture is their CCF template. Their stellar dispersion is limited to 1.2 times its dispersion.
+- **Individual spectra:** the brightest spectrum's velocity is their starting value and its RSP mixture is their CCF template. With the FIT3D and NNLS methods their stellar dispersion is limited to 1.2 times its dispersion; the grid method uses the full `sigma` range.
 
 | YAML key | Survey value | Role |
 | --- | --- | --- |
@@ -222,6 +225,24 @@ In the Local Volume refit, the brightest continuum spectrum among the galaxy fib
 | `sigma` | guess, step, min, max (km/s) | Stellar dispersion search when the CCF does not constrain it |
 | `w-range-nl` | Å | Wavelength range of the nonlinear stellar fit and of the CCF |
 | `n_narrow` | 5 Å | Continuum smoothing used to flatten the spectrum for the CCF |
+
+### Stellar kinematics method
+
+`stellar_kinematics_method` selects how the stellar velocity (v\*) and dispersion (σ\*) of each directly fitted spectrum are measured. With `nnls` and `grid`, FIT3D then fits the stellar population with v\* and σ\* fixed; if the method fails for a spectrum, the FIT3D search above is kept.
+
+- **`fit3d`:** the FIT3D search described above.
+- **`nnls`:** non-negative least squares of the `rsp-nl-file` templates on a velocity grid and then a dispersion grid (10 km/s steps), each minimum refined with a parabola.
+- **`grid`:** one fixed template, the RSP mixture of a previous fit (Local Volume refit: the brightest spectrum; otherwise the integrated spectrum), dust-attenuated with that fit's A_V. The template is broadened by σ\* only and shifted to v\* on a 2D grid with 5 km/s steps: v\* over ±`velocity_tolerance` around the starting value (within the `redshift` bounds) and σ\* over the `sigma` range. Only the shape is compared: the model is multiplied by a weighted least-squares cubic spline with knots every `stellar_ratio_smooth_dw` Å (5 Å when unset). The χ² minimum is refined with a 2D quadratic. A minimum at the edge of an axis is reported at the edge, flagged in the log, with half of that axis's range as its error.
+- **`grid_self`:** the Local Volume refit turns it into `grid`. Other fits use the FIT3D search, because a per-spectrum template is not implemented. The survey configuration uses this value, so the first fit of the Milky Way stars keeps the FIT3D search.
+
+The RSP templates already have the LVM instrumental resolution, so the `nnls` and `grid` methods broaden them by σ\* only. The line mask is the one described above.
+
+| YAML key | Survey value | Role |
+| --- | --- | --- |
+| `stellar_kinematics_method` | `grid_self` | `fit3d`, `nnls`, `grid` or `grid_self` |
+| `stellar_ratio_smooth_dw` | 5 Å | Width of the spline that matches the data/model shape in the grid, the NNLS fit and the FIT3D nonlinear fit (direct fits only); `null` keeps the FIT3D median-ratio smoothing |
+| `stellar_grid_two_pass` | `false` | `grid` only: a second pass subtracts the pass-1 model, detects emission lines in the residual, and refits masking only bad pixels and those lines |
+| `stellar_grid_detect_nsigma` | 5 | Second pass only: detection threshold in units of the residual's robust RMS over a running 21 Å window |
 
 ## Gas discovery and emission-line fits
 

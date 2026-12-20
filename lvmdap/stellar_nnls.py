@@ -4,7 +4,8 @@ Port of the offline CCF/NNLS prototype (reviews/audit_packets/CCF-NNLS-PROTOTYPE
 ``refit`` and ``detect_lines``), restricted to the nonlinear RSP library (``rsp-nl-file``):
 
 * wavelength window ``w-range-nl`` (rest frame) shifted by the starting redshift;
-* templates broadened by one Gaussian combining sigma* (at 3975 A) and the instrumental LSF;
+* templates broadened by a Gaussian of sigma* only (at 3975 A); no LSF convolution, the RSP
+  templates already have the LVM instrumental resolution (owner 2026-12-19);
 * dust attenuation fixed (``AV``), non-negative least squares of all templates;
 * sigma* start: best of a coarse grid at the starting redshift; then a redshift grid
   (10 km/s), then a sigma* grid (10 km/s), each minimum refined with a parabola;
@@ -67,8 +68,9 @@ class _Fitter:
         self.tw, self.tf, self.dtw = templates
 
     def broadened(self, sigma, z):
-        pixels = np.sqrt((sigma * SIGMA_REFERENCE / C_KMS) ** 2 + (self.lsf_obs / (1 + z)) ** 2) / self.dtw
-        return gaussian_filter1d(self.tf, pixels, axis=1, mode='nearest')
+        # Owner 2026-12-19: sigma* only; the RSP templates already have the LVM LSF.
+        pixels = sigma * SIGMA_REFERENCE / C_KMS / self.dtw
+        return gaussian_filter1d(self.tf, pixels, axis=1, mode='nearest') if pixels > 0 else self.tf.copy()
 
     def fit(self, ok, z, broadened):
         rest = self.wl / (1 + z)

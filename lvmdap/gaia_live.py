@@ -767,8 +767,13 @@ def annotate(args, pt, wave, flux, error, bad, flux_scaling, code_version, *, st
             """
             return predict_pairs(rows, wave, stellar, error, bad, continuum / scale, fi, si, library=library)
 
+        # Owner 2026-12-19: actual aperture size (binned frames: equal-area radius).
+        radius = gs.fiber_radii(args.lvm_file, pt['fiberid'])
+        if np.any(radius > gs.FIBER_RADIUS):
+            print(f'# Gaia match: binned apertures, radius {np.min(radius):.1f}-'
+                  f'{np.max(radius):.1f} arcsec', flush=True)
         pairs, fibers = gs.match(pt, rows, continuum, limits['F_stat'], limits['F_scat'],
-                                 seeing=seeing, dominated=float(args.gaia_frac_dominated),
+                                 radius=radius, seeing=seeing, dominated=float(args.gaia_frac_dominated),
                                  predict_pairs=predict)
         info.update(gaia_status=status, gaia_truncated=truncated,
                     gaia_archive=rows.meta['ARCHIVE'], gaia_query_date=rows.meta['DATE'],
