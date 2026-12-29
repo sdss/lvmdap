@@ -135,7 +135,7 @@ from lvmdap.dap_tools import (process_elines_spec, cluster_emission_lines,
                               interpolate_emission_line_regions)
 from lvmdap.dap_tools import interp2d_scattered
 from lvmdap.pyFIT3D.common.stats import shift_convolve
-from lvmdap.pyFIT3D.modelling.dust import spec_apply_dust
+from lvmdap.pyFIT3D.modelling.dust import scale_to_observed_flux, spec_apply_dust
 from lvmdap.pek_tools import print_progress_bar
 from lvmdap.linked_line_fitter import fit_linked_lines
 from astropy.table import vstack as tab_vstack
@@ -8006,7 +8006,9 @@ def fit_individual_rss_spectrum_or_adopt_result(
         model_rsp = np.nansum(ssp.flux_models.T*coeffs_input,axis=1)
         rsp_wave = ssp.wavelength
         model_rsp = shift_convolve(wl, rsp_wave, model_rsp, redshift, sigma,float(getattr(args, "sigma_inst", 0.001)))
-        SPS.spectra['model_ssp_min_uncorr'] = spec_apply_dust(wl, model_rsp, A_V, R_V=3.1, extlaw='CCM')*flux_st
+        # flux_st is an observed flux, already attenuated: normalize the model after the dust.
+        SPS.spectra['model_ssp_min_uncorr'] = scale_to_observed_flux(
+            spec_apply_dust(wl, model_rsp, A_V, R_V=3.1, extlaw='CCM'), norm, flux_st)
         tab_rsp_adopt["med_flux"][i_fib] = flux_st
         tab_rsp_adopt["e_med_flux"][i_fib] = np.std(spec_stellar[norm])
         tab_rsp_adopt["flux"][i_fib] = np.sum(spec_stellar[(wl >= args.w_range[0]) & (wl <= args.w_range[1])])

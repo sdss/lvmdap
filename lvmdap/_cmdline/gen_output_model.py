@@ -70,7 +70,7 @@ from lvmdap.dap_tools import find_redshift_spec, replace_nan_inf_with_adjacent_a
 from lvmdap._cmdline.dap import auto_rsp_elines_rnd
 from lvmdap.pyFIT3D.common.stats import calc_chi_sq, smooth_ratio, shift_convolve, hyperbolic_fit_par
 from lvmdap.pyFIT3D.common.constants import __c__, __shift_convolve_lnwl_frac__, __sigma_to_FWHM__
-from lvmdap.pyFIT3D.modelling.dust import spec_apply_dust
+from lvmdap.pyFIT3D.modelling.dust import scale_to_observed_flux, spec_apply_dust
 from lvmdap.pyFIT3D.common.io import array_to_fits, trim_waves, sel_waves, print_verbose, write_img_header
 
 
@@ -413,6 +413,7 @@ def _main(cmd_args=sys.argv[1:]):
   ###################################################################################
   hdu_rsp = fits.open(args.rsp_file)
   rsp_data = hdu_rsp['SPECTRA'].data
+  wavenorm = float(hdu_rsp['SPECTRA'].header.get('WAVENORM', 5500.))
   rsp_wave = hdu_rsp['SPECTRA'].header['CRVAL1']+ hdu_rsp['SPECTRA'].header['CDELT1']* (np.arange(0, hdu_rsp['SPECTRA'].header['NAXIS1']))
     #hdu_rsp.info()
     
@@ -426,7 +427,11 @@ def _main(cmd_args=sys.argv[1:]):
     out_file = os.path.join(args.output_path, f"junk_{args.label}.fits")
     model_rsp = np.nansum(rsp_data.T*coeffs_input,axis=1)
     model_rsp = shift_convolve(wave, rsp_wave, model_rsp, a_redshift[i], a_sigma[i], float(args.sigma_inst))
-    model_spectra[1,i,:] = spec_apply_dust(wave, model_rsp*a_flux_st[i]/f_scale, a_AV[i], R_V=3.1, extlaw='CCM')
+    # med_flux is an observed flux, already attenuated: normalize the model after the dust,
+    # in the window of the DAP (wavenorm +- 45 A, shifted to the stellar redshift).
+    norm_window = np.abs(wave - wavenorm*(1 + a_redshift[i])) <= 45
+    model_spectra[1,i,:] = scale_to_observed_flux(
+      spec_apply_dust(wave, model_rsp, a_AV[i], R_V=3.1, extlaw='CCM'), norm_window, a_flux_st[i]/f_scale)
     
    # if (i==0):
    #   SPS_master=None

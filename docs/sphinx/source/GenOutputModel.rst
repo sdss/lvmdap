@@ -153,10 +153,11 @@ basis (``rsp-file`` from the YAML config, ``SPECTRA`` HDU):
    model_rsp = nansum(rsp_data.T * coeffs, axis=1)
    model_rsp = shift_convolve(wave, rsp_wave, model_rsp,
                               redshift, sigma, sigma_inst)
-   model_st  = spec_apply_dust(wave, model_rsp * med_flux / f_scale,
-                               AV, R_V=3.1, extlaw='CCM')
+   dusty     = spec_apply_dust(wave, model_rsp, AV, R_V=3.1, extlaw='CCM')
+   window    = abs(wave - wavenorm * (1 + redshift)) <= 45
+   model_st  = scale_to_observed_flux(dusty, window, med_flux / f_scale)
 
-The three operations are:
+The operations are:
 
 1. **Linear combination** of templates weighted by the fitted coefficient vector.
 2. **Kinematic broadening and redshift** via ``shift_convolve()``, which
@@ -165,6 +166,10 @@ The three operations are:
    and shifts it to the best-fit redshift.
 3. **Dust reddening** via the Cardelli–Clayton–Mathis (CCM) extinction law
    with :math:`R_V = 3.1`.
+4. **Flux scaling.** ``med_flux`` is measured on the observed spectrum and already
+   includes the dust. The attenuated model is therefore normalized in the same window
+   (the template normalization wavelength ± 45 Å, at the stellar redshift) before the
+   scaling.
 
 The result is stored in plane 1 of the output cube.
 

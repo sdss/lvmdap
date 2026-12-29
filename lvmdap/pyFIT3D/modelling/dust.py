@@ -189,3 +189,32 @@ def spec_apply_dust(wave, flux, AV, R_V=None, extlaw=None):
     q_l = calc_extlaw(wave, R_V, extlaw)
     dust_factor = 10**(-0.4*AV*q_l)
     return flux*dust_factor
+
+def scale_to_observed_flux(model, window, observed_flux):
+    """Scale an attenuated stellar model to the observed flux of the normalization window.
+
+    ``observed_flux`` is measured on the observed spectrum, so it already includes the dust.
+    The attenuated model is therefore normalized in the same samples before the scaling;
+    otherwise its level is low by 10^(-0.4 AV) and its absorption features are diluted.
+
+    Parameters
+    ----------
+    model : array like
+        Stellar model after the dust attenuation, shape (N_wave,).
+    window : array like of bool
+        Samples where ``observed_flux`` was measured.
+    observed_flux : float
+        Median observed flux of the window.
+
+    Returns
+    -------
+    array like
+        The scaled model. If the model has no finite positive median in the window it is only
+        multiplied by ``observed_flux``.
+    """
+    values = np.asarray(model, dtype=float)[np.asarray(window, dtype=bool)]
+    values = values[np.isfinite(values)]
+    level = np.median(values) if values.size else np.nan
+    if not (np.isfinite(level) and level > 0):
+        level = 1.0
+    return model*(observed_flux/level)

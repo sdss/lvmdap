@@ -91,7 +91,10 @@ Fibers whose mean flux in the window of the non-linear fit (3890–4050 Å,
 redshifted) exceeds ``SN_CUT`` times its mean error are fitted individually
 (§5). For the other fibers, the stellar parameters and RSP coefficients are
 interpolated on the sky with a two-dimensional spline, and the stellar model is
-rebuilt from them. The production RSP libraries are derived from DESI DR1 (342
+rebuilt from them. In the final pass every fiber adopts these parameters. The
+combined template is attenuated by A\ :sub:`V`, normalized to one in the
+normalization window, and multiplied by the observed median flux of that window,
+which already includes the dust. The production RSP libraries are derived from DESI DR1 (342
 templates for the decomposition and 36 for the non-linear fit; §5.3).
 
 4. Gas-velocity prepass

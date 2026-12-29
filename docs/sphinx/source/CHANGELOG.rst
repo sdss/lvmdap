@@ -4,6 +4,29 @@ Changelog
 The version is written in the ``DAP_VER`` keyword of the primary header of every
 product. Since 2.1.3 the product-format version ``PRODVER`` is the same.
 
+2.1.6, correction of 2026-12-29
+-------------------------------
+
+The version number does not change. The corrected installation is identified by the
+source revision written to the products (see :doc:`Products`).
+
+* **Level of the adopted stellar model.** In the final pass, each fiber adopts the
+  earlier stellar fit and its model is rebuilt from the normalized coefficients. The
+  model was attenuated by A\ :sub:`V` and then multiplied by the observed flux of the
+  normalization window, which already includes the dust, so its level was low by
+  10\ :sup:`-0.4 A_V`. The residual continuum, which is additive, filled the
+  difference and diluted all the stellar absorption features. The attenuated model is
+  now normalized in the same samples before the scaling
+  (``scale_to_observed_flux``). The same correction is applied in
+  ``lvm-dap-gen-out-mod``.
+* **Affected results.** Products of 2.0.1 to 2.1.6 computed before this correction,
+  in fibers with A\ :sub:`V` > 0. The Balmer lines are the most affected, mainly
+  Hδ, Hγ and Hβ, followed by the Paschen lines: their fluxes are too low when the
+  stellar continuum is bright compared with the line. The planes ``model_spec`` and
+  ``gas_spec`` of the full model file change as well. The stellar parameters and the
+  coefficients come from the earlier pass and are not changed by this step. In 1.2 and
+  2.0.0 only the stellar plane written by ``lvm-dap-gen-out-mod`` is affected.
+
 2.1.5 (2026-12-14)
 ------------------
 
