@@ -4,6 +4,17 @@ Changelog
 The version is written in the ``DAP_VER`` keyword of the primary header of every
 product. Since 2.1.3 the product-format version ``PRODVER`` is the same.
 
+2.1.6, stellar kinematics of 2026-12-30
+---------------------------------------
+
+* **Narrow grid for the bright spectra outside the Local Volume.** ``grid_self`` now
+  works in all the fits and is the default of ``stellar_kinematics_method``. After the
+  FIT3D search, each directly fitted spectrum is compared with its own RSP mixture on a
+  grid of v\* and σ\* around the values of that search, and FIT3D is repeated with both
+  fixed. A velocity at the edge moves the grid, at most three times. The half widths are
+  ``stellar_grid_self_vel_range`` and ``stellar_grid_self_sigma_range``; when they are
+  not set, ``velocity_tolerance`` / 5. The Local Volume refit is not changed.
+
 2.1.6, correction of 2026-12-29
 -------------------------------
 

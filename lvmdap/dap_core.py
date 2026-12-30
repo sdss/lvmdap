@@ -7910,7 +7910,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
     # with both fixed. z range: as set above (CCF or fallback); sigma* range: args.sigma,
     # with the LV cap. Any failure keeps the FIT3D search configured above.
     nnls_kin = None
-    kinematics_method = str(getattr(args, 'stellar_kinematics_method', 'fit3d')).lower()
+    kinematics_method = str(getattr(args, 'stellar_kinematics_method', 'grid_self')).lower()
     if (kinematics_method in ('nnls', 'grid')
             and direct_kinematics and not adopting_stellar_fit):
         try:
@@ -8084,10 +8084,14 @@ def fit_individual_rss_spectrum_or_adopt_result(
         _, SPS = auto_rsp_elines_rnd(wl, fit_flux, eflux, **fit3d_settings)
         # Owner 2026-12-30: grid_self outside the Local Volume. The first loop above gives each
         # directly fitted (bright) spectrum its own template, A_V, v* and sigma*; a narrow
-        # (v*, sigma*) grid around them follows, and FIT3D is repeated with both fixed. Only
-        # with YAML stellar_grid_self_vel_range set; any failure keeps the first loop.
-        grid_self_range = getattr(args, 'stellar_grid_self_vel_range', None)
-        if (kinematics_method == 'grid_self' and grid_self_range is not None
+        # (v*, sigma*) grid around them follows, and FIT3D is repeated with both fixed. Half
+        # widths: YAML stellar_grid_self_{vel,sigma}_range, by default velocity_tolerance / 5.
+        # Any failure keeps the first loop.
+        grid_self_range, grid_self_sigma = (
+            float(getattr(args, 'velocity_tolerance', 100.0)) / 5
+            if getattr(args, key, None) is None else float(getattr(args, key))
+            for key in ('stellar_grid_self_vel_range', 'stellar_grid_self_sigma_range'))
+        if (kinematics_method == 'grid_self'
                 and direct_kinematics and not fixed_stellar_redshift):
             try:
                 from lvmdap.fiber_parallel import copy_stellar_fit
@@ -8100,8 +8104,8 @@ def fit_individual_rss_spectrum_or_adopt_result(
                 first_v, first_s = float(SPS.best_redshift) * __c__, float(SPS.best_sigma)
                 grid_kin = fit_stellar_kinematics_grid_self(
                     wl, flux, eflux, lsf, grid_bad, SPS=SPS, w_range_nl=args.w_range_nl,
-                    vel_range=float(grid_self_range),
-                    sigma_range=getattr(args, 'stellar_grid_self_sigma_range', None),
+                    vel_range=grid_self_range,
+                    sigma_range=grid_self_sigma,
                     z_bounds=tuple(map(float, args.redshift[2:4])), sigma_bounds=(s_low, s_high),
                     dw=float(getattr(args, 'stellar_ratio_smooth_dw', None) or 5.))
                 z_best, sigma_best = float(grid_kin['z']), float(grid_kin['sigma'])

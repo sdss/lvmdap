@@ -139,6 +139,52 @@ class FIT3DSetupTest(unittest.TestCase):
         finally:
             run_random_seed.reset(token)
 
+    def _grid_self_calls(self, tolerance, **settings):
+        """Run the direct fit with a fake first loop; return the grid call and both FIT3D calls."""
+        wave, flux, eflux, lsf, template = synthetic_spectrum()
+        args = SimpleNamespace(
+            redshift=[Z, 0., *PRIOR], sigma=(10., 5., .1, 30.), plot=False, mask_file=None,
+            rsp_file='rsp.fits', rsp_nl_file='rsp_nl.fits', config_file='fit.config',
+            w_range=WINDOW, w_range_nl=WINDOW, flux_scale=(-1, 1), emission_lines_file=None,
+            ignore_gas=True, single_gas_fit=True, sigma_gas=1., AV=(0., .1, 0., 1.),
+            sigma_inst=LSF, label='test', output_path='.', bin_AV=10,
+            velocity_tolerance=tolerance, **settings)
+        models = SimpleNamespace(wavelength=wave, flux_models=flux[None])
+        first = SimpleNamespace(models=models, ssp_nl_fit=models, best_redshift=Z, best_sigma=12.,
+                                best_AV=.1, coeffs_ssp_MC=np.array([1.]))
+        decomposition = {'stellar_interpolated': flux, 'eline_residual': np.zeros_like(wave),
+                         'line_mask': np.zeros_like(wave, dtype=bool)}
+        ccf = dict(ccf_vel=Z * C_KMS, e_ccf_vel=2., ccf_disp=0., e_ccf_disp=0., ccf_peak=.9,
+                   ccf_valid=3, unresolved_sigma_limit=20.)
+        kin = dict(z=Z + 1e-5, e_z=1e-6, sigma=9., e_sigma=3., z_at_edge=False, sigma_at_edge=False)
+        with (patch.object(dap_core, 'decompose_spectrum_masked_iterative', return_value=decomposition),
+              patch.object(dap_core, 'process_elines_spec'),
+              patch.object(dap_core, 'fit_emission_line_system', return_value=None),
+              patch.object(dap_core, 'measure_stellar_ccf', return_value=ccf),
+              patch('lvmdap.stellar_grid.fit_stellar_kinematics_grid_self', return_value=kin) as grid,
+              patch.object(dap_core, 'auto_rsp_elines_rnd', side_effect=lambda *a, **k: (None, first)) as fit):
+            with self.assertRaises(AttributeError):  # the fake fit has no spectra: stops after the fits
+                dap_core.fit_individual_rss_spectrum_or_adopt_result(
+                    wave, flux, eflux, lsf, Table({'id': ['fiber']}), 0,
+                    Table({'wl': np.array([], dtype=float)}), [], {}, args,
+                    stellar_kinematics=(template, Z), fit_PM=False, fit_NP=False)
+        return grid, fit.call_args_list, kin
+
+    def test_grid_self_is_the_default_with_a_fifth_of_the_tolerance(self):
+        grid, fits, kin = self._grid_self_calls(150.)
+        self.assertEqual((grid.call_args.kwargs['vel_range'], grid.call_args.kwargs['sigma_range']), (30., 30.))
+        self.assertEqual(len(fits), 2)
+        second = fits[1].kwargs
+        self.assertEqual([second[k] for k in ('min_redshift', 'max_redshift', 'min_sigma', 'max_sigma')],
+                         [kin['z'], kin['z'], 9., 9.])
+
+    def test_grid_self_yaml_ranges_and_fit3d(self):
+        grid, _, _ = self._grid_self_calls(150., stellar_grid_self_vel_range=45, stellar_grid_self_sigma_range=20)
+        self.assertEqual((grid.call_args.kwargs['vel_range'], grid.call_args.kwargs['sigma_range']), (45., 20.))
+        grid, fits, _ = self._grid_self_calls(150., stellar_kinematics_method='fit3d')
+        grid.assert_not_called()
+        self.assertEqual(len(fits), 1)
+
     def test_unresolved_and_resolved_search_ranges(self):
         cases = (
             ((35., 5., .1, 300.), 0., 0., 20., (20., 5., .1, 20.)),
