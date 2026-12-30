@@ -694,7 +694,7 @@ def star_cleaning_settings(config):
     Returns
     -------
     tuple of (str, float or None)
-        ``guess`` or ``template``, and the factor; None means no fallback to the template fit.
+        ``guess`` or ``template``, and the factor; None (default) means no fallback to the template fit.
 
     Raises
     ------
@@ -705,7 +705,7 @@ def star_cleaning_settings(config):
     method = 'guess' if method is None else method
     if method not in ('guess', 'template'):
         raise ValueError(f'lv_star_cleaning_method must be guess or template, not {method}')
-    factor = config.get('lv_star_guess_chi2_factor', 2.0)
+    factor = config.get('lv_star_guess_chi2_factor')
     if factor is not None:
         factor = float(factor)
         if not np.isfinite(factor) or factor <= 0:
@@ -1120,8 +1120,8 @@ def main(argv=None):
             wave=wave, rsp_file=info['rsp_file'], emission_mask=star_emission_mask,
             verbose=bool(info.get('verbose', False)), only=only)
 
-    # Owner 2026-12-30: both methods are available; the default star guess (owner 2026-12-20,
-    # first-pass stellar models) leaves the fibers with badly fitted neighbors to the template.
+    # Owner 2026-12-30: both methods are available; the default is the star guess (owner 2026-12-20,
+    # first-pass stellar models), optionally with the template for badly fitted neighbors.
     if star_method == 'template':
         star_model = None
         template_fit(pt)

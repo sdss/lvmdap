@@ -111,9 +111,9 @@ def test_failed_template_is_flagged(monkeypatch):
 
 
 def test_settings():
-    assert tool.star_cleaning_settings({}) == ('guess', 2.0)
+    assert tool.star_cleaning_settings({}) == ('guess', None)
     assert tool.star_cleaning_settings(dict(lv_star_cleaning_method=None,
-                                            lv_star_guess_chi2_factor=None)) == ('guess', None)
+                                            lv_star_guess_chi2_factor=2)) == ('guess', 2.0)
     assert tool.star_cleaning_settings(dict(lv_star_cleaning_method='template'))[0] == 'template'
     with pytest.raises(ValueError, match='must be guess or template, not median'):
         tool.star_cleaning_settings(dict(lv_star_cleaning_method='median'))

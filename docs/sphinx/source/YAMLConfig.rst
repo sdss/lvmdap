@@ -239,6 +239,38 @@ Stellar component
      - true
      - Use the Gaia velocity map for the prior.
 
+Stellar kinematics method (2.1.6)
+---------------------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 14 18 40
+
+   * - Key
+     - Default
+     - Repository YAML
+     - Meaning
+   * - ``stellar_kinematics_method``
+     - ``grid_self``
+     - ``grid_self``
+     - How v\* and σ\* of each directly fitted spectrum are measured: ``fit3d`` (FIT3D
+       search only), ``nnls``, ``grid`` (template of a previous fit, wide grid) or
+       ``grid_self`` (FIT3D search followed by a narrow grid with the RSP mixture of the
+       spectrum itself). The Local Volume refit uses ``grid`` when this is ``grid_self``.
+   * - ``stellar_grid_self_vel_range``
+     - None
+     - ``null``
+     - ``grid_self``: half width of the v\* grid (km/s); ``null`` = ``velocity_tolerance`` / 5.
+   * - ``stellar_grid_self_sigma_range``
+     - None
+     - ``null``
+     - ``grid_self``: half width of the σ\* grid (km/s); ``null`` = ``velocity_tolerance`` / 5.
+   * - ``stellar_sigma``
+     - None
+     - ``null``
+     - ``[start, step, min, max]`` (km/s) of the σ\* search of the stars only; ``null`` =
+       ``sigma``.
+
 Integrated spectrum and systemic velocity
 -----------------------------------------
 
@@ -577,8 +609,8 @@ Star cleaning of the Local Volume refit (2.1.6)
      - Star spectrum of ``lvm-dap-clean-st-mw``: ``guess`` (first-pass stellar models) or
        ``template`` (RSP template fit with the Gaia parameters).
    * - ``lv_star_guess_chi2_factor``
-     - 2.0
-     - 2.0
+     - None
+     - ``null``
      - With ``guess``, fibers whose neighbours have a median first-pass ``MIN_CHISQ`` above
        this factor times the frame median take the template fit; ``null`` = never.
 

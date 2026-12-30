@@ -77,12 +77,14 @@ Steps:
    * no error is added for the subtracted star;
    * fibers without a catalogue ``gaia_frac`` or with fewer than 3 star-free neighbours
      are not cleaned and get ``gaia_clean_warning = 1``;
-   * when the first-pass fits of the neighbours are bad (median ``MIN_CHISQ`` above
-     ``lv_star_guess_chi2_factor``, default 2, times the median of the frame), the fiber
-     takes the template fit described below, which adds the error of the star.
+   * optionally, when the first-pass fits of the neighbours are bad (median ``MIN_CHISQ``
+     above ``lv_star_guess_chi2_factor`` times the median of the frame), the fiber takes
+     the template fit, which adds the error of the star. The key is ``null`` by default
+     (never): in the binned frame of IC 1613 the template left larger residuals in 24 of
+     26 fibers, by a factor 2.4 for the brightest star.
 
    ``PT['gaia_clean_method']`` records the method: 0 not cleaned, 1 first-pass models,
-   2 template. ``lv_star_guess_chi2_factor: null`` disables the template fit.
+   2 template.
    ``lv_star_cleaning_method: template`` uses the template fit in all the fibers; the
    products then keep the first-pass ``gaia_frac``, the stars are not added to the MODEL
    planes and ``gaia_clean_method`` is not written. In both cases ``MWERR`` is
