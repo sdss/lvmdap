@@ -4824,10 +4824,10 @@ def fit_individual_rss_spectrum(
         delta_redshift=args.redshift[1],
         min_redshift=z_fit_min,
         max_redshift=z_fit_max,
-        input_sigma=args.sigma[0],
-        delta_sigma=args.sigma[1],
-        min_sigma=args.sigma[2],
-        max_sigma=args.sigma[3],
+        input_sigma=_stellar_sigma_settings(args)[0],
+        delta_sigma=_stellar_sigma_settings(args)[1],
+        min_sigma=_stellar_sigma_settings(args)[2],
+        max_sigma=_stellar_sigma_settings(args)[3],
         input_AV=args.AV[0],
         delta_AV=args.AV[1],
         min_AV=args.AV[2],
@@ -7292,6 +7292,25 @@ def _stellar_search_parameters(centre, step, low, high):
     return min(max(centre, low), high), step if low < high else 0., low, high
 
 
+def _stellar_sigma_settings(args):
+    """Return the sigma* search (start, step, min, max) in km/s.
+
+    YAML ``stellar_sigma`` sets it for the stars only; unset or null keeps ``sigma``, whose
+    maximum also sets the upper width of the gas lines.
+    """
+    values = getattr(args, 'stellar_sigma', None)
+    if values is None:
+        return args.sigma
+    try:
+        values = [float(value) for value in values]
+    except (TypeError, ValueError) as exc:
+        raise ValueError('stellar_sigma needs four numbers: start, step, min, max') from exc
+    if (len(values) != 4 or not np.isfinite(values).all() or values[1] < 0
+            or not 0 <= values[2] <= values[0] <= values[3]):
+        raise ValueError('stellar_sigma needs start, step, min, max with 0 <= min <= start <= max')
+    return values
+
+
 def _stellar_sigma_fallback(settings):
     values = np.full(4, np.nan)
     try:
@@ -7784,7 +7803,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
     free_z_search = False
     observed_line_mask = None
     z_centre = z
-    sigma_centre, sigma_step, sigma_min, sigma_max = args.sigma[:4]
+    sigma_centre, sigma_step, sigma_min, sigma_max = _stellar_sigma_settings(args)[:4]
     if direct_kinematics:
         # Owner 2026-12-19: the CCF, FIT3D and NNLS use the observed clean flux with one
         # line mask: the strong lines plus the clearly detected components (the
@@ -7843,7 +7862,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
                 low, high = max(centre - half_width, prior[0]), min(centre + half_width, prior[1])
                 velocity_search = _stellar_search_parameters(centre, half_width / 10, low, high)
 
-                sigma_search = _stellar_sigma_fallback(args.sigma)
+                sigma_search = _stellar_sigma_fallback(_stellar_sigma_settings(args))
                 centre, step, low, high = sigma_search
                 unresolved_limit = ccf.get('unresolved_sigma_limit', np.nan)
                 if np.isfinite(unresolved_limit):
@@ -7915,7 +7934,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
             and direct_kinematics and not adopting_stellar_fit):
         try:
             from lvmdap.stellar_nnls import fit_stellar_kinematics_nnls
-            s_centre, s_step, s_low, s_high = _stellar_sigma_fallback(args.sigma)
+            s_centre, s_step, s_low, s_high = _stellar_sigma_fallback(_stellar_sigma_settings(args))
             if (kinematics_method == 'nnls' and max_stellar_sigma is not None
                     and np.isfinite(max_stellar_sigma) and max_stellar_sigma > 0):
                 s_high = min(s_high, float(max_stellar_sigma))
@@ -8096,7 +8115,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
             try:
                 from lvmdap.fiber_parallel import copy_stellar_fit
                 from lvmdap.stellar_grid import fit_stellar_kinematics_grid_self
-                s_low, s_high = _stellar_sigma_fallback(args.sigma)[2:]
+                s_low, s_high = _stellar_sigma_fallback(_stellar_sigma_settings(args))[2:]
                 grid_bad = bad_pixel_mask.copy()
                 for extra in (continuum_mask, observed_line_mask):
                     if extra is not None:

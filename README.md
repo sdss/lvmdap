@@ -242,6 +242,7 @@ The RSP templates already have the LVM instrumental resolution, so the `nnls` an
 | `stellar_kinematics_method` | `grid_self` | `fit3d`, `nnls`, `grid` or `grid_self` |
 | `stellar_grid_self_vel_range` | `null` | `grid_self` only: half width (km/s) of the v\* grid around the first-loop value; unset or `null` = `velocity_tolerance`/5 (30 km/s) |
 | `stellar_grid_self_sigma_range` | `null` | `grid_self` only: half width (km/s) of the σ\* grid; unset or `null` = `velocity_tolerance`/5 (30 km/s) |
+| `stellar_sigma` | `null` | σ\* search of the stars only, `[start, step, min, max]` in km/s; unset or `null` = `sigma`, whose maximum (30 km/s) also limits the width of the gas lines |
 | `stellar_ratio_smooth_dw` | 5 Å | Width of the spline that matches the data/model shape in the grid, the NNLS fit and the FIT3D nonlinear fit (direct fits only); `null` keeps the FIT3D median-ratio smoothing |
 | `stellar_grid_two_pass` | `false` | `grid` only: a second pass subtracts the pass-1 model, detects emission lines in the residual, and refits masking only bad pixels and those lines |
 | `stellar_grid_detect_nsigma` | 5 | Second pass only: detection threshold in units of the residual's robust RMS over a running 21 Å window |

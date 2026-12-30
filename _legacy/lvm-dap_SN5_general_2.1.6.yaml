@@ -73,6 +73,9 @@ stellar_kinematics_method: grid_self
 # null = velocity_tolerance / 5 (30 km/s). For only the FIT3D search: stellar_kinematics_method: fit3d
 stellar_grid_self_vel_range: null
 stellar_grid_self_sigma_range: null
+# sigma* search of the stars only (km/s): [start, step, min, max]. null = the 'sigma' entry, whose
+# maximum (30 km/s) also limits the width of the gas lines
+stellar_sigma: null
 # Optional width (A) of the spline continuum of the data/model ratio in the stellar
 # kinematic fit (FIT3D nonlinear fit and NNLS); null keeps the FIT3D median-ratio smoothing
 stellar_ratio_smooth_dw: 5

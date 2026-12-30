@@ -185,6 +185,19 @@ class FIT3DSetupTest(unittest.TestCase):
         grid.assert_not_called()
         self.assertEqual(len(fits), 1)
 
+    def test_stellar_sigma_is_for_the_stars_only(self):
+        grid, fits, _ = self._grid_self_calls(150., stellar_sigma=[40, 10, .1, 250])
+        self.assertEqual(grid.call_args.kwargs['sigma_bounds'], (.1, 250.))
+        grid, fits, _ = self._grid_self_calls(150., stellar_sigma=None)
+        self.assertEqual(grid.call_args.kwargs['sigma_bounds'], (.1, 30.))
+        args = SimpleNamespace(sigma=(1, 5, .1, 30), stellar_sigma=[40, 10, .1, 250])
+        self.assertEqual(dap_core._stellar_sigma_settings(args), [40., 10., .1, 250.])
+        self.assertEqual(args.sigma, (1, 5, .1, 30))  # the gas width limit is not touched
+        for wrong in ([40, 10, .1], [1, 5, 10, 30], 'abcd', 250):
+            args.stellar_sigma = wrong
+            with self.assertRaises(ValueError):
+                dap_core._stellar_sigma_settings(args)
+
     def test_unresolved_and_resolved_search_ranges(self):
         cases = (
             ((35., 5., .1, 300.), 0., 0., 20., (20., 5., .1, 20.)),

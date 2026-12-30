@@ -14,6 +14,9 @@ product. Since 2.1.3 the product-format version ``PRODVER`` is the same.
   fixed. A velocity at the edge moves the grid, at most three times. The half widths are
   ``stellar_grid_self_vel_range`` and ``stellar_grid_self_sigma_range``; when they are
   not set, ``velocity_tolerance`` / 5. The Local Volume refit is not changed.
+* **Optional σ\* limits for the stars only.** ``stellar_sigma: [start, step, min, max]``
+  replaces ``sigma`` in the stellar fits. When it is not set, nothing changes. The maximum
+  of ``sigma`` (30 km/s) still limits the width of the gas lines.
 
 2.1.6, correction of 2026-12-29
 -------------------------------
