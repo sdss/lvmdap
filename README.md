@@ -15,6 +15,7 @@ LVM-DAP analyzes spectra from the SDSS-V Local Volume Mapper. It fits the integr
 - Stellar kinematics method (`stellar_kinematics_method`): `fit3d`, `nnls`, `grid` or `grid_self`. The survey configuration uses `grid_self`: the first fit keeps the FIT3D search and the Local Volume refit measures v\* and σ\* on a 2D grid with the brightest spectrum's template (see [Stellar kinematics method](#stellar-kinematics-method)).
 - The RSP templates are not convolved with the instrumental LSF in the NNLS and grid methods: they already have the LVM resolution.
 - Gaia foreground matching on binned frames uses the size of each aperture: an equal-area radius of 17.65″ × √`nmember` instead of one native fiber at the bin centre. The same radius is used by the Gaia star cleaning.
+- Local Volume refit: the spectrum of a Milky Way star is the first-pass stellar model of its fiber minus that of its star-free neighbours (at least 3). Only stars above 10% of the flux are subtracted (`lv_star_min_gaia_frac: 0.1`). The Magellanic Cloud cleaning still fits a stellar template.
 
 [Reconstruction and fitting details](docs/reconstruction-and-fitting.md)
 

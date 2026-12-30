@@ -174,6 +174,10 @@ line_group_n_resolution: 3.0
 line_group_window_n_sigma: 3.0
 # LV cleaning: subtract a foreground line group only above this many aperture sigma.
 lv_clean_subtract_n_sigma: 2.0
+# LV cleaning: subtract the first-pass star guess (fiber stellar model minus the distance-weighted
+# stellar models of >=3 star-free neighbours, negatives set to 0) only where the catalogue
+# gaia_frac exceeds this fraction of the flux.
+lv_star_min_gaia_frac: 0.1
 # BEST: a group is degenerate when sum|f| - |sum f| exceeds this many aperture sigma;
 # it is replaced by the aperture flux.
 best_degenerate_n_sigma: 2.0
