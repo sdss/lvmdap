@@ -64,6 +64,9 @@ Procedure
    replaces ``auto_z_min`` and ``auto_z_max``. Without a gas prior,
    ``lvm-dap-conf`` uses a ±300 km/s window around the stellar prior.
 
+   In the LMC, SMC and Magellanic Bridge, ``stellar_sigma_cloud`` of the input YAML is
+   written to ``stellar_sigma`` (see :doc:`YAMLConfig`).
+
 Options
 -------
 

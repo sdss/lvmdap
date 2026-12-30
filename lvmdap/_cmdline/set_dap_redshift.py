@@ -45,6 +45,47 @@ __c__ = 299792.00
 HVCOR_KEY = "HIERARCH WAVE HELIORV_SCI"
 
 
+def cloud_stellar_sigma(config, source):
+  """Return the YAML entries of the sigma* search for a Magellanic Cloud pointing.
+
+  Owner 2026-12-30: ``stellar_sigma_cloud`` ([start, step, min, max], km/s) of the general YAML
+  becomes ``stellar_sigma`` in the LMC, SMC and Bridge, and the ``grid_self`` half width covers
+  its range. Explicit ``stellar_sigma`` and ``stellar_grid_self_sigma_range`` are kept.
+
+  Parameters
+  ----------
+  config : dict
+    General configuration.
+  source : str or None
+    Source of the gas prior (``gas_prior_source``).
+
+  Returns
+  -------
+  dict
+    Entries to override; empty outside the Clouds or without ``stellar_sigma_cloud``.
+
+  Raises
+  ------
+  ValueError
+    Reported for ``stellar_sigma_cloud needs start, step, min, max with 0 <= min <= start <= max``.
+  """
+  values = config.get('stellar_sigma_cloud') if isinstance(config, dict) else None
+  if source not in ('LMC', 'SMC', 'MagBridge') or values is None or config.get('stellar_sigma') is not None:
+    return {}
+  try:
+    values = [float(value) for value in values]
+    valid = (len(values) == 4 and np.isfinite(values).all() and values[1] >= 0
+             and 0 <= values[2] <= values[0] <= values[3])
+  except (TypeError, ValueError):
+    valid = False
+  if not valid:
+    raise ValueError('stellar_sigma_cloud needs start, step, min, max with 0 <= min <= start <= max')
+  entries = {'stellar_sigma': values}
+  if config.get('stellar_grid_self_sigma_range') is None:
+    entries['stellar_grid_self_sigma_range'] = values[3]
+  return entries
+
+
 def gas_region_prior(rules, ra, dec, gaia_velocity, gaia_sigma, correction):
   """Return the observed gas center, half-width, and its source.
 
@@ -504,6 +545,8 @@ def _main(cmd_args=sys.argv[1:]):
 
   with open(args.config_yaml, "r") as f:
     before = yaml.safe_load(f)
+  cloud_sigma = cloud_stellar_sigma(before, overrides.get("gas_prior_source"))
+  overrides.update(cloud_sigma)
   if hvcor_zero or isinstance(before, dict) and "hvcor_zero" in before:
     overrides["hvcor_zero"] = bool(hvcor_zero)
 
@@ -524,7 +567,7 @@ def _main(cmd_args=sys.argv[1:]):
 
   config = edit_yaml(args.config_yaml, None, overrides,
                      create_missing=args.create_missing or args.gas_regions is not None or hvcor_zero
-                     or "gaia_prior_source" in overrides)
+                     or "gaia_prior_source" in overrides or bool(cloud_sigma))
   if "random_seed" not in config:
     try:
       with open(args.output_yaml, "r", encoding="utf-8") as stream:

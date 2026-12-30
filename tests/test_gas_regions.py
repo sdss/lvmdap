@@ -48,6 +48,25 @@ class TestGasRegions(unittest.TestCase):
             gas_region_prior(self.rules, 97., 5., 30., np.nan, -22.)
 
 
+class CloudStellarSigmaTest(unittest.TestCase):
+    def test_only_clouds_and_explicit_values_win(self):
+        from lvmdap._cmdline.set_dap_redshift import cloud_stellar_sigma as entries
+
+        config = dict(stellar_sigma_cloud=[30, 10, .1, 90], stellar_sigma=None)
+        for source in ('LMC', 'SMC', 'MagBridge'):
+            self.assertEqual(entries(config, source), dict(
+                stellar_sigma=[30., 10., .1, 90.], stellar_grid_self_sigma_range=90.))
+        for source in ('gaia', 'gaia-mixed', 'LV', None):
+            self.assertEqual(entries(config, source), {})
+        self.assertEqual(entries({**config, 'stellar_sigma': [1, 5, .1, 30]}, 'LMC'), {})
+        self.assertEqual(entries({}, 'LMC'), {})
+        self.assertEqual(entries({**config, 'stellar_grid_self_sigma_range': 20}, 'LMC'),
+                         dict(stellar_sigma=[30., 10., .1, 90.]))
+        for bad in ([30, 10, .1], [100, 10, .1, 90], [30, -1, .1, 90], ['a', 1, 2, 3], 5):
+            with self.assertRaises(ValueError):
+                entries({'stellar_sigma_cloud': bad}, 'LMC')
+
+
 class CloudMemberMapWindowsTest(unittest.TestCase):
     def test_new_lmc_footprint_and_frame_conversion(self):
         from lvmdap._cmdline.set_dap_redshift import cloud_map_region, cloud_map_windows

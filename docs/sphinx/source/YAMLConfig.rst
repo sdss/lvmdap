@@ -270,6 +270,12 @@ Stellar kinematics method (2.1.6)
      - ``null``
      - ``[start, step, min, max]`` (km/s) of the σ\* search of the stars only; ``null`` =
        ``sigma``.
+   * - ``stellar_sigma_cloud``
+     - None
+     - ``[30, 10, 0.1, 90]``
+     - ``stellar_sigma`` of the pointings in the LMC, SMC and Magellanic Bridge.
+       ``lvm-dap-yaml-set-z`` writes it when ``stellar_sigma`` is ``null``, and sets
+       ``stellar_grid_self_sigma_range`` to its maximum when that is ``null``.
 
 Integrated spectrum and systemic velocity
 -----------------------------------------

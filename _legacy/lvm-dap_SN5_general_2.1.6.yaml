@@ -76,6 +76,9 @@ stellar_grid_self_sigma_range: null
 # sigma* search of the stars only (km/s): [start, step, min, max]. null = the 'sigma' entry, whose
 # maximum (30 km/s) also limits the width of the gas lines
 stellar_sigma: null
+# The same for the pointings in the LMC, SMC and Magellanic Bridge: lvm-dap-yaml-set-z copies it to
+# stellar_sigma (when that is null) and sets stellar_grid_self_sigma_range to its maximum. null = no change
+stellar_sigma_cloud: [30, 10, 0.1, 90]
 # Optional width (A) of the spline continuum of the data/model ratio in the stellar
 # kinematic fit (FIT3D nonlinear fit and NNLS); null keeps the FIT3D median-ratio smoothing
 stellar_ratio_smooth_dw: 5
