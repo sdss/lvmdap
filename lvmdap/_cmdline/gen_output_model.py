@@ -71,6 +71,7 @@ from lvmdap._cmdline.dap import auto_rsp_elines_rnd
 from lvmdap.pyFIT3D.common.stats import calc_chi_sq, smooth_ratio, shift_convolve, hyperbolic_fit_par
 from lvmdap.pyFIT3D.common.constants import __c__, __shift_convolve_lnwl_frac__, __sigma_to_FWHM__
 from lvmdap.pyFIT3D.modelling.dust import scale_to_observed_flux, spec_apply_dust
+from lvmdap.residual_continuum import stellar_model_for_negative_flux
 from lvmdap.pyFIT3D.common.io import array_to_fits, trim_waves, sel_waves, print_verbose, write_img_header
 
 
@@ -430,8 +431,11 @@ def _main(cmd_args=sys.argv[1:]):
     # med_flux is an observed flux, already attenuated: normalize the model after the dust,
     # in the window of the DAP (wavenorm +- 45 A, shifted to the stellar redshift).
     norm_window = np.abs(wave - wavenorm*(1 + a_redshift[i])) <= 45
-    model_spectra[1,i,:] = scale_to_observed_flux(
-      spec_apply_dust(wave, model_rsp, a_AV[i], R_V=3.1, extlaw='CCM'), norm_window, a_flux_st[i]/f_scale)
+    # A negative med_flux would invert the absorption features: only the trend is kept then.
+    model_spectra[1,i,:] = stellar_model_for_negative_flux(
+      args, wave, scale_to_observed_flux(
+        spec_apply_dust(wave, model_rsp, a_AV[i], R_V=3.1, extlaw='CCM'), norm_window, a_flux_st[i]/f_scale),
+      a_flux_st[i])
     
    # if (i==0):
    #   SPS_master=None

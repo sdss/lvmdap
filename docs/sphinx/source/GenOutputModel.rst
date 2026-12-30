@@ -156,6 +156,8 @@ basis (``rsp-file`` from the YAML config, ``SPECTRA`` HDU):
    dusty     = spec_apply_dust(wave, model_rsp, AV, R_V=3.1, extlaw='CCM')
    window    = abs(wave - wavenorm * (1 + redshift)) <= 45
    model_st  = scale_to_observed_flux(dusty, window, med_flux / f_scale)
+   if med_flux < 0:
+       model_st = trend(model_st)   # spline of the medians in nsp_width bins
 
 The operations are:
 
@@ -170,6 +172,10 @@ The operations are:
    includes the dust. The attenuated model is therefore normalized in the same window
    (the template normalization wavelength ± 45 Å, at the stellar redshift) before the
    scaling.
+5. **Negative continuum.** A negative ``med_flux`` would invert the absorption features
+   of the model. In that case the model is replaced by its smooth trend: the cubic
+   spline of its medians in bins of ``nsp_width`` (51 Å by default), constant beyond the
+   outermost bins.
 
 The result is stored in plane 1 of the output cube.
 

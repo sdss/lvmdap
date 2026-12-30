@@ -26,6 +26,15 @@ source revision written to the products (see :doc:`Products`).
   ``gas_spec`` of the full model file change as well. The stellar parameters and the
   coefficients come from the earlier pass and are not changed by this step. In 1.2 and
   2.0.0 only the stellar plane written by ``lvm-dap-gen-out-mod`` is affected.
+* **Fibers with a negative median continuum.** After the sky subtraction, the median
+  stellar flux (``med_flux``) of faint fibers can be negative. The adopted model was
+  then inverted: its absorption features became false emission, which was subtracted
+  from the gas, mainly in Hδ, Hγ and Hβ. In these fibers only the smooth trend of the
+  scaled model is now subtracted: the cubic spline of its medians in bins of
+  ``nsp_width`` (51 Å by default), as in the ``nspline`` residual correction
+  (``stellar_model_for_negative_flux``). Fibers with zero or positive ``med_flux`` are
+  not changed. ``med_flux`` and the stellar parameters keep their values. The same rule
+  is applied in ``lvm-dap-gen-out-mod``.
 
 2.1.5 (2026-12-14)
 ------------------

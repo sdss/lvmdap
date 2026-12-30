@@ -67,6 +67,46 @@ def nspline_width(args):
     return width
 
 
+def stellar_model_for_negative_flux(args, wave, model, observed_flux):
+    """Replace a stellar model scaled to a negative flux by its smooth trend.
+
+    The median continuum of faint fibers can be negative after the sky subtraction. A stellar model
+    scaled to that level is inverted: its absorption features become false emission, which is then
+    subtracted from the gas. The level is still a useful description of the residual continuum, so
+    only the trend of the model is kept: the cubic spline of its medians in bins of ``nsp_width``
+    (the ``nspline`` residual correction). Models with zero or positive flux are not changed.
+
+    Parameters
+    ----------
+    args : argparse.Namespace
+        DAP configuration; only ``nsp_width`` is used (51 Å when it is not defined).
+    wave : array-like
+        Wavelength samples in Å, shape (n_wave,).
+    model : array-like
+        Attenuated stellar model, already scaled to ``observed_flux``.
+    observed_flux : float
+        Median observed flux of the normalization window.
+
+    Returns
+    -------
+    array-like
+        ``model`` itself, or its trend when ``observed_flux`` is negative. The trend is constant
+        beyond the outermost bins; it is zero when it cannot be calculated.
+    """
+    if not observed_flux < 0:
+        return model
+    from lvmdap.dap_tools import median_fit_spectrum
+
+    trend, nodes, values = median_fit_spectrum(
+        wave, model, nspline_width(args), method='spline', spline_k=3, spline_s=0.0,
+        min_points_bin=3, return_nodes=True)
+    if not np.all(np.isfinite(trend)):
+        return np.zeros(np.shape(wave), dtype=float)
+    wave = np.asarray(wave, dtype=float)
+    trend = np.where(wave < nodes[0], values[0], trend)
+    return np.where(wave > nodes[-1], values[-1], trend)
+
+
 def metadata(args):
     """The exposure writer records the residual smoothing parameters alongside the fit
     configuration.
