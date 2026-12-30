@@ -36,6 +36,24 @@ source revision written to the products (see :doc:`Products`).
   not changed. ``med_flux`` and the stellar parameters keep their values. The same rule
   is applied in ``lvm-dap-gen-out-mod``.
 
+2.1.6, star cleaning of Local Volume galaxies
+---------------------------------------------
+
+In use in the survey installations since 2026-12-20, and in this repository since
+2026-12-30. The version number does not change.
+
+* **Star spectrum from the first pass.** In ``lvm-dap-clean-st-mw``, the spectrum of a
+  Milky Way star is now the first-pass stellar model of the fiber minus the
+  distance-weighted mean of the stellar models of at least 3 star-free neighbours
+  (``subtract_star_guess``), instead of the fit of a template with the Gaia parameters
+  of the star. Gaia is used only to locate the stars.
+* **Faint stars.** New key ``lv_star_min_gaia_frac`` (default 0.1): stars that give
+  that fraction of the flux or less are not subtracted.
+* **Products.** The subtracted stars are added to ``model_spec`` and
+  ``mod_joint_spec``; ``gaia_frac`` is the subtracted fraction. The errors do not
+  include a term for the star (``MWERR = OBS+FGVAR``).
+* The cleaning of the Magellanic Clouds is not changed (:doc:`GaiaStarCleaning`).
+
 2.1.5 (2026-12-14)
 ------------------
 

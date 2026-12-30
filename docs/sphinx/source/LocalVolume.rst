@@ -61,11 +61,25 @@ Steps:
    spectrum; no stellar or continuum model is removed, and no interpolation
    between fibers is used. The error of each subtracted line is added:
    σ\ :sub:`clean`\ ² = σ\ ² + Σ\ :sub:`lines` (e\ :sub:`flux` × profile)\ ².
-4. **Foreground stars.** All Gaia stars of a Local Volume field are taken as
-   Milky Way stars. The Gaia DR4 catalogue recorded by the first pass (Gaia cache)
-   is used; without it the tool stops. A fiber with a star within 20″ is replaced
-   by the median of the 10 nearest fibers without a star; its error is
-   1.4826 × MAD / √N.
+4. **Foreground stars** (2.1.6). Gaia only locates the Milky Way stars: those with a
+   parallax of at least 5 times its error. The Gaia DR4 catalogue recorded by the
+   first pass (Gaia cache) is used; without it the tool stops. The stars are matched
+   with the aperture radius (17.65″, times √\ ``nmember`` in binned frames). In each
+   fiber with such a star:
+
+   * the star spectrum is the first-pass stellar model of the fiber (``model_spec``)
+     minus the inverse-distance weighted mean of the first-pass stellar models of the
+     star-free fibers of the two surrounding rings (at least 3); negative values are
+     set to zero;
+   * it is subtracted only when the catalogue ``gaia_frac`` of the first pass is above
+     ``lv_star_min_gaia_frac`` (default 0.1, 10% of the flux). Fainter stars are left
+     in the spectrum, without a warning;
+   * no error is added for the subtracted star;
+   * fibers without a catalogue ``gaia_frac`` or with fewer than 3 star-free neighbours
+     are not cleaned and get ``gaia_clean_warning = 1``.
+
+   This is not the cleaning of the Magellanic Clouds (:doc:`GaiaStarCleaning`), which
+   fits an RSP template with the Gaia parameters of the star.
 5. **Cleaned frame.** ``OUTPUT_DIR/LABEL.clean.fits[.gz]`` is a copy of the
    original lvmSFrame with the cleaned flux and error; LSF, MASK, SLITMAP and
    headers are kept, so the refit uses the same per-fiber LSF, mask and
@@ -101,12 +115,17 @@ names (no ``LV_`` prefix):
 
 ``org_spec`` of the new MODEL file is the observed spectrum (the ``org_spec`` of
 the first pass), so that the galaxy model plus ``gas_model_best_C02`` can be
-compared with the data. ``res_joint_spec`` (full profile) is
+compared with the data. The subtracted stars are added to ``model_spec`` and
+``mod_joint_spec``, so that these planes describe the observed spectrum.
+``res_joint_spec`` (full profile) is
 ``org_spec`` − ``mod_joint_spec`` − ``gas_model_best_C02``. The other planes
 (``model_spec``, ``mod_joint_spec``, ``gas_spec``, ``no_gas_spec``, the ``C01``
-models) describe the refit of the galaxy. In the fibers replaced because of a Gaia
-star, ``org_spec`` contains the star and so does the residual. The cleaned spectrum
-that was refitted is ``LABEL.clean.fits[.gz]``.
+models) describe the refit of the galaxy. The cleaned spectrum that was refitted is
+``LABEL.clean.fits[.gz]``.
+
+``PT`` has the columns ``gaia_mw_star``, ``cleaned`` and ``gaia_clean_warning``.
+``gaia_frac`` (``PT`` and ``GAIA_FIBER``) is the subtracted star over the first-pass
+stellar model, and 0 where nothing was subtracted.
 
 When run by ``lvm-dap-run`` or the scheduler, the first pass is kept next to the
 official products with the prefix ``preliminar_`` (:doc:`LocalRunner`).
@@ -137,5 +156,5 @@ Test
 IC 1613 (exposure 3489, 276 fibers), with the 2.1.5 test build. First pass: Milky Way
 Hα at −8 km/s (274 fibers) and IC 1613 at −254 km/s (28 fibers with S/N > 3). After
 the Milky Way removal and the refit, IC 1613 Hα is detected in 35 fibers; 9 star
-fibers were replaced. The test of the final 2.1.5 version (single-component refit,
+fibers were replaced by the median of their neighbours, the rule of that build. The test of the final 2.1.5 version (single-component refit,
 ``C02`` archive, new sky list) is pending.

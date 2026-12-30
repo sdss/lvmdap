@@ -555,6 +555,23 @@ Gaia star cleaning (2.1.5, Magellanic Clouds only)
      - (not set)
      - ``subtract`` or ``interpolate``.
 
+Star cleaning of the Local Volume refit (2.1.6)
+-----------------------------------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 14 18 40
+
+   * - Key
+     - Default
+     - Repository YAML
+     - Meaning
+   * - ``lv_star_min_gaia_frac``
+     - 0.1
+     - 0.1
+     - ``lvm-dap-clean-st-mw`` subtracts a Milky Way star only where the first-pass
+       ``gaia_frac`` is above this value (:doc:`LocalVolume`).
+
 Cubes
 -----
 
