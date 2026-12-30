@@ -34,5 +34,16 @@ class GaiaDR4Tests(unittest.TestCase):
         np.testing.assert_array_equal(result['non_single_star'], [0, 1])
         np.testing.assert_array_equal(result['feh_gspspec'], [np.nan, 1.])
 
+    def test_cached_cone_accepts_only_a_small_centre_offset(self):
+        near = gaia.query(359.9999, 60. + 1. / 3600)
+        wanted = gaia.query(0.0001, 60.)
+        self.assertTrue(gaia.same_query(near, wanted, 5.))
+        self.assertFalse(gaia.same_query(near, wanted))
+        self.assertFalse(gaia.same_query(gaia.query(0.0001, 60. + 6. / 3600), wanted, 5.))
+        self.assertFalse(gaia.same_query(gaia.query(0.0001, 60., gmax=15.), wanted, 5.))
+        self.assertFalse(gaia.same_query(gaia.query(0.0001, 60., radius=0.2), wanted, 5.))
+        self.assertFalse(gaia.same_query(None, wanted, 5.))
+
+
 if __name__ == '__main__':
     unittest.main()

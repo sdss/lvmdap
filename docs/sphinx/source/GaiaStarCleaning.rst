@@ -57,7 +57,8 @@ The cleaning runs after the fit of the integrated spectrum and before the
 per-fiber analysis.
 
 1. **Stars.** The Gaia DR4 catalogue of the exposure is taken from the Gaia cache,
-   or queried when it is not cached (``gaia_offline`` is honoured). A star is a
+   or queried when it is not cached (``gaia_offline`` is honoured). A cached
+   catalogue is valid when its centre is within 5 arcsec of the field centre. A star is a
    Milky Way member when its parallax is at least 5 times its error. Proper motions
    and radial velocities are not used.
 2. **Star fibers.** A fiber contains a star when at least 1% of the star's light

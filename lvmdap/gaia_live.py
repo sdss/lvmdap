@@ -31,6 +31,10 @@ PARAMETERS = {
     'nss_multiplicity': (),
 }
 ARCHIVE = 'https://gea.esac.esa.int/tap-server/tap'
+# Owner 2026-12-30: a reduced-again frame moves its centre by a fraction of an arcsec. The search
+# radius exceeds the field by ~1 arcmin, so a cached cone this close holds the same fiber stars.
+CENTER_TOLERANCE_ARCSEC = 5.0
+CIRCLE = re.compile(r"CIRCLE\('ICRS',([-+.\d]+),([-+.\d]+),([-+.\d]+)\)")
 FLAGS = ('gaia_star', 'gaia_star_scat', 'gaia_fg_dominated')
 
 
@@ -421,7 +425,7 @@ def cache_hit(directory, expnum, ra, dec, gmax, radius, nmax):
             candidates.append((cat, larger_g, larger_r, cap))
     for cat, upper_g, upper_r, cap in candidates:
         try:
-            hit = cached(cat, query(ra, dec, upper_g, cap, upper_r))
+            hit = cached(cat, query(ra, dec, upper_g, cap, upper_r), CENTER_TOLERANCE_ARCSEC)
         except (OSError, KeyError, ValueError) as exc:
             warnings.warn(f'Ignoring invalid Gaia cache: {exc}')
             continue
@@ -444,7 +448,35 @@ def cache_hit(directory, expnum, ra, dec, gmax, radius, nmax):
 CACHE_KEYS = ('QUERY', 'DATE', 'ARCHIVE', 'GAIAREL', 'CODEVER', 'CACHEID')
 
 
-def cached(cat, adql):
+def same_query(stored, adql, tolerance=0.0):
+    """Compare two cone queries, allowing a small offset between their centres.
+
+    Everything except the centre (columns, release, limits and radius) must be identical.
+
+    Parameters
+    ----------
+    stored, adql : str
+        Stored and requested ADQL statements.
+    tolerance : float
+        Largest accepted separation between the centres, in arcsec.
+
+    Returns
+    -------
+    bool
+        Whether the stored query can replace the requested one.
+    """
+    if stored == adql:
+        return True
+    old, new = CIRCLE.search(stored or ''), CIRCLE.search(adql)
+    if tolerance <= 0 or not old or not new or old[3] != new[3]:
+        return False
+    if CIRCLE.sub('', stored) != CIRCLE.sub('', adql):
+        return False
+    a, b = (gs.unit_vectors([float(m[1])], [float(m[2])]) for m in (old, new))
+    return bool(np.linalg.norm(a - b) <= gs.chord(tolerance / 3600.0))
+
+
+def cached(cat, adql, tolerance=0.0):
     """Read an ECSV table if its Gaia query and provenance match.
 
     Returns None for missing or incompatible cache entries.
@@ -455,16 +487,18 @@ def cached(cat, adql):
         ECSV cache entry path.
     adql : str
         Gaia ADQL statement.
+    tolerance : float
+        Accepted offset between the stored and requested centres, in arcsec.
 
     Returns
     -------
     astropy.table.Table or None
-        Normalized catalogue when the ECSV metadata and exact ADQL agree, or None.
+        Normalized catalogue when the ECSV metadata and the ADQL agree, or None.
     """
     if not cat.is_file():
         return None
     rows = Table.read(cat, format='ascii.ecsv')
-    if (rows.meta.get('QUERY') != adql or rows.meta.get('GAIAREL') != RELEASE
+    if (not same_query(rows.meta.get('QUERY'), adql, tolerance) or rows.meta.get('GAIAREL') != RELEASE
             or any(not rows.meta.get(key) for key in CACHE_KEYS)):
         return None
     return normalize(rows, keep_meta=True)
