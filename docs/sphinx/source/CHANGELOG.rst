@@ -4,6 +4,16 @@ Changelog
 The version is written in the ``DAP_VER`` keyword of the primary header of every
 product. Since 2.1.3 the product-format version ``PRODVER`` is the same.
 
+2.1.6, choice of the star cleaning of the Local Volume
+------------------------------------------------------
+
+* **Two methods.** ``lv_star_cleaning_method: guess`` (default) subtracts the star from the
+  first-pass stellar models; ``template`` is the RSP template fit used before.
+* **Fallback.** With ``guess``, fibers whose star-free neighbours have a median first-pass
+  ``MIN_CHISQ`` above ``lv_star_guess_chi2_factor`` (2.0) times the frame median take the
+  template fit. ``null`` gives the previous behaviour.
+* **New column** ``PT['gaia_clean_method']``: 0 not cleaned, 1 guess, 2 template.
+
 2.1.6, stellar kinematics of 2026-12-30
 ---------------------------------------
 

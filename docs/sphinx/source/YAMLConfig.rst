@@ -571,6 +571,16 @@ Star cleaning of the Local Volume refit (2.1.6)
      - 0.1
      - ``lvm-dap-clean-st-mw`` subtracts a Milky Way star only where the first-pass
        ``gaia_frac`` is above this value (:doc:`LocalVolume`).
+   * - ``lv_star_cleaning_method``
+     - ``guess``
+     - ``guess``
+     - Star spectrum of ``lvm-dap-clean-st-mw``: ``guess`` (first-pass stellar models) or
+       ``template`` (RSP template fit with the Gaia parameters).
+   * - ``lv_star_guess_chi2_factor``
+     - 2.0
+     - 2.0
+     - With ``guess``, fibers whose neighbours have a median first-pass ``MIN_CHISQ`` above
+       this factor times the frame median take the template fit; ``null`` = never.
 
 Cubes
 -----

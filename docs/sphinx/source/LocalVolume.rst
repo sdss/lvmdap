@@ -76,9 +76,19 @@ Steps:
      in the spectrum, without a warning;
    * no error is added for the subtracted star;
    * fibers without a catalogue ``gaia_frac`` or with fewer than 3 star-free neighbours
-     are not cleaned and get ``gaia_clean_warning = 1``.
+     are not cleaned and get ``gaia_clean_warning = 1``;
+   * when the first-pass fits of the neighbours are bad (median ``MIN_CHISQ`` above
+     ``lv_star_guess_chi2_factor``, default 2, times the median of the frame), the fiber
+     takes the template fit described below, which adds the error of the star.
 
-   This is not the cleaning of the Magellanic Clouds (:doc:`GaiaStarCleaning`), which
+   ``PT['gaia_clean_method']`` records the method: 0 not cleaned, 1 first-pass models,
+   2 template. ``lv_star_guess_chi2_factor: null`` disables the template fit.
+   ``lv_star_cleaning_method: template`` uses the template fit in all the fibers; the
+   products then keep the first-pass ``gaia_frac``, the stars are not added to the MODEL
+   planes and ``gaia_clean_method`` is not written. In both cases ``MWERR`` is
+   ``OBS+FGVAR+STAR`` when the error of a star was added.
+
+   The default is not the cleaning of the Magellanic Clouds (:doc:`GaiaStarCleaning`), which
    fits an RSP template with the Gaia parameters of the star.
 5. **Cleaned frame.** ``OUTPUT_DIR/LABEL.clean.fits[.gz]`` is a copy of the
    original lvmSFrame with the cleaned flux and error; LSF, MASK, SLITMAP and

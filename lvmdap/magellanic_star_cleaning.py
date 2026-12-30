@@ -213,8 +213,12 @@ def clean_magellanic_star_fibers(lvm_file, options, pt, flux, error, bad, code_v
 
 
 def clean_gaia_star_fibers(lvm_file, catalog, pt, flux, error, bad, seeing,
-                           *, method, wave, rsp_file, emission_mask, verbose=False):
-    """Apply the Gaia foreground cleaning to spectra and a loaded catalogue."""
+                           *, method, wave, rsp_file, emission_mask, verbose=False, only=None):
+    """Apply the Gaia foreground cleaning to spectra and a loaded catalogue.
+
+    With ``only`` (bool per PT row) just those fibers are cleaned and flagged; ``gaia_mw_star`` and
+    the choice of the star-free neighbors still use all the fibers.
+    """
     parallax, parallax_error = (gaia_stars.values(catalog, key)
                                 for key in ('parallax', 'parallax_error'))
     mw = (np.isfinite(parallax) & np.isfinite(parallax_error) &
@@ -244,7 +248,8 @@ def clean_gaia_star_fibers(lvm_file, catalog, pt, flux, error, bad, seeing,
     row_by_id = {fiber: i for i, fiber in enumerate(fiber_ids)}
     if contains_mw.any():
         adjacency = fiber_adjacency(lvm_file)
-    for i in np.flatnonzero(contains_mw):
+    selected = contains_mw if only is None else contains_mw & np.asarray(only, dtype=bool)
+    for i in np.flatnonzero(selected):
         fiber = fiber_ids[i]
         first = adjacency[fiber]
         rings = first.union(*(adjacency[j] for j in first)) - {fiber}
@@ -292,7 +297,7 @@ def clean_gaia_star_fibers(lvm_file, catalog, pt, flux, error, bad, seeing,
                 star_background_ratio=ratio)))
     pt['gaia_mw_star'] = contains_mw
     pt['cleaned'] = replaced
-    warning = contains_mw & ~replaced
+    warning = selected & ~replaced
     pt['gaia_clean_warning'] = warning.astype(np.int16)
     if subtract:
         print(f'# Gaia star cleaning: subtracted {replaced.sum()} fibers, '

@@ -178,6 +178,12 @@ lv_clean_subtract_n_sigma: 2.0
 # stellar models of >=3 star-free neighbours, negatives set to 0) only where the catalogue
 # gaia_frac exceeds this fraction of the flux.
 lv_star_min_gaia_frac: 0.1
+# LV cleaning of the Gaia stars: guess (first-pass stellar models, default) or
+# template (RSP template fit with the Gaia Teff, log g and A0, star error added; before fac00ed).
+lv_star_cleaning_method: guess
+# guess only: a fiber whose star-free neighbours have a bad first-pass fit (median MIN_CHISQ above this
+# factor times the frame median) takes the template fit instead (PT gaia_clean_method = 2). null = never.
+lv_star_guess_chi2_factor: 2.0
 # BEST: a group is degenerate when sum|f| - |sum f| exceeds this many aperture sigma;
 # it is replaced by the aperture flux.
 best_degenerate_n_sigma: 2.0

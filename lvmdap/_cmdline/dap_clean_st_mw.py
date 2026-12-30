@@ -36,7 +36,8 @@ from lvmdap.flux_elines_tools import flux_elines_RSS_EW_cl
 from lvmdap.gas_width import (aperture_error, aperture_flux, blend_groups, correct_degenerate_best_groups,
                                gas_sigma_max_observed, group_window)
 from lvmdap.foreground_cleaning import neighbor_statistics
-from lvmdap.magellanic_star_cleaning import fiber_adjacency
+from lvmdap.magellanic_star_cleaning import clean_gaia_star_fibers, fiber_adjacency
+from lvmdap.multicomp_continuum import catalogue_prior_mask
 from lvmdap.output_precision import cast_output_table, resolve_output_precision
 from lvmdap.pek_tools import fit_pek_rss, interpolate_ha_kinematics
 from lvmdap.production_products import MODEL_COMPONENT_NAMES, compact_extension_name, component_column
@@ -581,7 +582,7 @@ def measure_mw_foreground(wave, model, variance, bad, lsf, stellar, pt, info):
 
 
 def subtract_star_guess(lvm_file, stars, pt, flux, stellar, seeing, min_neighbors=3,
-                        min_catalogue_fraction=0.1):
+                        min_catalogue_fraction=0.1, chi2=None):
     """Subtract the first-pass stellar guess of the Galactic Gaia stars in place.
 
     Owner 2026-12-20: Gaia only locates the Galactic stars (parallax at least five times its
@@ -593,6 +594,9 @@ def subtract_star_guess(lvm_file, stars, pt, flux, stellar, seeing, min_neighbor
     fibers below it are not cleaned and not flagged, and fibers without a catalogue value are
     flagged. ``gaia_frac`` is then replaced by the subtracted guess over the first-pass stellar
     model (sums over the finite samples); 0 where nothing is subtracted.
+
+    Owner 2026-12-30: with ``chi2``, a fiber whose star-free neighbors have a bad first-pass fit
+    (median above the threshold, or not finite) is left untouched for the template fit.
 
     Parameters
     ----------
@@ -614,11 +618,15 @@ def subtract_star_guess(lvm_file, stars, pt, flux, stellar, seeing, min_neighbor
     min_catalogue_fraction : float
         Catalogue ``gaia_frac`` above which the guess is subtracted (YAML
         ``lv_star_min_gaia_frac``).
+    chi2 : tuple of (numpy.ndarray, float), optional
+        First-pass ``MIN_CHISQ`` per PT row and the largest accepted median of the neighbors.
 
     Returns
     -------
-    numpy.ndarray
+    guess : numpy.ndarray
         Subtracted guess, shape of ``flux``; zero outside the cleaned fibers.
+    fallback : numpy.ndarray of bool
+        Fibers left to the template fit; not cleaned and not flagged here.
     """
     parallax, parallax_error = (gaia_stars.values(stars, key) for key in ('parallax', 'parallax_error'))
     galactic = (np.isfinite(parallax) & np.isfinite(parallax_error) &
@@ -638,6 +646,7 @@ def subtract_star_guess(lvm_file, stars, pt, flux, stellar, seeing, min_neighbor
     row_by_id = {fiber: i for i, fiber in enumerate(fiber_ids)}
     guess = np.zeros(flux.shape, dtype=float)
     cleaned = np.zeros(len(pt), dtype=bool)
+    fallback = np.zeros(len(pt), dtype=bool)
     adjacency = fiber_adjacency(lvm_file) if contains.any() else {}
     for i in np.flatnonzero(contains & ~unknown & ~faint):
         first = adjacency.get(fiber_ids[i], set())
@@ -645,6 +654,9 @@ def subtract_star_guess(lvm_file, stars, pt, flux, stellar, seeing, min_neighbor
         neighbors = np.asarray(sorted(row_by_id[j] for j in rings
                                       if j in row_by_id and eligible[row_by_id[j]]), dtype=int)
         if neighbors.size < min_neighbors or not finite[i].any():
+            continue
+        if chi2 is not None and not np.median(chi2[0][neighbors]) <= chi2[1]:  # NaN also falls back
+            fallback[i] = True
             continue
         distance = np.linalg.norm(coords[neighbors] - coords[i], axis=1)
         arc = np.rad2deg(2 * np.arcsin(np.clip(distance / 2, 0, 1)))
@@ -656,7 +668,7 @@ def subtract_star_guess(lvm_file, stars, pt, flux, stellar, seeing, min_neighbor
     total = np.nansum(np.where(finite, stellar, 0.0), axis=1)
     fraction = np.divide(guess.sum(axis=1), total, out=np.full(len(pt), np.nan), where=total > 0)
     fraction[~contains] = 0.0
-    warning = contains & ~cleaned & ~faint
+    warning = contains & ~cleaned & ~faint & ~fallback
     pt['gaia_mw_star'] = contains
     pt['cleaned'] = cleaned
     pt['gaia_clean_warning'] = warning.astype(np.int16)
@@ -665,12 +677,100 @@ def subtract_star_guess(lvm_file, stars, pt, flux, stellar, seeing, min_neighbor
           f'{faint.sum()} with catalogue gaia_frac <= {min_catalogue_fraction:g} left as observed; '
           f'{warning.sum()} not cleaned ({unknown.sum()} without catalogue gaia_frac, '
           f'{warning.sum() - unknown.sum()} with fewer than {min_neighbors} star-free neighbors)')
-    return guess
+    if chi2 is not None:
+        print(f'# Gaia star guess: {fallback.sum()} fibers left to the template fit '
+              f'(median first-pass chi2 of the neighbors > {chi2[1]:g})')
+    return guess, fallback
+
+
+def star_cleaning_settings(config):
+    """Read the method and the chi2 factor of the Local Volume star cleaning.
+
+    Parameters
+    ----------
+    config : dict
+        YAML settings (``lv_star_cleaning_method``, ``lv_star_guess_chi2_factor``).
+
+    Returns
+    -------
+    tuple of (str, float or None)
+        ``guess`` or ``template``, and the factor; None means no fallback to the template fit.
+
+    Raises
+    ------
+    ValueError
+        Reported for another method, or a factor that is not a positive finite number.
+    """
+    method = config.get('lv_star_cleaning_method')
+    method = 'guess' if method is None else method
+    if method not in ('guess', 'template'):
+        raise ValueError(f'lv_star_cleaning_method must be guess or template, not {method}')
+    factor = config.get('lv_star_guess_chi2_factor', 2.0)
+    if factor is not None:
+        factor = float(factor)
+        if not np.isfinite(factor) or factor <= 0:
+            raise ValueError('lv_star_guess_chi2_factor must be a positive number or null')
+    return method, factor
+
+
+def neighbor_chi2_limit(rsp, ids, factor):
+    """First-pass ``MIN_CHISQ`` in PT order and its limit, ``factor`` times the frame median.
+
+    Parameters
+    ----------
+    rsp : astropy.table.Table
+        RSP table of the first pass (``id``, ``MIN_CHISQ``).
+    ids : array-like
+        PT identifiers.
+    factor : float
+        Accepted ratio to the frame median.
+
+    Returns
+    -------
+    tuple of (numpy.ndarray, float)
+        Values (NaN for missing rows) and limit (NaN without finite values).
+    """
+    by_id = dict(zip(np.asarray(rsp['id']).astype(str), np.asarray(rsp['MIN_CHISQ'], dtype=float)))
+    values = np.array([by_id.get(str(key), np.nan) for key in ids], dtype=float)
+    finite = values[np.isfinite(values)]
+    return values, factor * float(np.median(finite)) if finite.size else np.nan
+
+
+def template_star_fallback(fit, fallback, pt, flux, stellar, star_model):
+    """Clean the ``fallback`` fibers with the template fit and merge their flags in place.
+
+    Adds ``gaia_clean_method`` to ``pt``: 0 not cleaned, 1 guess, 2 template.
+
+    Parameters
+    ----------
+    fit : callable
+        ``fit(pt_copy, only)`` runs the template cleaning on ``flux`` and its error in place.
+    fallback : numpy.ndarray of bool
+        Fibers left by :func:`subtract_star_guess`.
+    pt : astropy.table.Table
+        Pointing table with the flags of the guess.
+    flux, stellar, star_model : numpy.ndarray, shape (n_fiber, n_wave)
+        Spectra being cleaned, first-pass stellar models and subtracted stars.
+    """
+    method = np.asarray(pt['cleaned']).astype(np.int16)
+    if fallback.any():
+        before = flux[fallback].copy()
+        flags = pt.copy()
+        fit(flags, fallback)
+        for row, i in enumerate(np.flatnonzero(fallback)):
+            pt['cleaned'][i] = flags['cleaned'][i]
+            pt['gaia_clean_warning'][i] = flags['gaia_clean_warning'][i]
+            if flags['cleaned'][i]:
+                method[i] = 2
+                star_model[i] = np.nan_to_num(before[row] - flux[i], nan=0.0)
+                total = np.nansum(np.where(np.isfinite(stellar[i]), stellar[i], 0.0))
+                pt['gaia_frac'][i] = star_model[i].sum() / total if total > 0 else np.nan
+    pt['gaia_clean_method'] = method
 
 
 def archive_mw_component(source, dap_path, model_path, component, pt, observed, mw_model,
                          model_rows, source_model_header, foreground_tables, precision, scale,
-                         star_model=None):
+                         star_model=None, star_error=False):
     """Append the subtracted first-pass MW data to the completed LV refit.
 
     After the LV refit the official product retains the original spectrum and the subtracted
@@ -706,7 +806,10 @@ def archive_mw_component(source, dap_path, model_path, component, pt, observed, 
         Multiplier from MODEL flux density to the DAP fit units.
     star_model : array-like, optional
         Subtracted Gaia star spectra in first-pass PT order, same units as ``observed``
-        (zero outside the cleaned fibers).
+        (zero outside the cleaned fibers). None with the template method, whose products
+        keep the first-pass ``gaia_frac`` and do not include the stars in the model.
+    star_error : bool
+        The error of the template fit of the star was added in some fiber.
 
     Raises
     ------
@@ -774,11 +877,15 @@ def archive_mw_component(source, dap_path, model_path, component, pt, observed, 
                         raise ValueError(f'LV refit already contains {hdu.name}')
                     hdu.header['MW'] = True
                     hdu.header['MWMETH'] = ('REMEASURED', 'Gas fit to the subtracted MW plane')
-                    hdu.header['MWERR'] = ('OBS+FGVAR', 'Observed and MW-model variance')
+                    hdu.header['MWERR'] = (
+                        ('OBS+FGVAR+STAR', 'Observed, MW and Gaia-star variance') if star_error
+                        else ('OBS+FGVAR', 'Observed and MW-model variance'))
                     hdu.header['MWEWREF'] = ('FIRSTPASS', 'First-pass stellar model')
                     hdu.header['MWFSCALE'] = (scale, 'MODEL flux density to DAP fit units')
                     hdu.header.add_history('Fits use unmasked samples with positive cleaned variance.')
-                    hdu.header.add_history('Observed and MW-model errors added in quadrature.')
+                    hdu.header.add_history(
+                        'Observed, MW-model and Gaia-star errors added in quadrature.' if star_error
+                        else 'Observed and MW-model errors added in quadrature.')
                     dap.append(cast_output_table(hdu, precision))
 
         second = model_rows[order].astype(np.uint8)
@@ -791,8 +898,12 @@ def archive_mw_component(source, dap_path, model_path, component, pt, observed, 
 
         refit_pt = dap['PT']
         flags = []
-        for name, fmt in (('gaia_mw_star', 'L'), ('cleaned', 'L'), ('gaia_clean_warning', 'I'),
-                          ('gaia_frac', 'D')):
+        columns = [('gaia_mw_star', 'L'), ('cleaned', 'L'), ('gaia_clean_warning', 'I')]
+        if star_model is not None:
+            columns += [('gaia_frac', 'D')]
+            if 'gaia_clean_method' in pt.colnames:
+                columns += [('gaia_clean_method', 'I')]
+        for name, fmt in columns:
             if name in refit_pt.columns.names:
                 refit_pt.data[name] = pt[name][order]
             else:
@@ -801,7 +912,7 @@ def archive_mw_component(source, dap_path, model_path, component, pt, observed, 
             dap['PT'] = fits.BinTableHDU.from_columns(
                 refit_pt.columns + fits.ColDefs(flags), header=refit_pt.header, name='PT')
         # Owner 2026-12-20: gaia_frac from the first-pass star guess, also in GAIA_FIBER.
-        if 'GAIA_FIBER' in dap and 'gaia_frac' in dap['GAIA_FIBER'].columns.names:
+        if star_model is not None and 'GAIA_FIBER' in dap and 'gaia_frac' in dap['GAIA_FIBER'].columns.names:
             guess_frac = dict(zip(np.asarray(pt['fiberid']), np.asarray(pt['gaia_frac'], float)))
             table = dap['GAIA_FIBER'].data
             table['gaia_frac'] = [guess_frac.get(fiber, np.nan) for fiber in table['fiberid']]
@@ -869,6 +980,7 @@ def main(argv=None):
     parser.add_argument('--catalog-cache', type=Path, required=True)
     args = parser.parse_args(argv)
     yaml_config = yaml.safe_load(args.config_yaml.read_text())
+    star_method, star_chi2_factor = star_cleaning_settings(yaml_config)
     with fits.open(args.dap_file) as hdus:
         header = hdus[0].header
         target = str(header.get('OBJECT', '')).strip()
@@ -889,6 +1001,9 @@ def main(argv=None):
         index = {str(key): i for i, key in enumerate(measurements['id'])}
         measurements = measurements[[index[str(key)] for key in pt['id']]]
         component = mw_component(header, hdus, pt, measurements)
+        star_chi2 = None
+        if star_method == 'guess' and star_chi2_factor is not None:
+            star_chi2 = neighbor_chi2_limit(Table(hdus['RSP'].data), pt['id'], star_chi2_factor)
 
     original = info.get('lvm_file')
     if not original:
@@ -982,10 +1097,42 @@ def main(argv=None):
     stars = gaia_live.cached(cache_dir / cache_name, cache_query)
     if stars is None:
         parser.error(f'No matching Gaia catalog in {cache_dir / cache_name}')
-    # Owner 2026-12-20: the star guess comes from the first-pass stellar models.
-    star_model = subtract_star_guess(
-        original, stars, pt, flux, stellar, seeing,
-        min_catalogue_fraction=float(yaml_config.get('lv_star_min_gaia_frac', 0.1)))
+    rest = np.asarray(read_tab_EL(info['emission_lines_file_long'])['wl'])
+    mw_velocity_column = f'vel_Halpha_6562.85_best_C{component:02d}'
+    mw_redshift = np.full(len(pt), np.nan)
+    if mw_velocity_column in measurements.colnames:
+        mw_redshift = np.ma.asarray(
+            measurements[mw_velocity_column], dtype=float).filled(np.nan) / C_KMS
+    mw_prior = info.get('gas_prior_redshift')
+    if mw_prior is None:
+        mw_prior = info['redshift'][0]
+
+    def star_emission_mask(i):
+        galaxy_z = halpha_velocity[i] / C_KMS if np.isfinite(halpha_velocity[i]) else z
+        mask = catalogue_prior_mask(wave, lsf[i], rest, galaxy_z)
+        mask |= catalogue_prior_mask(wave, lsf[i], rest, z)
+        mw_z = mw_redshift[i] if np.isfinite(mw_redshift[i]) else mw_prior
+        return mask | catalogue_prior_mask(wave, lsf[i], rest, mw_z)
+
+    def template_fit(flags, only=None):
+        clean_gaia_star_fibers(
+            original, stars, flags, flux, error, bad, seeing, method='subtract',
+            wave=wave, rsp_file=info['rsp_file'], emission_mask=star_emission_mask,
+            verbose=bool(info.get('verbose', False)), only=only)
+
+    # Owner 2026-12-30: both methods are available; the default star guess (owner 2026-12-20,
+    # first-pass stellar models) leaves the fibers with badly fitted neighbors to the template.
+    if star_method == 'template':
+        star_model = None
+        template_fit(pt)
+        star_error = True
+    else:
+        star_model, fallback = subtract_star_guess(
+            original, stars, pt, flux, stellar, seeing,
+            min_catalogue_fraction=float(yaml_config.get('lv_star_min_gaia_frac', 0.1)),
+            chi2=star_chi2)
+        template_star_fallback(template_fit, fallback, pt, flux, stellar, star_model)
+        star_error = bool((np.asarray(pt['gaia_clean_method']) == 2).any())
     flux[bad] = error[bad] = np.nan
 
     foreground_tables = measure_mw_foreground(
@@ -1031,7 +1178,8 @@ def main(argv=None):
                          out / f'{label}.model{refit_suffix}', component, pt,
                          observed, mw_model, model_rows, header, foreground_tables,
                          resolve_output_precision(yaml_config.get('output_float_precision', 64)),
-                         float(info.get('flux_scaling', 1e16)), star_model=star_model)
+                         float(info.get('flux_scaling', 1e16)), star_model=star_model,
+                         star_error=star_error)
     if int(yaml_config.get('do_plots', 0)) == 1:
         # Use the same values published to the DAP tables, including storage precision.
         try:
