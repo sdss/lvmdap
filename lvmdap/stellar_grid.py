@@ -231,3 +231,41 @@ def fit_stellar_kinematics_grid(wl, flux, eflux, lsf, bad, *, template, w_range_
     result2['lines_masked'] = found
     result2['pass1'] = result
     return result2
+
+
+def fit_stellar_kinematics_grid_self(wl, flux, eflux, lsf, bad, *, SPS, w_range_nl, vel_range,
+                                     sigma_range, z_bounds, sigma_bounds, dw=5., max_shifts=3):
+    """Narrow grid around a spectrum's own first fit, with its own RSP mixture (owner 2026-12-30).
+
+    ``SPS`` is the finished FIT3D fit: its positive coefficients, A_V, v* and sigma* set the
+    template and the centre. ``vel_range`` and ``sigma_range`` are half widths in km/s (``None``
+    for sigma: the whole ``sigma_bounds``). A velocity at the edge of the grid moves the grid
+    there, at most ``max_shifts`` times and never beyond ``z_bounds``.
+    """
+    coefficients = np.asarray(SPS.coeffs_ssp_MC, dtype=float)
+    positive = np.isfinite(coefficients) & (coefficients > 0)
+    if not positive.any():
+        raise ValueError('no positive RSP coefficient')
+    template = (SPS.models.wavelength, coefficients[positive] @ SPS.models.flux_models[positive])
+    z0, sigma0, av = float(SPS.best_redshift), float(SPS.best_sigma), float(SPS.best_AV)
+    if not (np.isfinite([z0, sigma0, av]).all() and vel_range > 0):
+        raise ValueError('invalid first fit or velocity range')
+    half = float(vel_range) / C_KMS
+    s_lo, s_hi = map(float, sigma_bounds)
+    if sigma_range is not None:
+        sigma0 = min(max(sigma0, s_lo), s_hi)
+        s_lo, s_hi = max(s_lo, sigma0 - float(sigma_range)), min(s_hi, sigma0 + float(sigma_range))
+    centre = z0
+    for shift in range(int(max_shifts) + 1):
+        low, high = max(centre - half, z_bounds[0]), min(centre + half, z_bounds[1])
+        if not low < high:
+            raise ValueError('first velocity outside the redshift bounds')
+        result = fit_stellar_kinematics_grid(
+            wl, flux, eflux, lsf, bad, template=template, w_range_nl=w_range_nl, z0=z0,
+            z_range=(low, high), sigma_range=(s_lo, s_hi), av=av, dw=dw)
+        result['shifts'] = shift
+        at_bound = (result['z'] <= z_bounds[0]) or (result['z'] >= z_bounds[1])
+        if not result['z_at_edge'] or at_bound:
+            break
+        centre = result['z']
+    return result

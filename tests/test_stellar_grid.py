@@ -5,7 +5,9 @@ import unittest
 import numpy as np
 from scipy.ndimage import gaussian_filter1d
 
-from lvmdap.stellar_grid import fit_stellar_kinematics_grid
+from types import SimpleNamespace
+
+from lvmdap.stellar_grid import fit_stellar_kinematics_grid, fit_stellar_kinematics_grid_self
 from lvmdap.stellar_nnls import C_KMS, SIGMA_REFERENCE
 
 LSF = 0.8  # instrumental sigma, Angstrom
@@ -55,6 +57,34 @@ class GridKinematicsTest(unittest.TestCase):
                 self.assertFalse(result['z_at_edge'] or result['sigma_at_edge'])
                 self.assertTrue(0 < result['e_z'] * C_KMS < 20)
                 self.assertTrue(0 < result['e_sigma'] < 30)
+
+    def _self_fit(self, offset, **kwargs):
+        z_true = 0.0002
+        wl, flux, error, (twave, tflux) = _observed(z_true, 20.)
+        fit = SimpleNamespace(
+            coeffs_ssp_MC=np.array([1., -.5]), best_AV=0., best_sigma=10.,
+            best_redshift=z_true + offset / C_KMS,
+            models=SimpleNamespace(wavelength=twave, flux_models=np.array([tflux, tflux[::-1]])))
+        result = fit_stellar_kinematics_grid_self(
+            wl, flux, error, np.full(wl.shape, LSF), np.zeros(wl.shape, bool), SPS=fit,
+            w_range_nl=(3750., 4200.), vel_range=30., sigma_range=30.,
+            z_bounds=(-300 / C_KMS, 300 / C_KMS), sigma_bounds=(.1, 30.), **kwargs)
+        return result, (result['z'] - z_true) * C_KMS
+
+    def test_grid_self_narrow_range_around_first_fit(self):
+        result, dv = self._self_fit(15.)
+        self.assertEqual(result['n_grid'], (13, 7))
+        self.assertEqual(result['shifts'], 0)
+        self.assertLess(abs(dv), 5.)
+        self.assertLessEqual(result['sigma'], 30.)
+
+    def test_grid_self_moves_from_the_edge(self):
+        result, dv = self._self_fit(70.)
+        self.assertGreater(result['shifts'], 0)
+        self.assertLess(abs(dv), 5.)
+        result, dv = self._self_fit(70., max_shifts=0)
+        self.assertTrue(result['z_at_edge'])
+        self.assertAlmostEqual(dv, 40., delta=1.)
 
     def test_two_pass_masks_residual_emission(self):
         z_true, sigma_true = 0.002, 120.

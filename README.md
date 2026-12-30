@@ -233,13 +233,15 @@ In the Local Volume refit, the brightest continuum spectrum among the galaxy fib
 - **`fit3d`:** the FIT3D search described above.
 - **`nnls`:** non-negative least squares of the `rsp-nl-file` templates on a velocity grid and then a dispersion grid (10 km/s steps), each minimum refined with a parabola.
 - **`grid`:** one fixed template, the RSP mixture of a previous fit (Local Volume refit: the brightest spectrum; otherwise the integrated spectrum), dust-attenuated with that fit's A_V. The template is broadened by σ\* only and shifted to v\* on a 2D grid with 5 km/s steps: v\* over ±`velocity_tolerance` around the starting value (within the `redshift` bounds) and σ\* over the `sigma` range. Only the shape is compared: the model is multiplied by a weighted least-squares cubic spline with knots every `stellar_ratio_smooth_dw` Å (5 Å when unset). The χ² minimum is refined with a 2D quadratic. A minimum at the edge of an axis is reported at the edge, flagged in the log, with half of that axis's range as its error.
-- **`grid_self`:** the Local Volume refit turns it into `grid`. Other fits use the FIT3D search, because a per-spectrum template is not implemented. The survey configuration uses this value, so the first fit of the Milky Way stars keeps the FIT3D search.
+- **`grid_self`:** the Local Volume refit turns it into `grid`. In the other fits, each directly fitted (bright) spectrum first gets the FIT3D search (first loop). Its own RSP mixture and A_V then give the template of a narrow 2D grid (5 km/s steps) within ±`stellar_grid_self_vel_range` and ±`stellar_grid_self_sigma_range` of the first-loop v\* and σ\*, and FIT3D is repeated with both fixed. σ\* stays within the `sigma` limits. If v\* falls at the edge, the grid is moved there, at most three times and within the `redshift` bounds. The integrated spectrum keeps the FIT3D search. Without `stellar_grid_self_vel_range`, or if the grid fails, the first loop is kept.
 
 The RSP templates already have the LVM instrumental resolution, so the `nnls` and `grid` methods broaden them by σ\* only. The line mask is the one described above.
 
 | YAML key | Survey value | Role |
 | --- | --- | --- |
 | `stellar_kinematics_method` | `grid_self` | `fit3d`, `nnls`, `grid` or `grid_self` |
+| `stellar_grid_self_vel_range` | 30 km/s | `grid_self` only: half width of the v\* grid around the first-loop value; unset or `null` keeps only the FIT3D search |
+| `stellar_grid_self_sigma_range` | 30 km/s | `grid_self` only: half width of the σ\* grid; unset or `null` uses the whole `sigma` range |
 | `stellar_ratio_smooth_dw` | 5 Å | Width of the spline that matches the data/model shape in the grid, the NNLS fit and the FIT3D nonlinear fit (direct fits only); `null` keeps the FIT3D median-ratio smoothing |
 | `stellar_grid_two_pass` | `false` | `grid` only: a second pass subtracts the pass-1 model, detects emission lines in the residual, and refits masking only bad pixels and those lines |
 | `stellar_grid_detect_nsigma` | 5 | Second pass only: detection threshold in units of the residual's robust RMS over a running 21 Å window |

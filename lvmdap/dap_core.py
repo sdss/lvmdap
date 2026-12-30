@@ -8038,8 +8038,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
             rsp_mask = intervals(wl, stellar_emission_mask | bad_pixel_mask)
             if args.mask_file and os.path.isfile(args.mask_file):
                 rsp_mask = np.vstack((np.loadtxt(args.mask_file, ndmin=2), rsp_mask))
-        _, SPS = auto_rsp_elines_rnd(
-            wl, fit_flux, eflux,
+        fit3d_settings = dict(
             ssp_file=args.rsp_file,
             ssp_nl_fit_file=args.rsp_nl_file,
             config_file=args.config_file,
@@ -8082,6 +8081,47 @@ def fit_individual_rss_spectrum_or_adopt_result(
             nl_ratio_smooth_dw=(getattr(args, 'stellar_ratio_smooth_dw', None)
                                 if direct_kinematics else None),
         )
+        _, SPS = auto_rsp_elines_rnd(wl, fit_flux, eflux, **fit3d_settings)
+        # Owner 2026-12-30: grid_self outside the Local Volume. The first loop above gives each
+        # directly fitted (bright) spectrum its own template, A_V, v* and sigma*; a narrow
+        # (v*, sigma*) grid around them follows, and FIT3D is repeated with both fixed. Only
+        # with YAML stellar_grid_self_vel_range set; any failure keeps the first loop.
+        grid_self_range = getattr(args, 'stellar_grid_self_vel_range', None)
+        if (kinematics_method == 'grid_self' and grid_self_range is not None
+                and direct_kinematics and not fixed_stellar_redshift):
+            try:
+                from lvmdap.fiber_parallel import copy_stellar_fit
+                from lvmdap.stellar_grid import fit_stellar_kinematics_grid_self
+                s_low, s_high = _stellar_sigma_fallback(args.sigma)[2:]
+                grid_bad = bad_pixel_mask.copy()
+                for extra in (continuum_mask, observed_line_mask):
+                    if extra is not None:
+                        grid_bad |= extra
+                first_v, first_s = float(SPS.best_redshift) * __c__, float(SPS.best_sigma)
+                grid_kin = fit_stellar_kinematics_grid_self(
+                    wl, flux, eflux, lsf, grid_bad, SPS=SPS, w_range_nl=args.w_range_nl,
+                    vel_range=float(grid_self_range),
+                    sigma_range=getattr(args, 'stellar_grid_self_sigma_range', None),
+                    z_bounds=tuple(map(float, args.redshift[2:4])), sigma_bounds=(s_low, s_high),
+                    dw=float(getattr(args, 'stellar_ratio_smooth_dw', None) or 5.))
+                z_best, sigma_best = float(grid_kin['z']), float(grid_kin['sigma'])
+                fit3d_settings.update(
+                    input_redshift=z_best, min_redshift=z_best, max_redshift=z_best,
+                    delta_redshift=0., input_sigma=sigma_best, min_sigma=sigma_best,
+                    max_sigma=sigma_best, delta_sigma=0., strict_sigma_bounds=True,
+                    sigma_error_fallback=float(grid_kin['e_sigma']),
+                    SPS_master=copy_stellar_fit(SPS))
+                _, SPS = auto_rsp_elines_rnd(wl, fit_flux, eflux, **fit3d_settings)
+                nnls_kin, free_z_search = grid_kin, False
+                print(f"# Stellar GRID_SELF fiber {i_fib}: v={z_best*__c__:.1f}+-{grid_kin['e_z']*__c__:.1f} km/s"
+                      f"{' (edge)' if grid_kin['z_at_edge'] else ''}, "
+                      f"sigma={sigma_best:.1f}+-{grid_kin['e_sigma']:.1f} km/s"
+                      f"{' (edge)' if grid_kin['sigma_at_edge'] else ''}; "
+                      f"first loop v={first_v:.1f}, sigma={first_s:.1f}")
+            except Exception as exc:
+                message = ' '.join(str(exc).splitlines())
+                print(f'# Stellar GRID_SELF fiber {i_fib}: failed ({type(exc).__name__}: {message}); '
+                      f'first loop kept')
         if nnls_kin is not None:
             # FIT3D ran with z and sigma* fixed at the NNLS values: report the NNLS errors.
             SPS.e_redshift = float(nnls_kin['e_z'])
