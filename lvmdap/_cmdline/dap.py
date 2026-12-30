@@ -2300,6 +2300,10 @@ def _run_dap_yaml(cmd_args):
         float(args.pek_max_adjacent_distance))
     tab_fe_B, tab_fe_R, tab_fe_I = split_fe_table(tab_fe, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
     tab_PM_B, tab_PM_R, tab_PM_I = split_fe_table(tab_PM, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
+    if tab_PEK is not None:
+        # The component loop updates PEK in place: split it again, as NP and PM.
+        tab_PEK_B, tab_PEK_R, tab_PEK_I = split_fe_table(
+            tab_PEK, w_br=FIT_QUALITY_W_BR, w_ri=FIT_QUALITY_W_RI)
     if getattr(args, 'pek_flux_lower_nsigma', None) is not None:
         hdr_0['HIERARCH pek_flux_lower_nsigma'] = args.pek_flux_lower_nsigma
         hdr_0['PEKFSIG'] = args.pek_flux_sigma_definition

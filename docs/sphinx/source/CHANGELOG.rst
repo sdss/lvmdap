@@ -7,6 +7,8 @@ product. Since 2.1.3 the product-format version ``PRODVER`` is the same.
 2.1.6, σ\* limit of the Magellanic Clouds
 -----------------------------------------
 
+* The ``PEK_ELINES_*`` tables of two-component runs are written after the component loop. They held
+  the preliminary PEK values before; BEST, NP, PM and the MODEL planes were correct.
 * **New YAML entry** ``stellar_sigma_cloud: [30, 10, 0.1, 90]``. For pointings in the LMC, SMC
   and Magellanic Bridge, ``lvm-dap-yaml-set-z`` writes it to ``stellar_sigma``, and its maximum
   to ``stellar_grid_self_sigma_range``, unless they are already set. It affects only the stars:
