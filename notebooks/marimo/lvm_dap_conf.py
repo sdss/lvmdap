@@ -37,8 +37,8 @@ def _(mo):
     | 5. Emission lines | kinematics map, PEK, BEST, two components, forced fit |
     | 6. Products | tables, DAP file, MODEL file, comparison with the command |
 
-    **Example.** The Rosette nebula, exposure 6109, from the SDSS Data Release 20
-    ([DRP 1.2.0](https://dr20.sdss.org/sas/dr20/spectro/lvm/redux/1.2.0/0011XX/11111/60222/)). The frame was binned in
+    **Example.** The Rosette nebula, exposure 30873, from the SDSS Data Release 20
+    ([DRP 1.2.0](https://dr20.sdss.org/sas/dr20/spectro/lvm/redux/1.2.0/1041XX/1041904/60653/)). The frame was binned in
     hexagonal apertures of up to 37 fibers with `lvm-dap-bin-frame`, and it is included in `_examples/rosette`. The run
     takes about four minutes with eight processes. For the analysis of the Rosette with the LVM see
     [Villa-Durango et al. 2025](https://doi.org/10.1093/mnras/staf1530).
@@ -48,7 +48,7 @@ def _(mo):
     * Sánchez et al. 2025, AJ, 169, 52: [the LVM-DAP, version 1](https://doi.org/10.3847/1538-3881/ad93bb). Paper I below.
     * Lacerda et al. 2022: [pyFIT3D and pyPipe3D](https://arxiv.org/abs/2202.08027), the code of the FIT3D fits.
     * Drory et al. 2024: [the Local Volume Mapper](https://arxiv.org/abs/2405.01637).
-    * Sánchez 2026: [stellar templates based on DESI](https://doi.org/10.5281/zenodo.24582771).
+    * Sánchez 2026: [stellar templates based on DESI, version 57](https://doi.org/10.5281/zenodo.25768488).
     * Documentation: `docs/sphinx/source/PipelineWorkflow.rst`, `DapConf.rst`, `YAMLConfig.rst` and `Products.rst`.
     """)
 
@@ -100,8 +100,9 @@ def _(mo):
 
     * the paths;
     * the stellar templates: the repository includes the libraries of 36 (`rsp-file`, for the decomposition) and 4 spectra
-      (`rsp-nl-file`, for the velocity, dispersion and dust). **The survey uses 342 and 36**
-      ([Zenodo](https://doi.org/10.5281/zenodo.24582771)). Use those for science;
+      (`rsp-nl-file`, for the velocity, dispersion and dust). They are the version 57 of the DESI
+      templates. For science use the library of 342 of the [same record](https://doi.org/10.5281/zenodo.25768488). The survey run of 2.1.6 used
+      the version 48, with [342 and 36 templates](https://doi.org/10.5281/zenodo.24582771);
     * the Gaia catalog, which is read from `_examples/rosette/gaia_cache`, so no internet connection is needed;
     * `random_seed`, to obtain always the same Monte Carlo errors.
 
@@ -134,7 +135,7 @@ def _(mo):
     The next cell defines the arguments of the command. It is equivalent to write in the terminal
 
     ```sh
-    lvm-dap-conf lvmSFrame-bin-00006109.fits.gz rosette-notebook fit.yaml --output-profile compact --fiber-workers 8
+    lvm-dap-conf lvmSFrame-bin-00030873.fits.gz rosette-notebook fit.yaml --output-profile compact --fiber-workers 8
     ```
 
     and it loads the names of the module `lvmdap/_cmdline/dap.py`, which the stages need.
@@ -633,7 +634,7 @@ def _(dap_gas_seeds, mo, run_stage, stages):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    **Figure 7.** The spectrum with the brightest H$\alpha$ (top) and a faint one (bottom): data, stellar model, and gas spectrum used to
+    **Figure 7.** The spectrum with the brightest H$\alpha$ (top) and one with a faint H$\alpha$ (bottom): data, stellar model, and gas spectrum used to
     measure the lines. The first planes of `output_model` are the data (0), the stellar model (1) and the joint model (2).
     """)
 
@@ -643,7 +644,7 @@ def _(dap_full_fit, nb, np, plt):
     def _cell(output_model, tab_PT, tab_fe, wl__w):
         order = np.argsort(np.ma.filled(tab_fe['flux_Halpha_6562.85'], np.nan))
         fig, axes = plt.subplots(2, 1, figsize=(20, 12), sharex=True)
-        for ax, row, text in zip(axes, (order[np.isfinite(np.ma.filled(tab_fe['flux_Halpha_6562.85'], np.nan)[order])][-1], order[1]), ('Brightest', 'Faint')):
+        for ax, row, text in zip(axes, (order[np.isfinite(np.ma.filled(tab_fe['flux_Halpha_6562.85'], np.nan)[order])][-1], order[1]), ('Brightest in H$\\alpha$', 'Faint in H$\\alpha$')):
             data, stars = output_model[0, row], output_model[1, row]
             ax.plot(wl__w, data, color='black', lw=1, label='Data')
             ax.plot(wl__w, stars, color=nb.CORAL, lw=3, label='Stellar model')
@@ -818,8 +819,9 @@ def _(mo):
     ### 6.1 Final tables and averages
 
     When the lines of a blended group have fluxes of opposite sign that cancel each other, the group is replaced by the flux in an
-    aperture. Then, the tables are divided in the B, R and I arms (a FITS table has a limit of 999 columns), and the averages of
-    the field are calculated.
+    aperture. The masked pixels are filled with the profile of the line. If less than 10% of it is visible, the value is NaN. The columns `degen` contain a flag for these
+    cases. Then, the tables are divided in the B, R and I arms, and in chunks of up to 999 columns (the limit of a FITS table), and the averages of the
+    field are calculated.
     """)
 
 
@@ -836,9 +838,9 @@ def _(mo):
     **Figure 10.** Methods selected by BEST. Left: number of measurements of each method, for the lines of the whole catalog.
     Right: the [N II]/H$\alpha$ and [O III]/H$\beta$ ratios of the spectra, not corrected by dust.
 
-    **One aperture has a wrong [O III]/H$\beta$ ratio.** Its four central pixels of H$\beta$ are masked by the DRP. The three methods give then very
-    different fluxes, as shown below the figure, and the $\chi^2$ in the remaining pixels does not select the correct one. For any line with an odd value,
-    compare the methods and look at the mask of the MODEL file.
+    **The highest [O III]/H$\beta$ ratios should be inspected.** Below the figure we print the H$\beta$ fluxes of the aperture with the highest one, and the
+    number of masked pixels in the center of the line. When they are masked, the methods extrapolate the flux from the wings, and their
+    differences are a better estimate of the uncertainty than the formal errors. `degen` is 3 or 4 when the mask affects a degenerate blend.
     """)
 
 
@@ -864,7 +866,7 @@ def _(Counter, dap_final_tables, nb, np, plt):
         core = abs(wl__w - 4861.36 * (1 + z_gas)) < 1.5
         print(f"Aperture {tab_PT['id'][odd]}: {np.count_nonzero(bad_pixels[odd, core])} of {np.count_nonzero(core)} pixels masked in the center of Hbeta")
         print(f"  Hbeta flux: NP {tab_fe['flux_Hbeta_4861.36'][odd]:.0f}, PM {tab_PM['flux_Hbeta_4861.36_pm'][odd]:.0f}, "
-              f"PEK {tab_PEK['flux_Hbeta_4861.36_pek'][odd]:.0f}, BEST {tab_best['flux_Hbeta_4861.36_best'][odd]:.0f}")
+              f"PEK {tab_PEK['flux_Hbeta_4861.36_pek'][odd]:.0f}, BEST {tab_best['flux_Hbeta_4861.36_best'][odd]:.0f}, degen {tab_best['degen_Hbeta_4861.36_best'][odd]}")
 
     _cell(*(dap_final_tables[name] for name in ['bad_pixels', 'tab_PEK', 'tab_PM', 'tab_PT', 'tab_best', 'tab_fe', 'wl__w', 'z_gas']))
     plt.gcf()

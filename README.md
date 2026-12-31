@@ -15,6 +15,7 @@ LVM-DAP analyzes spectra from the SDSS-V Local Volume Mapper. It fits the integr
 - Stellar kinematics method (`stellar_kinematics_method`): `fit3d`, `nnls`, `grid` or `grid_self`. The survey configuration uses `grid_self`: after the FIT3D search, v\* and σ\* of each bright spectrum are measured on a narrow 2D grid with its own template; the Local Volume refit uses a wide grid with the brightest spectrum's template (see [Stellar kinematics method](#stellar-kinematics-method)).
 - The RSP templates are not convolved with the instrumental LSF in the NNLS and grid methods: they already have the LVM resolution.
 - Gaia foreground matching on binned frames uses the size of each aperture: an equal-area radius of 17.65″ × √`nmember` instead of one native fiber at the bin centre. The same radius is used by the Gaia star cleaning.
+- BEST in degenerate blends (two blended lines with fluxes of opposite signs): the masked pixels within the line are filled with its Gaussian profile, scaled to the unmasked pixels. If less than 10% of the profile is not masked (`best_degenerate_min_visible: 0.1`), the group is not measured. The `degen_<line>_best` columns record these cases.
 - Local Volume refit: the spectrum of a Milky Way star is the first-pass stellar model of its fiber minus that of its star-free neighbours (at least 3). Only stars above 10% of the flux are subtracted (`lv_star_min_gaia_frac: 0.1`). The stellar template fit can be selected instead (`lv_star_cleaning_method: template`), or used only where the neighbours have a bad first-pass fit (`lv_star_guess_chi2_factor`, off by default). The Magellanic Cloud cleaning still fits a stellar template.
 
 [Reconstruction and fitting details](docs/reconstruction-and-fitting.md)
@@ -304,7 +305,7 @@ the selected estimator's measurements and its existing common-pixel scoring.
 - `LABEL.model.fits` contains the observed spectra and model components. Inspect the plane metadata before indexing the arrays.
 - `m_LABEL.dap.fits` contains integrated products. `avg_LABEL.dap.fits` contains averaged-fiber products from full runs. Each can have a companion model product.
 - `lvm-dap-yaml-edit` edits configuration keys and can create missing keys with `--create-missing`. Example: `lvm-dap-yaml-edit --create-missing fit.yaml fit-gzip.yaml --gzip=true`.
-- `lvm-dap-gen-out-mod` writes `LABEL.output.fits.gz`. `lvm-dap-sim` generates simulated spectra.
+- `lvm-dap-gen-out-mod` and `lvm-dap-sim` have not been adapted to the products of 2.1.6 and currently stop with an error: the first does not read the column names with the component suffix (`_C01`), and the second requests an argument that it does not define. Use the notebooks `lvm-dap-gen-out-mod` and `sim_spec_rsp` instead.
 - `lvm-dap-clean-st-mw DAP_FILE CONFIG_YAML OUTPUT_DIR --catalog-cache CSV` (since 2.1.5) is the Local Volume tool: it removes the Milky Way emission lines and foreground stars from a first-pass analysis and refits the galaxy (see below). `lvm-dap-run` calls it automatically.
 - `lvm-dap-info-yaml DAP_FILE OUT.yaml` writes the configuration recorded in `INFO`, which reproduces the run (with the optional YAML key `random_seed`).
 - The scripts in `cmdline_tools/` are installed in the active environment's `bin/` with their original file names. They include `LVMview_DAP_model.py` for model spectra and `LVMcompare_two_DAP_files.py` for product comparisons. Run each script with `--help` for usage.
@@ -348,6 +349,38 @@ The compact DAP and MODEL files go into `knox/run_216_bin/00004297/`. The runner
 `lvm-dap-run` defaults to one worker. Use `--fiber-workers N` to fit fibers in N processes. The Local Volume tools need `astroquery`.
 
 Other 2.1.5 changes: NumPy 2 support; NP Monte Carlo errors only for the delivered measurements (formula errors in the first pass); products of 2.1.3 and later read by `read_DAP_file`; the code commit recorded in `DAP_SHA`; a sky-line list derived from v1.4.0-alpha sky spectra (`_legacy/emission_lines_sky.LVM`); the region file `_legacy/gas_regions.yaml`.
+
+## Notebooks
+
+The directory [`notebooks/`](notebooks/) contains nine notebooks for version 2.1.6, each one in two versions: Jupyter (`NAME.ipynb`, with the results) and [marimo](https://marimo.io) (`marimo/NAME.py`).
+
+| Notebook | Content |
+| --- | --- |
+| [`lvm-dap-conf`](notebooks/lvm-dap-conf.ipynb) | The complete procedure of the DAP, step by step, with the plots of each stage |
+| [`lvm-dap-gen-out-mod`](notebooks/lvm-dap-gen-out-mod.ipynb) | Model spectra from the tables, compared with the MODEL file |
+| [`datamodel_DAP`](notebooks/datamodel_DAP.ipynb) | Extensions, columns, units and keywords of the products |
+| [`plot_DAP_maps`](notebooks/plot_DAP_maps.ipynb) | Maps of the emission lines, kinematics and line ratios |
+| [`plot_fitting_output_spectra`](notebooks/plot_fitting_output_spectra.ipynb) | Observed spectra, models and residuals |
+| [`LVMview`](notebooks/LVMview.ipynb) | Interactive viewer of a frame and its products |
+| [`DAP_cube`](notebooks/DAP_cube.ipynb) | Reconstruction of a cube, its analysis and maps |
+| [`Plot_PDF_from_DAP`](notebooks/Plot_PDF_from_DAP.ipynb) | Distribution of the stellar parameters from the coefficients of the templates |
+| [`sim_spec_rsp`](notebooks/sim_spec_rsp.ipynb) | Simulated spectra: input and recovered parameters |
+
+They run with the files in [`_examples/rosette/`](_examples/rosette/): a binned frame and a cube of the public DR20 exposure 30873 (Rosette nebula), and their products. No other data are needed.
+
+```sh
+pip install jupyterlab ipywidgets marimo      # in the environment of the DAP
+jupyter lab notebooks/lvm-dap-conf.ipynb
+marimo edit notebooks/marimo/lvm_dap_conf.py
+```
+
+Tests: all the notebooks, in both versions, were executed from beginning to end without errors with the example data. `lvm-dap-conf` compares its tables with those written by the command `lvm-dap-conf` for the same input: none of the 15211 columns compared differs by more than one part in a million. `tests/test_notebooks.py` checks that the notebooks correspond to their sources and that the stages of `lvm-dap-conf` contain the current code of the script:
+
+```sh
+python -m unittest discover -s tests -p test_notebooks.py
+```
+
+The two notebooks with the suffix `_v1.1.0` reproduce the algorithm of that version and are kept as a record. [`notebooks/README.md`](notebooks/README.md) explains how to modify the notebooks.
 
 ## References
 

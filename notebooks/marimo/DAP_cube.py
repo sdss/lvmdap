@@ -25,8 +25,8 @@ def _(mo):
     4. draw the maps, and
     5. test the conservation of the flux of Hα, by comparing the cube with the binned frame.
 
-    **Example.** The Rosette nebula, exposure 6109, from the [SDSS Data Release 20](https://www.sdss.org/dr20/). To keep it
-    small, the cube of the repository (`_examples/rosette/lvmCube-00006109.fits.gz`) has very large spaxels of 240 arcsec.
+    **Example.** The Rosette nebula, exposure 30873, from the [SDSS Data Release 20](https://www.sdss.org/dr20/). To keep it
+    small, the cube of the repository (`_examples/rosette/lvmCube-00030873.fits.gz`) has very large spaxels of 240 arcsec.
     For a scientific analysis use the default size, 17.65 arcsec for a single exposure, or 35.3 arcsec, the diameter
     of a fiber, to have fewer spectra. For the analysis of the Rosette with the LVM see
     [Villa-Durango et al. 2025, MNRAS, 543, 1196](https://doi.org/10.1093/mnras/staf1530).
@@ -82,7 +82,7 @@ def _(mo):
     The command is
 
     ```
-    lvm-dap-3dcube-gen lvmSFrame-00006109.fits --output lvmCube-00006109.fits --spaxel-size 240 --fiber-workers 4
+    lvm-dap-3dcube-gen lvmSFrame-00030873.fits --output lvmCube-00030873.fits --spaxel-size 240 --fiber-workers 4
     ```
 
     It accepts several frames, to make a mosaic. Without `--spaxel-size` it uses half of the distance between fibers, with
@@ -105,7 +105,7 @@ def _(mo):
       default size all of them do.
 
     The original frame is not in the repository, because of its size. If the file
-    [`lvmSFrame-00006109.fits`](https://dr20.sdss.org/sas/dr20/spectro/lvm/redux/1.2.0/0011XX/11111/60222/lvmSFrame-00006109.fits)
+    [`lvmSFrame-00030873.fits`](https://dr20.sdss.org/sas/dr20/spectro/lvm/redux/1.2.0/1041XX/1041904/60653/lvmSFrame-00030873.fits)
     (DR20, DRP 1.2.0) is in the directory `nb.OUTPUT`, the next cell creates the cube. If not, it uses that of the repository.
     """)
 
@@ -138,7 +138,7 @@ def _(nb):
             return output
 
 
-        cube_file = make_cube(nb.OUTPUT / 'lvmSFrame-00006109.fits', nb.OUTPUT / 'lvmCube-00006109.fits')
+        cube_file = make_cube(nb.OUTPUT / 'lvmSFrame-00030873.fits', nb.OUTPUT / 'lvmCube-00030873.fits')
         return cube_file
 
     cube_file = _cell()
@@ -260,9 +260,9 @@ def _(mo):
     (one row for each spaxel with data), fits them, and finally converts the tables into maps. The commands are:
 
     ```
-    lvm-dap-yaml-set-z lvmCube-00006109.fits.gz _legacy/gaia_rv_map.fits generic.yaml fit.yaml --nsigma 1 \
+    lvm-dap-yaml-set-z lvmCube-00030873.fits.gz _legacy/gaia_rv_map.fits generic.yaml fit.yaml --nsigma 1 \
         --sigma-floor 1000 --gas-regions _legacy/gas_regions.yaml --create-missing --hvcor 0
-    lvm-dap-conf lvmCube-00006109.fits.gz rosette-cube fit.yaml --in-cube --output-profile compact --fiber-workers 8
+    lvm-dap-conf lvmCube-00030873.fits.gz rosette-cube fit.yaml --in-cube --output-profile compact --fiber-workers 8
     ```
 
     The first one writes the ranges of velocity of the stars and of the gas in the configuration, with the survey options.

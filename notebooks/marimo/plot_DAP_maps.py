@@ -21,7 +21,7 @@ def _(mo):
     second kinematic component and the stellar population. It replaces the notebooks `plot_DAP_RGB`, `plot_DAP_tests` and
     `plot_DAP_ORION`, which used the names of the columns of version 1.
 
-    **Example.** The Rosette nebula, exposure 6109, from the
+    **Example.** The Rosette nebula, exposure 30873, from the
     [SDSS Data Release 20](https://www.sdss.org/dr20/). The frame was binned in hexagonal apertures of up to 37 fibers.
     The products are included in `_examples/rosette/products`, so it is not needed to run the DAP before. For a scientific
     analysis of the Rosette with the LVM see [Villa-Durango et al. 2025, MNRAS, 543, 1196](https://doi.org/10.1093/mnras/staf1530).
@@ -198,9 +198,9 @@ def _(mo):
     indicates that one of the methods does not separate them well.
 
     A large difference between the methods is also the signature of a line with masked samples. In some apertures of this frame
-    the peak of H$\beta$ is masked. Then the flux is an extrapolation from the wings, and the BEST value may be wrong by a
-    large factor. The number of spectra with a
-    difference above 20% between PEK and BEST is printed for each line.
+    the peak of H$\beta$ is masked. Then, all the methods extrapolate the flux from the wings, and they differ by tens of per cent. The
+    columns `degen_<line>_best_C01` show the blended lines affected by the mask: 3 if part of the flux was filled with the profile of the line, and
+    4 if a degenerate blend could not be measured (`docs/sphinx/source/Products.rst`).
     """)
 
 

@@ -34,7 +34,7 @@ def _(mo):
     As the templates are normalized at 5500 Å, **the distribution is weighted by the light at this wavelength**, and not by
     the number of stars or by their mass. The method is described in Sánchez et al. (2025).
 
-    **Example.** The Rosette nebula, exposure 6109, from the [SDSS Data Release 20](https://www.sdss.org/dr20/), binned in
+    **Example.** The Rosette nebula, exposure 30873, from the [SDSS Data Release 20](https://www.sdss.org/dr20/), binned in
     apertures of up to 37 fibers. It is analyzed with a small library of 36 DESI templates (`_rsp/rsp-36.fits`). The survey
     products use 342.
 
@@ -42,7 +42,7 @@ def _(mo):
 
     * Sánchez et al. 2025, AJ, 169, 52: [the LVM-DAP, version 1, and the RSP method](https://doi.org/10.3847/1538-3881/ad93bb).
     * Lacerda et al. 2022: [pyFIT3D and pyPipe3D](https://arxiv.org/abs/2202.08027), the code of the fits.
-    * Sánchez 2026: [stellar templates based on DESI](https://doi.org/10.5281/zenodo.24582771).
+    * Sánchez 2026: [stellar templates based on DESI, version 57](https://doi.org/10.5281/zenodo.25768488).
     * Koposov et al. 2025: [the DESI DR1 stellar catalog](https://arxiv.org/abs/2505.14787), parameters of the stars.
     * Drory et al. 2024: [the Local Volume Mapper](https://arxiv.org/abs/2405.01637).
     """)

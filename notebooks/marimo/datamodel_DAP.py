@@ -21,7 +21,7 @@ def _(mo):
     current code writes and not to a list written by hand. The last cell writes the same content in one HTML file. It
     replaces `datamodel/datamodel_DAP_html.ipynb`, which describes the products of version 1.
 
-    **Example.** The Rosette nebula, exposure 6109, from the [SDSS Data Release 20](https://www.sdss.org/dr20/), binned in
+    **Example.** The Rosette nebula, exposure 30873, from the [SDSS Data Release 20](https://www.sdss.org/dr20/), binned in
     hexagonal apertures of up to 37 fibers and analyzed with the survey configuration and two kinematic components. The
     products are included in `_examples/rosette/products`.
 
@@ -214,7 +214,7 @@ def _(mo):
     kinematic component. The tables NP and PEK of `C02` contain only the spectra in which it is detected, so they have fewer
     rows. `BEST` of `C02` contains all of them: where it is not detected, the strong lines have the forced fluxes.
 
-    All the tables with one row for each spectrum contain the column `id` = `EXPOSURE.FIBERID`, e.g. `6109.3`. It should be
+    All the tables with one row for each spectrum contain the column `id` = `EXPOSURE.FIBERID`, e.g. `30873.3`. It should be
     used to join the tables. `lvmdap.dap_tools.read_DAP_file(file)` does it, and returns one table with all the columns.
     """)
 

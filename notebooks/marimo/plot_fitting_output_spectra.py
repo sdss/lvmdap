@@ -21,7 +21,7 @@ def _(mo):
     from the tables, and how to evaluate the quality of the fits. It replaces the notebooks `plot_fitting_output_spectra` and
     `plot_fitting_output_spectra_LVM-ART`, which used the `output.fits` files of version 1.
 
-    **Example.** The Rosette nebula, exposure 6109, from the [SDSS Data Release 20](https://www.sdss.org/dr20/), binned in
+    **Example.** The Rosette nebula, exposure 30873, from the [SDSS Data Release 20](https://www.sdss.org/dr20/), binned in
     hexagonal apertures of up to 37 fibers. The products are included in `_examples/rosette/products`. For a scientific
     analysis of this nebula with the LVM see
     [Villa-Durango et al. 2025, MNRAS, 543, 1196](https://doi.org/10.1093/mnras/staf1530).
@@ -92,8 +92,8 @@ def _(mo):
     multiplies the fluxes by 10$^{16}$, and then they are in units of 10$^{-16}$ erg s$^{-1}$ cm$^{-2}$ Å$^{-1}$ per aperture,
     as in the tables. The row *i* of each plane is the row *i* of the extension `PT` of the DAP file.
 
-    **Order of the rows.** The table of `read_DAP_file` has a different order: its rows are sorted by `id` as a text (6109.1,
-    6109.10, 6109.11...). The function `read_in_order` returns them to the order of `PT`. This step is needed in any
+    **Order of the rows.** The table of `read_DAP_file` has a different order: its rows are sorted by `id` as a text (30873.1,
+    30873.10, 30873.11...). The function `read_in_order` returns them to the order of `PT`. This step is needed in any
     comparison of the tables with the MODEL file.
 
     The function `complete_model` adds the stellar model and the two gas components. It does not include the forced one, which
@@ -110,7 +110,7 @@ def _(nb, np):
         def read_in_order(path):
             """Read a DAP product with its rows in the order of the extension PT.
 
-            ``read_DAP_file`` joins the extensions and sorts the rows by ``id`` as a text (6109.1, 6109.10, 6109.11, ...). The
+            ``read_DAP_file`` joins the extensions and sorts the rows by ``id`` as a text (30873.1, 30873.10, 30873.11, ...). The
             planes of the MODEL file have the order of PT. Without this step the models would be compared with other spectra.
 
             Parameters

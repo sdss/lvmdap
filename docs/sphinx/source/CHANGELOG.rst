@@ -36,6 +36,8 @@ product. Since 2.1.3 the product-format version ``PRODVER`` is the same.
   ``README.231115.md``, the old scripts ``dap.231118.py``, ``dap.231124.py``, ``dap.back.py``, ``dap_joshua.py`` and
   ``mwm_dap.231025.py``, and ``pek_tools_PM_dependent.py``. The commands of version 1.2.0 (``lvm-dap-outdate`` and
   ``lvm-dap-conf-v120``) and the files they need are kept.
+* All the notebooks were executed from beginning to end without errors with the example data. The tables of ``lvm-dap-conf``
+  agree with those of the command within one part in a million (15211 columns).
 * These changes do not modify the results.
 
 2.1.6, σ\* limit of the Magellanic Clouds

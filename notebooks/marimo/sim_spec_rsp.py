@@ -31,7 +31,7 @@ def _(mo):
     $\sigma_j^2 = \sigma_{LSF}^2 + (\lambda_j\,\sigma_{gas}/c)^2$. The noise $\epsilon$ is Gaussian, with the errors of the real
     frame.
 
-    **Example.** The errors, the resolution, the masks and the positions are those of the Rosette nebula, exposure 6109, from
+    **Example.** The errors, the resolution, the masks and the positions are those of the Rosette nebula, exposure 30873, from
     the [SDSS Data Release 20](https://www.sdss.org/dr20/), binned in 49 apertures. The fluxes of the emission lines
     are those measured in the same spectra.
 
@@ -39,7 +39,7 @@ def _(mo):
 
     * Sánchez et al. 2025, AJ, 169, 52: [the LVM-DAP, version 1, with its simulations](https://doi.org/10.3847/1538-3881/ad93bb).
     * Lacerda et al. 2022: [pyFIT3D and pyPipe3D](https://arxiv.org/abs/2202.08027).
-    * Sánchez 2026: [stellar templates based on DESI](https://doi.org/10.5281/zenodo.24582771).
+    * Sánchez 2026: [stellar templates based on DESI, version 57](https://doi.org/10.5281/zenodo.25768488).
     * Koposov et al. 2025: [the DESI DR1 stellar catalog](https://arxiv.org/abs/2505.14787).
     * Drory et al. 2024: [the Local Volume Mapper](https://arxiv.org/abs/2405.01637).
     * Cardelli et al. 1989: [extinction curve](https://doi.org/10.1086/167900).
@@ -84,7 +84,7 @@ def _(mo):
         from lvmdap.pyFIT3D.modelling.dust import spec_apply_dust
 
         nb.set_style()
-        N_FIT, N_STARS, SEED = 25, 10, 6109
+        N_FIT, N_STARS, SEED = 25, 10, 30873
         label = f'simulation-{N_FIT}-{N_STARS}'
         folder = nb.OUTPUT / 'simulation'
         folder.mkdir(parents=True, exist_ok=True)
