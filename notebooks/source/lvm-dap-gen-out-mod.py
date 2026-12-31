@@ -33,11 +33,11 @@
 # %% [markdown]
 # ## 1. Products of the example
 #
-# We use the products of the Rosette nebula in `_examples/rosette/products`: 49 hexagonal apertures of exposure 6109. The
+# We use the products of the Rosette nebula in `_examples/rosette/products`: 49 hexagonal apertures of exposure 30873. The
 # function `read_DAP_file` joins all the tables in one, with one row for each spectrum. It adds `_C01` or `_C02`, the number
 # of the kinematic component, to the names of the lines, and `_st` to those of the stellar population.
 #
-# **The rows of this table are sorted by the text of `id`** (6109.1, 6109.10, 6109.11...), and the MODEL file has the order of
+# **The rows of this table are sorted by the text of `id`** (30873.1, 30873.10, 30873.11...), and the MODEL file has the order of
 # the input frame. Then, before any comparison, we must sort the table as the extension `PT`.
 
 # %%

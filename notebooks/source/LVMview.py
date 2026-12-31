@@ -15,7 +15,7 @@
 # `cmdline_tools/LVMview_DAP_model.py` and `cmdline_tools/LVMview_DAP_cube.py` (`docs/sphinx/source/CLI.rst`). For the public
 # products of the Data Release 20 there is also the web page [LVMvis](https://dr20.sdss.org/lvmvis/).
 #
-# **Example.** The Rosette nebula, exposure 6109, from the [SDSS Data Release 20](https://www.sdss.org/dr20/), binned in
+# **Example.** The Rosette nebula, exposure 30873, from the [SDSS Data Release 20](https://www.sdss.org/dr20/), binned in
 # hexagonal apertures of up to 37 fibers (`_examples/rosette`). See
 # [Villa-Durango et al. 2025, MNRAS, 543, 1196](https://doi.org/10.1093/mnras/staf1530) for the analysis of this nebula.
 #
@@ -177,7 +177,7 @@ _ = frame_view(brightest)
 # ## 4. View of the DAP products
 #
 # The DAP file is read as one table (`nb.read_table`) and the MODEL file as a dictionary of planes (`nb.read_model`). The
-# table is sorted by `id` as a text (6109.1, 6109.10, 6109.11...), and `read_in_order` returns it to the order of the extension
+# table is sorted by `id` as a text (30873.1, 30873.10, 30873.11...), and `read_in_order` returns it to the order of the extension
 # `PT`, which is the one of the planes and of the good science fibers of the frame. The planes used here are `org_spec` (observed), `model_spec` (stars), `gas_model_best_C01` and
 # `gas_model_best_C02` (gas).
 #
@@ -195,7 +195,7 @@ _ = frame_view(brightest)
 def read_in_order(path):
     """Read a DAP product with its rows in the order of the extension PT.
 
-    ``read_DAP_file`` joins the extensions and sorts the rows by ``id`` as a text (6109.1, 6109.10, 6109.11, ...). The
+    ``read_DAP_file`` joins the extensions and sorts the rows by ``id`` as a text (30873.1, 30873.10, 30873.11, ...). The
     planes of the MODEL file have the order of PT. Without this step the models would be compared with other spectra.
 
     Parameters

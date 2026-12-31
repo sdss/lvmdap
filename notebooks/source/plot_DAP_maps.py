@@ -6,7 +6,7 @@
 # second kinematic component and the stellar population. It replaces the notebooks `plot_DAP_RGB`, `plot_DAP_tests` and
 # `plot_DAP_ORION`, which used the names of the columns of version 1.
 #
-# **Example.** The Rosette nebula, exposure 6109, from the
+# **Example.** The Rosette nebula, exposure 30873, from the
 # [SDSS Data Release 20](https://www.sdss.org/dr20/). The frame was binned in hexagonal apertures of up to 37 fibers.
 # The products are included in `_examples/rosette/products`, so it is not needed to run the DAP before. For a scientific
 # analysis of the Rosette with the LVM see [Villa-Durango et al. 2025, MNRAS, 543, 1196](https://doi.org/10.1093/mnras/staf1530).

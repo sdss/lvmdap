@@ -19,7 +19,7 @@
 # As the templates are normalized at 5500 Å, **the distribution is weighted by the light at this wavelength**, and not by
 # the number of stars or by their mass. The method is described in Sánchez et al. (2025).
 #
-# **Example.** The Rosette nebula, exposure 6109, from the [SDSS Data Release 20](https://www.sdss.org/dr20/), binned in
+# **Example.** The Rosette nebula, exposure 30873, from the [SDSS Data Release 20](https://www.sdss.org/dr20/), binned in
 # apertures of up to 37 fibers. It is analyzed with a small library of 36 DESI templates (`_rsp/rsp-36.fits`). The survey
 # products use 342.
 #

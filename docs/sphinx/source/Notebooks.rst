@@ -3,7 +3,7 @@ Notebooks
 
 The directory ``notebooks/`` contains one notebook for each task, in two versions: Jupyter (``NAME.ipynb``, with the
 results) and marimo (``marimo/NAME.py``). They run with the files in ``_examples/rosette``: a binned frame, a cube and
-their products, from the DR20 exposure 6109 of the Rosette nebula.
+their products, from the DR20 exposure 30873 of the Rosette nebula.
 
 ``lvm-dap-conf``
     The complete procedure of the DAP. The main function of ``lvm-dap-conf`` is divided into 20 stages, and each cell runs

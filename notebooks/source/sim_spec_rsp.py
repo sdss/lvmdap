@@ -16,7 +16,7 @@
 # $\sigma_j^2 = \sigma_{LSF}^2 + (\lambda_j\,\sigma_{gas}/c)^2$. The noise $\epsilon$ is Gaussian, with the errors of the real
 # frame.
 #
-# **Example.** The errors, the resolution, the masks and the positions are those of the Rosette nebula, exposure 6109, from
+# **Example.** The errors, the resolution, the masks and the positions are those of the Rosette nebula, exposure 30873, from
 # the [SDSS Data Release 20](https://www.sdss.org/dr20/), binned in 49 apertures. The fluxes of the emission lines
 # are those measured in the same spectra.
 #
@@ -60,7 +60,7 @@ import lvmdap.dap_tools
 from lvmdap.pyFIT3D.modelling.dust import spec_apply_dust
 
 nb.set_style()
-N_FIT, N_STARS, SEED = 25, 10, 6109
+N_FIT, N_STARS, SEED = 25, 10, 30873
 label = f'simulation-{N_FIT}-{N_STARS}'
 folder = nb.OUTPUT / 'simulation'
 folder.mkdir(parents=True, exist_ok=True)

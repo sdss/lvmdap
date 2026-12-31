@@ -22,8 +22,8 @@
 # | 5. Emission lines | kinematics map, PEK, BEST, two components, forced fit |
 # | 6. Products | tables, DAP file, MODEL file, comparison with the command |
 #
-# **Example.** The Rosette nebula, exposure 6109, from the SDSS Data Release 20
-# ([DRP 1.2.0](https://dr20.sdss.org/sas/dr20/spectro/lvm/redux/1.2.0/0011XX/11111/60222/)). The frame was binned in
+# **Example.** The Rosette nebula, exposure 30873, from the SDSS Data Release 20
+# ([DRP 1.2.0](https://dr20.sdss.org/sas/dr20/spectro/lvm/redux/1.2.0/1041XX/1041904/60653/)). The frame was binned in
 # hexagonal apertures of up to 37 fibers with `lvm-dap-bin-frame`, and it is included in `_examples/rosette`. The run
 # takes about four minutes with eight processes. For the analysis of the Rosette with the LVM see
 # [Villa-Durango et al. 2025](https://doi.org/10.1093/mnras/staf1530).
@@ -93,7 +93,7 @@ print(nb.set_velocity_prior(nb.FRAME, generic_yaml, fit_yaml))
 # The next cell defines the arguments of the command. It is equivalent to write in the terminal
 #
 # ```sh
-# lvm-dap-conf lvmSFrame-bin-00006109.fits.gz rosette-notebook fit.yaml --output-profile compact --fiber-workers 8
+# lvm-dap-conf lvmSFrame-bin-00030873.fits.gz rosette-notebook fit.yaml --output-profile compact --fiber-workers 8
 # ```
 #
 # and it loads the names of the module `lvmdap/_cmdline/dap.py`, which the stages need.

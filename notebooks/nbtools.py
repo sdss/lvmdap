@@ -27,8 +27,8 @@ if sys.path[0] != str(REPO):             # the notebooks use the code of this ch
     sys.path.insert(0, str(REPO))
 LEGACY = REPO / '_legacy'
 EXAMPLE = REPO / '_examples' / 'rosette'
-FRAME = EXAMPLE / 'lvmSFrame-bin-00006109.fits.gz'
-CUBE = EXAMPLE / 'lvmCube-00006109.fits.gz'
+FRAME = EXAMPLE / 'lvmSFrame-bin-00030873.fits.gz'
+CUBE = EXAMPLE / 'lvmCube-00030873.fits.gz'
 PRODUCTS = EXAMPLE / 'products'
 RSP, RSP_NL = REPO / '_rsp' / 'rsp-36.fits', REPO / '_rsp' / 'rsp-4.fits'
 OUTPUT = Path(os.environ.get('LVMDAP_NB_OUTPUT', HERE / 'output'))
@@ -103,7 +103,7 @@ def write_config(path, **changes):
     config = yaml.safe_load((LEGACY / 'lvm-dap_SN5_general_2.1.6.yaml').read_text())
     config.update({'output_path': str(OUTPUT), 'lvmdap_dir': str(REPO), 'rsp-file': str(RSP),
                    'rsp-nl-file': str(RSP_NL), 'gaia_cache_dir': str(EXAMPLE / 'gaia_cache'),
-                   'gaia_offline': True, 'do_plots': 0, 'random_seed': 6109})
+                   'gaia_offline': True, 'do_plots': 0, 'random_seed': 30873})
     config.update(changes)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -220,7 +220,7 @@ def dap_namespace(command):
 def read_table(path):
     """Read a DAP product as one table, one row per spectrum, with ``lvmdap.dap_tools.read_DAP_file``.
 
-    That function sorts the rows by the text of ``id`` (6109.1, 6109.10, ...). Here they are returned in the order of the
+    That function sorts the rows by the text of ``id`` (30873.1, 30873.10, ...). Here they are returned in the order of the
     ``PT`` extension, which is also that of the MODEL file.
     """
     from lvmdap.dap_tools import read_DAP_file
