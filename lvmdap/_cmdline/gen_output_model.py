@@ -3,7 +3,8 @@
 """Generate spectral MODEL products from fitted DAP results.
 
 The script reads measurements and template weights and reconstructs model spectra on
-the input wavelength grid.
+the input wavelength grid. The products of version 2.1.3 or later give a file with the format
+of the MODEL file (``rebuild_model``), and the older ones that of version 1 (``_main_v1``).
 """
 
 import sys, os
@@ -143,11 +144,230 @@ def _no_traceback(type, value, traceback):
 
 
 
+def is_current_product(dap_file):
+  """Return True if the product has the column and extension names of version 2.1.3 or later."""
+  with fits.open(dap_file) as hdus:
+    return any(re.fullmatch(r'BEST_ELINES_[BRI]_\d+_C01', hdu.name) for hdu in hdus)
+
+
+def rebuild_model(lvm_file, dap_file, config_yaml, label='model', options=()):
+  """Rebuild the planes of the MODEL file from the tables of the DAP and the input frame or cube.
+
+  The input is read with the configuration and the functions of ``lvm-dap-conf``. The spectra are identified by their
+  ``id``. The bad pixels are those of the extension ``BADPIX``, i.e. the mask adopted in the fit.
+
+  Parameters
+  ----------
+  lvm_file, dap_file, config_yaml : str or pathlib.Path
+      Input data, DAP file and configuration of the fit.
+  label : str
+      Label of the run. Only used in the messages.
+  options : sequence of str
+      Options of ``lvm-dap-conf`` for the format of the input, e.g. ``--in_rss``. The cubes are
+      recognized from the DAP file.
+
+  Returns
+  -------
+  tuple
+      Planes (plane, spectrum, wavelength), errors, both in the units of the input file, mask, FITS header, profile
+      (``full`` or ``compact``) and presence of a second component.
+
+  Raises
+  ------
+  ValueError
+      If the input, the mask and the library do not correspond to the DAP file.
+  """
+  from lvmdap.dap_core import (load_input_data, parse_dap_arguments, initialize_dap_parameters,
+                               adopt_best_model_planes, repair_masked_rss_spectra, load_general_wavelength_mask,
+                               _residual_continuum)
+  from lvmdap.table_models import (column, emission_model, read_measurements, line_names, read_templates,
+                                   stellar_spectrum, template_weights, forced_emission_model)
+
+  with fits.open(dap_file) as hdus:
+    is_cube = 'SPAXEL_INDEX' in hdus
+    ids = [str(name).strip() for name in hdus['SPAXEL_INDEX' if is_cube else 'PT'].data['id']]
+    bad = np.asarray(hdus['BADPIX'].data) != 0 if 'BADPIX' in hdus else None
+    primary = hdus[0].header
+    profile = str(primary.get('OUTPROF', 'full')).strip().lower()
+    origin = {key: primary[key] for key in ('DAP_VER', 'DAP_SHA', 'DAP_DATE') if key in primary}
+    forced_table = Table(hdus['FORCED_SEC'].data) if 'FORCED_SEC' in hdus else None
+    if forced_table is not None and [str(name).strip() for name in forced_table['id']] != ids:
+      raise ValueError('FORCED_SEC does not have the spectra of PT')
+  settings = initialize_dap_parameters(parse_dap_arguments([str(lvm_file), label, str(config_yaml), *options]))
+  scale = float(getattr(settings, 'flux_scaling', 1e16))
+  settings.in_cube = is_cube
+  data = load_input_data(settings, ny_range=settings.ny_range, nx_range=settings.nx_range, sky_hack=settings.sky_hack,
+                         mask_to_val=settings.mask_to_val, flux_scale=scale)
+  wave, flux, error, _, _, lsf, pointing = data[:7]
+  selected = np.asarray(pointing['mask'], bool)
+  flux, error, lsf, pointing = flux[selected], error[selected], lsf[selected], pointing[selected]
+  row = {str(name).strip(): i for i, name in enumerate(pointing['id'])}
+  missing = [name for name in ids if name not in row]
+  if missing:
+    raise ValueError(f'{len(missing)} spectra of the DAP file are not in the input file, e.g. id = {missing[0]}')
+  order = [row[name] for name in ids]
+  flux, error, lsf = (np.asarray(values[order], float) for values in (flux, error, lsf))
+  if bad is None:
+    # The cubes do not store the mask of each spaxel. It is the same combination of masks as in the fit.
+    bad = data[9][selected][order] | load_general_wavelength_mask(
+      wave, mask_file=getattr(settings, 'mask_file', None),
+      sky_lines_file=getattr(settings, 'emission_lines_file_sky', None),
+      sky_half_width=getattr(settings, 'sky_mask_half_width', None), sky_lsf=data[7],
+      sky_lsf_factor=float(getattr(settings, 'sky_mask_lsf_factor', 1.0)))[None, :]
+  if bad.shape != flux.shape:
+    raise ValueError(f'The mask of the DAP file has a shape {bad.shape} and the input spectra {flux.shape}')
+  if settings.mask_to_val:
+    flux, error = repair_masked_rss_spectra(flux, error, bad)
+  table = read_measurements(dap_file)
+
+  gas = emission_model(wave, table, '_best_C01')
+  extra = []
+  second = None
+  if line_names(table, '_best_C02'):
+    # The BEST table of the second component contains the direct detections and, in the other spectra, the forced fits.
+    # The plane with the forced fits includes those of the spectra with a direct detection, stored in FORCED_SEC.
+    direct = np.asarray(column(table, 'second') == 1) if 'second' in table.colnames else np.ones(len(table), bool)
+    second = np.where(direct[:, None], emission_model(wave, table, '_best_C02'), 0).astype(np.float32)
+    extra.append(('gas_model_second', second))
+  if forced_table is not None:
+    forced = forced_emission_model(wave, forced_table, lsf)
+    extra.append(('gas_model_forced', forced))
+
+  library = read_templates(settings.rsp_file)
+  weights = template_weights(table, len(library[1]))
+  stars = np.array([stellar_spectrum(wave, library, w, z, sigma, av, level, sigma_inst=float(settings.sigma_inst),
+                                     nsp_width=float(getattr(settings, 'nsp_width', 51.0)))
+                    for w, z, sigma, av, level in zip(weights, *(column(table, f'{name}_st') for name in
+                                                                 ('redshift', 'disp', 'Av', 'med_flux')))])
+
+  # The smooth correction of the continuum is not stored in the tables. It is measured again, on the residual of the
+  # lines of the PM method (as in the fit) or, in the compact products, of the BEST ones.
+  lines = emission_model(wave, table, '_pm_C01') if line_names(table, '_pm_C01') else gas
+  no_stars = flux - stars                                      # plane gas_spec: without the smooth correction
+  residual = no_stars - lines
+  for i, spectrum in enumerate(residual):
+    smooth, _, _ = _residual_continuum(settings, wave, spectrum, bad[i], error[i], 11, bad_pixels=bad[i],
+                                       method=str(getattr(settings, 'smooth_method', 'spline')), degree=11, spline_k=3,
+                                       spline_s=0.0, min_points_bin=3)
+    stars[i] += np.nan_to_num(smooth)
+
+  planes = np.zeros((9, *flux.shape), dtype=np.float32)
+  planes[0], planes[1], planes[3] = flux, stars, no_stars
+  names = ['org_spec', 'model_spec', 'mod_joint_spec', 'gas_spec', 'res_joint_spec', 'no_gas_spec', 'gas_model_NP',
+           'gas_model_PEK', 'gas_model_best']
+  planes[6] = emission_model(wave, table, '_C01')
+  planes[7] = emission_model(wave, table, '_pek_C01') if line_names(table, '_pek_C01') else lines
+  planes = adopt_best_model_planes(planes, gas, secondary=second)
+  if extra:
+    planes = np.concatenate((planes, np.stack([plane for _, plane in extra])))
+    names += [name for name, _ in extra]
+  if profile == 'full':
+    planes = np.concatenate((planes, (planes[1] + planes[8])[None]))
+    names.append('mod_primary_best')
+  planes[:, bad] = np.nan
+  planes /= scale
+  error = (error / scale).astype(np.float32)
+  error[bad] = np.nan
+
+  header = fits.Header()
+  header['CRPIX1'], header['CRVAL1'], header['CDELT1'] = 1, float(wave[0]), float(wave[1] - wave[0])
+  header.update(origin)
+  header['REBUILT'] = (True, 'MODEL rebuilt from the tables of the DAP')
+  for i, name in enumerate(names):
+    header[f'NAME{i}'] = name
+  return planes, error, bad, header, profile, second is not None and bool(np.any(direct))
+
+
+def _main(cmd_args=None):
+  """Command ``lvm-dap-gen-out-mod``: rebuild the model spectra from the tables of a DAP file.
+
+  For the products of version 2.1.3 or later it writes a file with the format of the MODEL file. The older ones are
+  processed as in version 1 (``_main_v1``).
+
+  Parameters
+  ----------
+  cmd_args : sequence of str or None
+      Command-line tokens. Defaults to ``sys.argv[1:]``.
+
+  Notes
+  -----
+  Writes ``OUTPUT_PATH/LABEL.output.fits.gz``.
+  """
+  from lvmdap.production_products import model_product_hdus
+
+  cmd_args = sys.argv[1:] if cmd_args is None else [str(token) for token in cmd_args]
+  parser = _parser()
+  args, _ = parser.parse_known_args(cmd_args)
+  if not is_current_product(args.DAP_table_in):
+    print('# Product previous to version 2.1.3: using the procedure of version 1')
+    return _main_v1(cmd_args)
+  args, options = parser.parse_known_args(cmd_args)
+  if set(options) - {'--in_rss', '--in-rss', '--in_cube', '--in-cube'}:
+    parser.error('unknown arguments: ' + ' '.join(options))
+  options = [option.replace('-', '_').replace('__', '--', 1) for option in options if 'cube' not in option]
+  if not args.debug:
+    sys.excepthook = _no_traceback
+  planes, error, bad, header, profile, second = rebuild_model(args.lvm_file, args.DAP_table_in, args.config_yaml,
+                                                              args.label, options)
+  os.makedirs(args.output_path, exist_ok=True)
+  output = os.path.join(args.output_path, f'{args.label}.output.fits.gz')
+  model_product_hdus(planes, header, error, bad, profile, secondary_accepted=second).writeto(output, overwrite=True)
+  print(f'# {planes.shape[1]} spectra, {profile} profile: {output}')
+  if args.plot:
+    _plot(output, args.plot, args.flux_scale)
+  return 0
+
+
+def _parser():
+  """Return the parser of the command."""
+  parser = argparse.ArgumentParser(
+    prog='lvm-dap-gen-out-mod',
+    description='Rebuild the model spectra (MODEL file) from the tables of a DAP file and the input spectra',
+    epilog='The cubes are recognized from the DAP file. Use --in_rss if the input was fitted with that option.')
+  parser.add_argument('lvm_file', help='input spectra that were fitted (frame, RSS or cube)')
+  parser.add_argument('DAP_table_in', help='DAP file created by lvm-dap-conf')
+  parser.add_argument('label', help='label of the output file, LABEL.output.fits.gz')
+  parser.add_argument('config_yaml', help='configuration file used in the fit')
+  parser.add_argument('-d', '--debug', action='store_true', help='show the complete error messages')
+  parser.add_argument('-output_path', '--output_path', default='./', help='directory of the output (default: ./)')
+  parser.add_argument('--plot', type=int, default=0, choices=(0, 1, 2),
+                      help='plot the brightest spectrum: 0 no (default), 1 on the screen, 2 in LABEL.output.png')
+  parser.add_argument('--flux-scale', metavar=('min', 'max'), type=float, nargs=2, default=[-1, 1],
+                      help='range of the flux in the plot, in the units of the file (default: automatic)')
+  return parser
+
+
+def _plot(path, mode, limits):
+  """Plot the observed spectrum, the total model and the residual of the brightest spectrum of a rebuilt file."""
+  import matplotlib.pyplot as plt
+  with fits.open(path) as hdus:
+    header, data = hdus[0].header, hdus[0].data
+    names = [header[f'NAME{i}'] for i in range(len(data))]
+    wave = header['CRVAL1'] + header['CDELT1'] * np.arange(data.shape[2])
+    observed, model = data[0], data[names.index('model_spec')] + data[names.index('gas_model_best_C01')]
+    if 'gas_model_best_C02' in names:
+      model = model + data[names.index('gas_model_best_C02')]
+    row = int(np.nanargmax(np.nanmedian(observed, axis=1)))
+    figure, ax = plt.subplots(figsize=(14, 6))
+    for values, label in ((observed[row], 'observed'), (model[row], 'model'), (observed[row] - model[row], 'residual')):
+      ax.plot(wave, values, lw=0.8, label=label)
+    if tuple(limits) == (-1, 1):
+      level = np.nanpercentile(observed[row], 98)
+      limits = -0.2 * abs(level), 1.5 * abs(level)
+    ax.set(ylim=limits, xlabel='Wavelength (Angstrom)', ylabel='Flux density', title=f'Spectrum {row}')
+    ax.legend()
+    if mode == 2:
+      figure.savefig(path.replace('.fits.gz', '.png'))
+    else:
+      plt.show()
+    plt.close(figure)
+
+
 ####################################################
-# MAIN script. Create a simulation using a yaml file
+# Version 1 products (names previous to 2.1.3)
 ####################################################
 
-def _main(cmd_args=sys.argv[1:]):
+def _main_v1(cmd_args=sys.argv[1:]):
   """The model generator synthesizes wavelength-resolved profiles from emission-line
   measurements.
 

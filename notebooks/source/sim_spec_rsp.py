@@ -3,8 +3,8 @@
 #
 # This notebook creates simulated spectra with known parameters, analyzes them with the LVM Data Analysis Pipeline
 # (LVM-DAP), version 2.1.6, and compares the input with the output. It replaces the notebook of version 1, which prepared the
-# simulations of the script `lvm-dap-sim`. This script does not work with the frames and the products of the current
-# version (Section 8), so here the simulation is written in the notebook.
+# simulations of the script `lvm-dap-sim`. Here the simulation is written in the notebook, to show each step. Section 8 uses
+# the command `lvm-dap-sim`, which creates similar simulations.
 #
 # The method follows the simulations of Sánchez et al. (2025), with the current DESI templates. Each simulated spectrum is
 #
@@ -409,32 +409,39 @@ plot_stars(output, fibers)
 # %% [markdown]
 # ## 8. The command `lvm-dap-sim`
 #
-# The package still contains the script of version 1, `lvm-dap-sim` (`lvmdap/_cmdline/sim_spec_rsp.py`). It creates the
-# simulated spectra with the coefficients and lines of a previous analysis. We tested it with a frame and products of
-# version 2.1.6, and **it does not work**. There are three consecutive problems:
+# The command `lvm-dap-sim` creates a simulated frame from a frame and its analysis:
 #
-# | Step | Error | Cause |
-# |---|---|---|
-# | reading of the frame | `KeyError: "Extension 'ERROR' not found."` (line 558) | it needs the extensions `ERROR`, `FWHM` and `SKY_ERROR`; the current frames have `IVAR`, `LSF` and `SKY_IVAR` |
-# | names of the lines | `ValueError: could not convert string to float: 'C01'` (line 571) | it takes the wavelength from the end of the name of the column, where there is now the component |
-# | simulation of the stars | `NameError: name 'full_verbose' is not defined` (`lvmdap/modelling/auto_rsp_tools.py`, line 793) | error in the code: the variable is not defined in the function |
+# ```bash
+# lvm-dap-sim lvmSFrame-bin-00030873.fits.gz test fit.yaml -n_sim 10 -n_st 5 -f_st 15000 -v_st 20 --seed 1 \
+#             --dap-table rosette-bin.dap.fits.gz --dap-model rosette-bin.model.fits.gz
+# ```
 #
-# The second and the third errors were found by adding the missing extensions to a temporary frame, and by changing the
-# names of the columns in memory. The code was not modified. The next cell repeats the first test. It also needs the options
-# `DAP_output_in` (MODEL file) and `DAP_table_in` (DAP file) in the configuration.
+# There are some differences with the previous sections:
+#
+# * all the lines with a positive flux are included, with the velocity and the width of the table;
+# * `-f_st` is the flux density of the stars, in 1e-16 erg/s/cm2/A, instead of the S/N;
+# * the default noise is taken from the residuals of the MODEL file. With `--noise gaussian` it is that of Section 5.
+#
+# It writes a frame that can be analyzed with `lvm-dap-conf`, and a table with the parameters of each spectrum. The names of
+# the columns are those of `read_DAP_file`. The options are described in `docs/sphinx/source/SimSpecRSP.rst`.
 
 # %%
 def test_lvm_dap_sim():
-    """Run ``lvm-dap-sim`` with the example frame and products, and return the last line of its error."""
-    config = nb.write_config(folder / 'lvm-dap-sim.yaml', output_path=str(folder),
-                             DAP_output_in=str(nb.PRODUCTS / 'rosette-bin.model.fits.gz'),
-                             DAP_table_in=str(nb.PRODUCTS / 'rosette-bin.dap.fits.gz'))
-    os.environ['PYTHONUNBUFFERED'] = '1'                       # the text of the error is then the last one
-    try:
-        nb.run_command('lvmdap._cmdline.sim_spec_rsp:_main', nb.FRAME, 'test', config, '-n_sim', 2, '-d')
-    except RuntimeError as error:
-        return next((line for line in str(error).splitlines()[::-1] if 'Error:' in line), str(error)[-500:])
-    return 'lvm-dap-sim finished without errors'
+    """Run ``lvm-dap-sim`` with the example frame and products, and draw the first spectrum."""
+    config = nb.write_config(folder / 'lvm-dap-sim.yaml', output_path=str(folder))
+    nb.run_command('lvmdap._cmdline.sim_spec_rsp:_main', nb.FRAME, 'test', config, '-n_sim', 10, '-n_st', 5, '-f_st', 15000,
+                   '-v_st', 20, '--seed', 1, '--dap-table', nb.PRODUCTS / 'rosette-bin.dap.fits.gz', '--dap-model',
+                   nb.PRODUCTS / 'rosette-bin.model.fits.gz')
+    label = 'sim_test_10_5_15000.0_1.0'
+    parameters = Table.read(folder / f'{label}.dap.ecsv')
+    print(parameters['id', 'vel_st', 'disp_st', 'Av_st', 'med_flux_st', 'flux_Halpha_6562.85_best_C01'][:5])
+    with fits.open(folder / f'sim_{label}.fits') as hdus:
+        flux = np.where(hdus['MASK'].data[0] == 0, hdus['FLUX'].data[0] * 1e16, np.nan)
+    figure, ax = plt.subplots(figsize=(16, 5.5))
+    ax.plot(wave, flux, color=nb.GREY, lw=0.8)
+    ax.set(ylim=(0, 3 * parameters['med_flux_st'][0]), xlabel=r'Wavelength ($\AA$)',
+           ylabel=r'$F_\lambda$ ($10^{-16}$ erg/s/cm$^2$/$\AA$)')
+    plt.show()
 
 
-print(test_lvm_dap_sim())
+test_lvm_dap_sim()

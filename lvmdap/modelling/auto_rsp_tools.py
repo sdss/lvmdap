@@ -631,7 +631,7 @@ def model_rsp_elines_single_main(
         # guided_sigma=None,
         ratio=True, spec_id=None, y_ratio=None, guided_errors=None, fit_sigma_rnd=True,
         fit_gas=True, losvd_rnd_medres_merit=False, verbose=None, sps_class=StPopSynt,
-        SPS_master=None,bin_AV=51,SN_CUT=  2, coeffs_input=None, *, lvmdap_dir=None):
+        SPS_master=None,bin_AV=51,SN_CUT=  2, coeffs_input=None, full_verbose=False, *, lvmdap_dir=None):
 
     """Build a stellar and optional gas model for one spectrum.
 
@@ -736,6 +736,8 @@ def model_rsp_elines_single_main(
         Minimum signal-to-noise ratio for using a measurement. Defaults to ``2``.
     coeffs_input : array-like
         Weight per stellar template in library order. Defaults to ``None``.
+    full_verbose : bool
+        Print the details of the synthesis. Defaults to ``False``.
     lvmdap_dir : str or pathlib.Path
         Installation root for relative configuration paths. Defaults to ``None``.
 

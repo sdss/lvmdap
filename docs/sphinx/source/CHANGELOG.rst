@@ -4,6 +4,19 @@ Changelog
 The version is written in the ``DAP_VER`` keyword of the primary header of every
 product. Since 2.1.3 the product-format version ``PRODVER`` is the same.
 
+2.1.6, commands lvm-dap-gen-out-mod and lvm-dap-sim
+---------------------------------------------------
+
+* **Both commands work now with the products of version 2.1.3 or later.** They stopped with an error, because they searched
+  for the names of the columns and extensions of version 1. The older products follow the same procedure as before.
+* ``lvm-dap-gen-out-mod`` writes a file with the format of the MODEL file, for frames, RSS files and cubes (see
+  :doc:`GenOutputModel`).
+* ``lvm-dap-sim`` has new options for the reference files, the noise, the velocity of the stars and the seed (see
+  :doc:`SimSpecRSP`).
+* Corrected an undefined variable (``full_verbose``) in ``model_rsp_elines_single_main``, used by the old procedure.
+* The new module ``lvmdap/table_models.py`` calculates the models from the tables.
+* These changes do not modify the results of ``lvm-dap-conf``.
+
 2.1.6, masked pixels in the degenerate blends of BEST
 -----------------------------------------------------
 

@@ -14,13 +14,13 @@
 # | `model_spec` | stellar model plus a smooth correction | the stellar model, yes; the correction needs the observed spectrum |
 # | `gas_model_best_C01` | emission lines, main component | yes |
 # | `gas_model_best_C02` | emission lines, second component, only where it is detected | yes |
-# | `gas_model_forced_C02` | lines of the second component with a fixed velocity and width | yes, in the spectra without detection |
+# | `gas_model_forced_C02` | lines of the second component with a fixed velocity and width | yes, with the extension `FORCED_SEC` |
 #
 # The masked samples are NaN in all the planes. The notebook `lvm-dap-conf.ipynb` explains how the tables are derived.
 #
-# **The command.** `lvm-dap-gen-out-mod` does this calculation for the products of versions 1.x. It searches for column names
-# such as `flux_pe_6562.85`, and it stops with the current ones, such as `flux_Halpha_6562.85_best_C01`. Use this
-# notebook for version 2.1.6. The notebook `lvm-dap-gen-out-mod_v1.1.0.ipynb` contains the original calculation.
+# **The command.** `lvm-dap-gen-out-mod` does the complete calculation, including the smooth correction, and writes a file with
+# the format of the MODEL file (Section 6). This notebook explains each step. The notebook
+# `lvm-dap-gen-out-mod_v1.1.0.ipynb` contains the original calculation, for the products of versions 1.x.
 #
 # **References**
 #
@@ -179,7 +179,8 @@ plt.show()
 #   is the plane `gas_model_best_C02`, which is zero in the rest of the spectra.
 # * In the others, they are the fluxes of a **forced** fit of the strong lines, with the velocity and the width fixed. They
 #   are useful for upper limits and averages, and they are not detections. The column `forced_status` describes that fit. The model is in the plane
-#   `gas_model_forced_C02`.
+#   `gas_model_forced_C02`. This plane also contains the forced fits of the spectra with a detection, which are stored only
+#   in the extension `FORCED_SEC`.
 #
 # Therefore, the sum of the lines of `_best_C02` must be compared with a combination of the two planes. If it is compared
 # with `gas_model_best_C02` only, the forced fluxes seem to be an error.
@@ -386,11 +387,38 @@ ax.legend()
 plt.show()
 
 # %% [markdown]
+# ## 6. The command `lvm-dap-gen-out-mod`
+#
+# The command requires the input frame, the DAP file, a label and the configuration of the fit:
+#
+# ```bash
+# lvm-dap-gen-out-mod lvmSFrame-bin-00030873.fits.gz rosette-bin.dap.fits.gz rebuilt fit.yaml -output_path output
+# ```
+#
+# We compare each plane of its output with the MODEL file, in units of the error. The only differences are in `model_spec`,
+# because the smooth correction is measured again.
+
+# %%
+def test_command():
+    """Run ``lvm-dap-gen-out-mod`` with the example, and print the differences with the MODEL file."""
+    folder = nb.OUTPUT / 'gen-out-mod'
+    config = nb.write_config(folder / 'fit.yaml', output_path=str(folder))
+    nb.run_command('lvmdap._cmdline.gen_output_model:_main', nb.FRAME, dap_file, 'rebuilt', config, '-output_path', folder)
+    with fits.open(folder / 'rebuilt.output.fits.gz') as new, fits.open(model_file) as old:
+        error = old['ERROR'].data
+        for i, (rebuilt, stored) in enumerate(zip(new[0].data, old[0].data)):
+            difference = np.abs(rebuilt - stored) / error
+            print(f"{new[0].header[f'NAME{i}']:22s} median {np.nanmedian(difference):.3f}, "
+                  f'99 per cent below {np.nanpercentile(difference, 99):.3f}')
+
+
+test_command()
+
+# %% [markdown]
 # ## Summary
 #
 # * The planes of the emission lines are recovered from the columns `_best_C01` and `_best_C02` with a precision of about
 #   one part per million. For the second component, remember that the columns include the forced fluxes.
 # * The stellar model is recovered from the weights, the velocity, the dispersion, the dust and the flux. The plane
 #   `model_spec` has also a smooth correction, which needs the observed spectrum.
-# * To write the result in a file, use `astropy.io.fits`, with `CRVAL1`, `CDELT1` and one keyword `NAMEi` for each plane, as in
-#   the MODEL file. Divide the fluxes by $10^{16}$.
+# * `lvm-dap-gen-out-mod` writes the complete result in a file with the format of the MODEL file.

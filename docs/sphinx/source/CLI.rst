@@ -76,7 +76,8 @@ Products and models
     Rebuilds the MODEL file from a DAP file (see :doc:`GenOutputModel`).
 
 ``lvm-dap-sim LVM_FILE LABEL CONFIG.yaml``
-    Simulates spectra from the fitted parameters (see :doc:`SimSpecRSP`).
+    Creates a frame with simulated spectra of known parameters, from a frame and its
+    analysis (see :doc:`SimSpecRSP`).
 
 ``lvm-dap-clean-st-mw DAP_FILE CONFIG_YAML OUTPUT_DIR --catalog-cache CACHE.csv``
     Local Volume galaxies: removes the Milky Way emission lines and the

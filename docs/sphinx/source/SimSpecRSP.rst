@@ -1,31 +1,32 @@
 Pipeline Workflow: lvm-dap-sim
 ================================
 
-``lvm-dap-sim`` generates realistic simulated LVM spectra with known input
-parameters. It uses a reference model output (from ``lvm-dap-gen-out-mod``)
-and a DAP results table (from ``lvm-dap-conf``) to produce ``n_sim``
-synthetic spectra, each with randomly drawn stellar populations, kinematics,
-and noise realisations. The output is a valid LVM RSS FITS file that can be
-fed back into ``lvm-dap-conf`` to test and characterise pipeline performance.
+``lvm-dap-sim`` creates simulated LVM spectra with known parameters, from a frame and its analysis with
+``lvm-dap-conf``. Each spectrum has random stars, the emission lines measured in one of the spectra of the frame, and noise.
+The result is a frame that can be analyzed with ``lvm-dap-conf``, to compare the output with the input.
 
 Entry point: ``lvmdap/_cmdline/sim_spec_rsp.py``, function ``_main``.
 
-.. note::
-
-   ``lvm-dap-sim`` uses the version 1 model file of ``lvm-dap-gen-out-mod``
-   (see the warning in :doc:`GenOutputModel`). Its use with DAP files of
-   version 2.1.3 or later has not been validated. Since 2.1.4, a leading
-   ``../`` in the paths of the auto-SSP configuration file is resolved from
-   ``lvmdap_dir``.
+The products of version 2.1.3 or later are recognized by the names of their extensions. The older products follow the
+procedure of version 1, described at the end of this page.
 
 Syntax
 ------
 
 .. code-block:: bash
 
-   lvm-dap-sim [-h] [-n_sim N] [-n_st N] [-f_st F] [-f_el F]
-               [-dap_fwhm F] [-d] [--plot PLOT] [--flux-scale min max]
+   lvm-dap-sim [-h] [-n_sim N] [-n_st N] [-f_st F] [-f_el F] [-v_st V]
+               [-dap_fwhm F] [--dap-table FILE] [--dap-model FILE]
+               [--noise {residual,gaussian}] [--seed SEED]
+               [-output_path OUTPUT_PATH] [-d]
                lvm_file label config_yaml
+
+Example:
+
+.. code-block:: bash
+
+   lvm-dap-sim lvmSFrame-00006109.fits test fit.yaml -n_sim 100 -f_st 50 -v_st 20 --seed 1 \
+               --dap-table run.dap.fits.gz --dap-model run.model.fits.gz
 
 Arguments
 ---------
@@ -35,65 +36,97 @@ Arguments
    :header-rows: 1
 
    * - Argument
-     - Type
-     - Description
-   * - ``lvm_file``
-     - string
-     - Original LVM FITS file (the same one used for the reference fit).
-       Provides the RSS structure — dimensions, fiber table, wavelength grid,
-       error array — that is cloned into the simulated output.
-   * - ``label``
-     - string
-     - Run label. The actual output label is automatically expanded to
-       ``sim_{label}_{n_sim}_{n_st}_{f_st}_{f_el}``.
-   * - ``config_yaml``
-     - string
-     - YAML configuration file. Must additionally contain:
-
-       * ``DAP_output_in`` — path to the ``{label}.output.fits.gz`` from
-         ``lvm-dap-gen-out-mod``
-       * ``DAP_table_in`` — path to the ``{label}.dap.fits.gz`` from
-         ``lvm-dap-conf``
-
-Options
-~~~~~~~
-
-.. list-table::
-   :widths: 25 15 60
-   :header-rows: 1
-
-   * - Option
      - Default
      - Description
+   * - ``lvm_file``
+     -
+     - Frame analyzed by the DAP. It provides the errors, masks, resolution
+       and positions.
+   * - ``label``
+     -
+     - Label of the run. That of the output is
+       ``sim_{label}_{n_sim}_{n_st}_{f_st}_{f_el}``.
+   * - ``config_yaml``
+     -
+     - Configuration of the DAP. It provides the library (``rsp-file``), the
+       ranges of the parameters and ``output_path``. It can include
+       ``DAP_table_in`` and ``DAP_output_in``.
+   * - ``--dap-table``
+     - ``DAP_table_in``
+     - DAP file of the frame (``{label}.dap.fits.gz``).
+   * - ``--dap-model``
+     - ``DAP_output_in``
+     - Its MODEL file, or that of ``lvm-dap-gen-out-mod``. Not required with
+       ``--noise gaussian``.
    * - ``-n_sim``
      - ``10``
-     - Number of simulated spectra to produce. The first ``n_sim`` good
-       science fibers from ``lvm_file`` are used as the carrier structure.
+     - Number of spectra. The first ones of the DAP file are used, so it cannot
+       be larger than their number.
    * - ``-n_st``
      - ``10``
-     - Number of stellar templates drawn randomly from the RSP basis to
-       build each simulated stellar population.
+     - Number of templates in each spectrum.
    * - ``-f_st``
-     - ``10.0``
-     - Stellar flux scaling factor. Higher values raise the S/N of the
-       stellar continuum in the output.
+     - ``10``
+     - Flux density of the stars before the dust attenuation, at the
+       wavelength of the normalization of the templates, in
+       10\ :sup:`-16` erg/s/cm\ :sup:`2`/Å. It fixes the S/N of the continuum.
    * - ``-f_el``
-     - ``1.0``
-     - Emission line scaling factor relative to the reference emission
-       line model.
-   * - ``-dap_fwhm``
-     - ``2.354``
-     - Conversion factor applied as :math:`\sigma = D / \mathrm{dap\_fwhm}`
-       when synthesising emission line Gaussians from DAP dispersion values.
-   * - ``--plot``
-     - ``0``
-     - ``0`` = no plot, ``1`` = display, ``2`` = save.
-   * - ``--flux-scale min max``
-     - ``-1 1``
-     - Flux scale range for plots.
-   * - ``-d / --debug``
+     - ``1``
+     - Factor applied to the fluxes of the lines.
+   * - ``-v_st``
      -
-     - Print full traceback on error.
+     - Dispersion (km/s) of the velocities of the stars around that of Hα. By
+       default the velocities are within the ``redshift`` range of the
+       configuration, which can be much wider than that of a real object.
+   * - ``-dap_fwhm``
+     - ``1``
+     - Factor between the width of the lines in the table and the Gaussian
+       sigma. It is 2.354 for the products of version 1.
+   * - ``--noise``
+     - ``residual``
+     - Type of noise (see below).
+   * - ``--seed``
+     -
+     - Seed of the random numbers, to repeat the same simulation.
+   * - ``-d``
+     -
+     - Show the complete error messages.
+
+Products of version 2.1.3 or later
+----------------------------------
+
+1. **Stars.** For each spectrum, ``n_st`` different templates are selected, with random coefficients. The redshift, velocity
+   dispersion and dust attenuation follow a Gaussian distribution centered in the range of the configuration, with a
+   dispersion of 0.33 times its width. The values out of the range are drawn again. The model is calculated with the functions of the fit.
+2. **Lines.** All the lines with a positive ``best_C01`` flux are included, with the flux, velocity and dispersion of the
+   table. The second component is not included.
+3. **Noise.** It follows the errors of the frame in both options. With ``gaussian`` it is Gaussian. With ``residual`` each
+   sample is the residual of the MODEL file divided by its error, from a random spectrum. Where the
+   lines of the reference are brighter than the error, this residual depends on the shape of the lines, and Gaussian noise is
+   adopted. In both cases the noise of adjacent samples is independent.
+4. **Output.** The frame is copied with the simulated ``FLUX`` and only the selected spectra. ``IVAR``, ``MASK``, ``LSF`` and the
+   other extensions are not modified. The primary header includes ``SIMUL``.
+
+.. list-table::
+   :widths: 40 60
+   :header-rows: 1
+
+   * - File
+     - Content
+   * - ``sim_{label}.fits``
+     - Simulated frame, valid input of ``lvm-dap-conf``. ``{label}`` is the
+       complete one, that starts with ``sim_``.
+   * - ``{label}.dap.ecsv``
+     - Parameters of each spectrum, with the names of ``read_DAP_file``. The
+       rows are identified by ``id``.
+
+The errors of the frame do not change with the simulated flux, so the S/N depends on ``-f_st`` and ``-f_el``.
+
+Products of version 1
+---------------------
+
+The rest of the page describes the procedure of the older products. It requires ``DAP_output_in`` and ``DAP_table_in`` in the
+configuration, and frames with the extensions ``ERROR``, ``FWHM`` and ``SKY_ERROR``.
 
 Processing Flow
 ---------------

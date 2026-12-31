@@ -9,23 +9,20 @@ inspected or replotted.
 
 Entry point: ``lvmdap/_cmdline/gen_output_model.py``, function ``_main``.
 
-.. warning::
+With ``dump_model: true``, ``lvm-dap-conf`` writes the MODEL file directly. This command is useful when only the
+DAP file is available, since it is much smaller.
 
-   ``lvm-dap-gen-out-mod`` writes the version 1 layout (``LABEL.output.fits.gz``,
-   nine planes, ``NAME0``–``NAME8``) and selects the emission-line columns by
-   their version 1 names (``_pe_``). It is not the MODEL file written by
-   ``lvm-dap-conf`` (see :doc:`Products`), and its use with DAP files of
-   version 2.1.3 or later (``_pm_C01``, ``_best_C01``, ``_C02`` columns) has
-   not been validated. With ``dump_model: true``, ``lvm-dap-conf`` writes the
-   2.1.X MODEL file directly.
+The products of version 2.1.3 or later are recognized by the names of their extensions, and the result has the format of
+the MODEL file of ``lvm-dap-conf`` (see :doc:`Products`). The older products follow the procedure of version 1, described
+at the end of this page.
 
 Syntax
 ------
 
 .. code-block:: bash
 
-   lvm-dap-gen-out-mod [-h] [-d] [-output_path OUTPUT_PATH]
-                       [--plot PLOT] [--flux-scale min max]
+   lvm-dap-gen-out-mod [-h] [-d] [-output_path OUTPUT_PATH] [--in_rss]
+                       [--plot {0,1,2}] [--flux-scale min max]
                        lvm_file DAP_table_in label config_yaml
 
 Arguments
@@ -40,9 +37,8 @@ Arguments
      - Description
    * - ``lvm_file``
      - string
-     - Original input LVM FITS file that was fitted by ``lvm-dap-conf``.
-       Must contain a ``FLUX`` and ``WAVE`` extension plus a ``SLITMAP``
-       table.
+     - Input file that was fitted by ``lvm-dap-conf``: frame, RSS (with
+       ``--in_rss``) or cube. The cubes are recognized from the DAP file.
    * - ``DAP_table_in``
      - string
      - DAP FITS file produced by ``lvm-dap-conf`` (``{label}.dap.fits.gz``).
@@ -53,9 +49,8 @@ Arguments
        ``{output_path}/{label}.output.fits.gz``.
    * - ``config_yaml``
      - string
-     - YAML configuration file (same format as for ``lvm-dap-conf``).
-       Used here mainly for ``rsp_file``, ``sigma_inst``, and flux-scale
-       settings.
+     - YAML configuration file used in the fit. The stellar library
+       (``rsp-file``) must be the same.
 
 Options
 ~~~~~~~
@@ -75,11 +70,48 @@ Options
      - ``0`` = no plot, ``1`` = display interactively, ``2`` = save to file.
    * - ``--flux-scale min max``
      - ``-1 1``
-     - Flux display range for plots. Overridden by ``flux_scale_org`` from
-       the YAML config when left at the default.
+     - Flux range of the plot, in the units of the file. Automatic when it is
+       not given.
    * - ``-d / --debug``
      -
      - Print full Python traceback on error instead of a short message.
+
+Products of version 2.1.3 or later
+----------------------------------
+
+1. **Input.** The spectra are read with the configuration and the functions of ``lvm-dap-conf``. The bad pixels are those
+   of the extension ``BADPIX``. The files of the cubes do not have this extension, and the mask is calculated again from the
+   input and the configuration.
+2. **Tables.** The rows of all the tables are matched by ``id``. The tables of the second component can have fewer rows or
+   another order, so their row number must not be used.
+3. **Emission lines.** Each line is a Gaussian with the flux, velocity and observed dispersion of the table. The lines with a
+   negative flux are included, as in the fit.
+4. **Second component.** ``gas_model_best_C02`` contains the direct detections (``second`` in ``PT``).
+   ``gas_model_forced_C02`` contains the forced fits of ``FORCED_SEC``, which also exist in the spectra with a direct
+   detection. Their width is ``forced_disp``, or the instrumental one if it is larger.
+5. **Stars.** The templates are combined with the coefficients of ``COEFFS``, broadened and shifted
+   (``shift_convolve``), attenuated (``spec_apply_dust``) and normalized to ``med_flux`` in the window of the fit. When
+   ``med_flux`` is negative the smooth trend is adopted, as in the fit.
+6. **Smooth correction.** It is not stored in the tables. It is measured again with the method of the configuration
+   (``smooth_method``) on the residual of the stars and the lines. The fit uses the lines of the first PM model, which are
+   not in the compact products, and the BEST ones are used instead.
+
+The output is ``{output_path}/{label}.output.fits.gz``, with the planes of the profile of the DAP file (``compact`` or
+``full``) and the extensions ``ERROR`` and ``MASK``. The keyword ``REBUILT`` indicates that it is not the original file.
+
+**Precision.** We compared the result with the MODEL file for a frame with the full profile (exposure 6109, 1754 spectra) and
+for the compact frame and cube of ``_examples/rosette``. The emission lines, the observed spectra, the errors and the masks
+agree with a difference below one thousandth of the error. ``model_spec`` differs because of the smooth correction, with a median of 0.02 times the
+error in the first case, and of 0.07 and 0.05 in the others. The difference is larger, up to several times the error, in a
+few samples, most of them at the blue end. The planes calculated from ``model_spec`` have the same differences.
+
+A frame with 1754 spectra requires 4 minutes and about 5 GB of memory.
+
+Products of version 1
+---------------------
+
+The rest of the page describes the procedure of the older products, with nine planes (``NAME0``–``NAME8``) and the names of
+the columns of version 1 (``_pe_``).
 
 Processing Flow
 ---------------

@@ -387,7 +387,246 @@ def auto_rsp_elines_rnd(
 # MAIN script. Create a simulation using a yaml file
 ####################################################
 
-def _main(cmd_args=sys.argv[1:]):
+def _parser():
+  """Return the parser of the command."""
+  parser = argparse.ArgumentParser(
+    prog='lvm-dap-sim',
+    description='Create simulated spectra with known stars, emission lines and noise, from a frame and its analysis')
+  parser.add_argument('lvm_file', help='frame analyzed by the DAP, copied with the simulated spectra')
+  parser.add_argument('label', help='label of the run. That of the output is sim_LABEL_NSIM_NST_FST_FEL')
+  parser.add_argument('config_yaml', help='configuration file of the DAP. It can include DAP_table_in and DAP_output_in')
+  parser.add_argument('-n_sim', type=int, default=10, help='number of simulated spectra (default: 10)')
+  parser.add_argument('-n_st', type=int, default=10, help='number of templates in each spectrum (default: 10)')
+  parser.add_argument('-f_st', type=float, default=10.0,
+                      help='flux density of the stars before the dust attenuation, at the wavelength of the '
+                           'normalization of the templates, in 1e-16 erg/s/cm2/A (default: 10)')
+  parser.add_argument('-f_el', type=float, default=1.0,
+                      help='factor applied to the fluxes of the emission lines (default: 1)')
+  parser.add_argument('-v_st', type=float, default=None,
+                      help='dispersion (km/s) of the velocities of the stars around that of Halpha in each spectrum '
+                           '(default: velocities within the redshift range of the configuration)')
+  parser.add_argument('-dap_fwhm', type=float, default=None,
+                      help='factor between the width of the lines in the table and the Gaussian sigma (default: 1 for the '
+                           'products of version 2.1.3 or later, 2.354 for the older ones)')
+  parser.add_argument('--dap-table', dest='DAP_table_in', help='DAP file (replaces DAP_table_in of the configuration)')
+  parser.add_argument('--dap-model', dest='DAP_output_in',
+                      help='MODEL file or that of lvm-dap-gen-out-mod (replaces DAP_output_in)')
+  parser.add_argument('--noise', choices=('residual', 'gaussian'), default='residual',
+                      help='residual: residuals of the MODEL file divided by the errors, from random spectra; '
+                           'gaussian: Gaussian noise. Both follow the errors of the frame (default: residual)')
+  parser.add_argument('--seed', type=int, default=None, help='seed of the random numbers')
+  parser.add_argument('-output_path', '--output_path', default=None, help='output directory')
+  parser.add_argument('-d', '--debug', action='store_true', help='show the complete error messages')
+  return parser
+
+
+def draw_in_range(random, limits, size):
+  """Draw the values of a parameter from a Gaussian distribution, within the limits of the configuration.
+
+  ``limits`` is the entry of the configuration (guess, step, minimum, maximum). The distribution is centered in the
+  range with a dispersion of 0.33 times its width, as in version 1. The values out of the range are drawn again.
+  """
+  low, high = float(limits[2]), float(limits[3])
+  if not high > low:
+    return np.full(size, low)
+  values = random.normal((low + high) / 2, 0.33 * (high - low), size)
+  while np.any(outside := (values < low) | (values > high)):
+    values[outside] = random.normal((low + high) / 2, 0.33 * (high - low), outside.sum())
+  return values
+
+
+def normalized_noise(model_file, shape, random):
+  """Return noise in units of the error, from the residuals of a MODEL file.
+
+  For each simulated spectrum and wavelength, the residual (observed minus stars and lines) divided by its error is taken
+  from a random spectrum. The samples that are masked, or where the lines are brighter than the error, are replaced by
+  Gaussian noise, since there the residual depends on the shape of the lines.
+  """
+  with fits.open(model_file) as hdus:
+    header, planes = hdus[0].header, hdus[0].data
+    names = [header.get(f'NAME{i}', '') for i in range(len(planes))]
+    if 'ERROR' not in hdus or 'gas_model_best_C01' not in names or planes.shape[2] != shape[1]:
+      raise ValueError(f'{model_file} is not a MODEL file of version 2.1.3 or later with the wavelengths of the frame')
+    error = np.asarray(hdus['ERROR'].data, float)
+    gas = np.asarray(planes[names.index('gas_model_best_C01')], float)
+    if 'gas_model_best_C02' in names:
+      gas = gas + planes[names.index('gas_model_best_C02')]
+    residual = (planes[names.index('org_spec')] - planes[names.index('model_spec')] - gas) / error
+    residual[~(np.abs(gas) < error)] = np.nan
+  noise = np.take_along_axis(residual, random.integers(len(residual), size=shape), axis=0)
+  return np.where(np.isfinite(noise), noise, random.normal(size=shape))
+
+
+def simulate(lvm_file, config_yaml, dap_file, model_file=None, *, n_sim=10, n_st=10, f_st=10.0, f_el=1.0, v_st=None,
+             dap_fwhm=1.0, noise='residual', seed=None):
+  """Simulate spectra from a frame and its analysis with version 2.1.3 or later.
+
+  Each spectrum has ``n_st`` random templates with random coefficients, redshift, velocity dispersion and dust attenuation,
+  the emission lines measured in one spectrum of the frame, and noise with the errors of this spectrum.
+
+  Parameters
+  ----------
+  lvm_file, config_yaml, dap_file : str or pathlib.Path
+      Frame, configuration and DAP file.
+  model_file : str, pathlib.Path or None
+      MODEL file. Only required for ``noise='residual'``.
+  n_sim, n_st : int
+      Number of spectra and of templates in each one.
+  f_st, f_el : float
+      Flux density of the stars before the attenuation (1e-16 erg/s/cm2/A), and factor applied to the lines.
+  v_st : float or None
+      Dispersion (km/s) of the velocities of the stars around that of Halpha. By default they are within the redshift
+      range of the configuration.
+  dap_fwhm : float
+      Factor between the width of the lines in the table and the Gaussian sigma.
+  noise : str
+      ``residual`` or ``gaussian``.
+  seed : int or None
+      Seed of the random numbers.
+
+  Returns
+  -------
+  tuple
+      Rows of the simulated spectra in the frame, simulated flux with noise (1e-16 erg/s/cm2/A) and table with the
+      parameters. The names of the columns are those of ``read_DAP_file``.
+
+  Raises
+  ------
+  ValueError
+      If the frame and the DAP file do not correspond, or there are fewer spectra than ``n_sim``.
+  """
+  from lvmdap.dap_core import initialize_dap_parameters, parse_dap_arguments
+  from lvmdap.pyFIT3D.modelling.dust import spec_apply_dust
+  from lvmdap.table_models import (add_line, column, line_names, read_measurements, read_templates,
+                                   stellar_spectrum)
+
+  settings = initialize_dap_parameters(parse_dap_arguments([str(lvm_file), 'sim', str(config_yaml)]))
+  random = np.random.default_rng(seed)
+  # The frame is copied, so it is read without the sky correction and in units of 1e-16 erg/s/cm2/A.
+  wave, frame_flux, error, _, _, mask = load_LVM_rss(str(lvm_file), sky_hack=False, get_mask=True, flux_scale=1e16)
+  pointing = read_PT(str(lvm_file), 'none', ny_range=None)
+  frame_rows = {str(name).strip(): row for row, name in enumerate(pointing['id'])}
+  table = read_measurements(dap_file)
+  if any(name not in frame_rows for name in table['id']):
+    raise ValueError(f'{dap_file} is not the analysis of {lvm_file}: the spectra are different')
+  if not 0 < n_sim <= len(table):
+    raise ValueError(f'n_sim must be between 1 and the number of spectra of the DAP file ({len(table)})')
+  rows = np.array([frame_rows[name] for name in table['id'][:n_sim]])
+  error = np.where((mask[rows] == 0) & np.isfinite(error[rows]) & (error[rows] > 0), error[rows], np.nan)
+
+  library = read_templates(settings.rsp_file)
+  grid, spectra, normalization = library
+  if not 0 < n_st <= len(spectra):
+    raise ValueError(f'n_st must be between 1 and the number of templates ({len(spectra)})')
+  redshift, sigma, av = (draw_in_range(random, limits, n_sim)
+                         for limits in (settings.redshift, settings.sigma, settings.AV))
+  if v_st is not None:
+    halpha = np.nan_to_num(column(table, 'vel_Halpha_6562.85_best_C01')[:n_sim])
+    redshift = (halpha + random.normal(0, v_st, n_sim)) / 299792.458
+  weights = np.zeros((n_sim, len(spectra)))
+  for row in weights:
+    row[random.choice(len(spectra), n_st, replace=False)] = 1 - random.random(n_st)
+  weights /= weights.sum(axis=1, keepdims=True)
+  rest = np.abs(grid - normalization) <= 45
+  level = f_st * np.array([np.median(spec_apply_dust(grid[rest], spectrum[rest], value, R_V=3.1, extlaw='CCM'))
+                           / np.median(spectrum[rest]) for spectrum, value in zip(weights @ spectra, av)])
+  flux = np.array([stellar_spectrum(wave, library, weights[i], redshift[i], sigma[i], av[i], level[i],
+                                    sigma_inst=float(settings.sigma_inst)) for i in range(n_sim)])
+
+  truth = Table({'id': table['id'][:n_sim], 'fiberid': np.asarray(pointing['fiberid'])[rows], 'ra': table['ra'][:n_sim],
+                 'dec': table['dec'][:n_sim], 'redshift_st': redshift, 'vel_st': redshift * 299792.458, 'disp_st': sigma,
+                 'Av_st': av, 'med_flux_st': level})
+  with fits.open(settings.rsp_file) as hdus:
+    if 'PARAMETERS' in hdus:
+      parameters = hdus['PARAMETERS'].data
+      for name, key in (('log_Teff', 'TEFF'), ('Log_g', 'LOGG'), ('Fe', 'MET'), ('alpha', 'ALPHAM')):
+        if key in parameters.names:
+          truth[name] = weights @ np.asarray(parameters[key], float)
+  added = {}
+  for line in line_names(table, '_best_C01'):
+    values = [column(table, f'{kind}_{line}_best_C01')[:n_sim].copy() for kind in ('flux', 'vel', 'disp')]
+    values[0] *= f_el
+    values[2] /= dap_fwhm
+    # Only the lines in emission: a line with a negative flux is noise.
+    used = np.isfinite(values).all(axis=0) & (values[0] > 0) & (values[2] > 0)
+    for i in np.flatnonzero(used):
+      add_line(flux[i], wave, float(line.rsplit('_', 1)[1]), *(values[k][i] for k in (0, 2, 1)))
+    added[f'flux_{line}_best_C01'] = np.where(used, values[0], 0)
+    added[f'vel_{line}_best_C01'], added[f'disp_{line}_best_C01'] = (np.where(used, v, np.nan) for v in values[1:])
+  added.update({f'n_W_rsp_{i}': weights[:, i] for i in range(len(spectra))})
+  for name, values in added.items():
+    truth.add_column(values, name=name)
+  truth.meta.update(comments=['Parameters of the simulated spectra. Fluxes in 1e-16 erg/s/cm2, disp in Angstrom for the '
+                              'lines (observed sigma) and km/s for the stars'])
+
+  relative = (normalized_noise(model_file, flux.shape, random) if noise == 'residual' else random.normal(size=flux.shape))
+  return rows, np.where(np.isfinite(error), flux + relative * error, 0.0), truth
+
+
+def write_simulation(lvm_file, rows, flux, path):
+  """Write the simulated spectra in a copy of the frame, with only the selected rows.
+
+  The errors, masks, resolution and positions are those of the frame. The primary header includes ``SIMUL``.
+  """
+  with fits.open(lvm_file) as hdus:
+    n_spectra = len(hdus['FLUX'].data)
+    scale = 1.0 if np.nanmedian(hdus['FLUX'].data[:, 5000:6000]) > 1e-3 else 1e16
+    for hdu in hdus:
+      if hdu.data is not None and len(hdu.data) == n_spectra:
+        hdu.data = hdu.data[rows]
+    hdus['FLUX'].data = (flux / scale).astype(np.float32)
+    hdus[0].header['SIMUL'] = (True, 'simulated spectra (lvm-dap-sim)')
+    hdus.writeto(path, overwrite=True)
+
+
+def _main(cmd_args=None):
+  """Command ``lvm-dap-sim``: create simulated spectra from a frame and its analysis.
+
+  If the DAP file is previous to version 2.1.3, it uses the procedure of version 1 (``_main_v1``).
+
+  Parameters
+  ----------
+  cmd_args : sequence of str or None
+      Command-line tokens. Defaults to ``sys.argv[1:]``.
+
+  Notes
+  -----
+  Writes ``sim_LABEL.fits``, a frame that can be analyzed with ``lvm-dap-conf``, and ``LABEL.dap.ecsv``, the table with the
+  parameters of the simulation.
+  """
+  from lvmdap._cmdline.gen_output_model import is_current_product
+
+  cmd_args = sys.argv[1:] if cmd_args is None else [str(token) for token in cmd_args]
+  parser = _parser()
+  args, unknown = parser.parse_known_args(cmd_args)
+  if not args.debug:
+    sys.excepthook = _no_traceback
+  with open(args.config_yaml) as stream:
+    config = yaml.safe_load(stream)
+  dap_file, model_file = (getattr(args, key) or config.get(key) for key in ('DAP_table_in', 'DAP_output_in'))
+  if not dap_file:
+    parser.error('the DAP file is required: --dap-table, or DAP_table_in in the configuration')
+  if not is_current_product(dap_file):
+    print('# Product previous to version 2.1.3: using the procedure of version 1')
+    return _main_v1(cmd_args)
+  if unknown:
+    parser.error('unknown arguments: ' + ' '.join(unknown))
+  if args.noise == 'residual' and not model_file:
+    parser.error('the MODEL file is required: --dap-model, DAP_output_in in the configuration, or --noise gaussian')
+  rows, flux, truth = simulate(args.lvm_file, args.config_yaml, dap_file, model_file, n_sim=args.n_sim, n_st=args.n_st,
+                               f_st=args.f_st, f_el=args.f_el, v_st=args.v_st, dap_fwhm=args.dap_fwhm or 1.0, noise=args.noise,
+                               seed=args.seed)
+  folder = args.output_path or config.get('output_path') or './'
+  label = f'sim_{args.label}_{args.n_sim}_{args.n_st}_{args.f_st}_{args.f_el}'
+  os.makedirs(folder, exist_ok=True)
+  frame, table = os.path.join(folder, f'sim_{label}.fits'), os.path.join(folder, f'{label}.dap.ecsv')
+  write_simulation(args.lvm_file, rows, flux, frame)
+  truth.write(table, overwrite=True)
+  print(f'# {len(rows)} simulated spectra: {frame}\n# Parameters: {table}')
+  return 0
+
+
+def _main_v1(cmd_args=sys.argv[1:]):
   """The simulation command constructs model spectra for the supplied stellar and emission
   inputs.
 
