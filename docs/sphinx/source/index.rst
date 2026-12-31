@@ -30,6 +30,7 @@ This is the Sphinx documentation for the SDSS Python product lvmdap
    LocalVolume
    GenOutputModel
    SimSpecRSP
+   PaperSimulations
 
 .. toctree::
    :maxdepth: 1

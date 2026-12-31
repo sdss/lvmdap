@@ -4,6 +4,8 @@ LVM-DAP analyzes spectra from the SDSS-V Local Volume Mapper. It fits the integr
 
 ## Version 2.1.6
 
+This is the final version of the 2.1.x series, described in the article *SDSS-V Local Volume Mapper (LVM): the Data Analysis Pipeline version 2.1.6* (in preparation). It corresponds to the tag [`2.1.6.261231`](https://github.com/sdss/lvmdap/tree/2.1.6.261231). The later commits change only the documentation and the examples. The complete list of changes is in the [changelog](docs/sphinx/source/CHANGELOG.rst). Main changes:
+
 - Bin native LVM SFrames into hexagonal apertures with `lvm-dap-bin-frame` and reconstruct spatial cubes from one or more SFrames with `lvm-dap-3dcube-gen`.
 - Fit reconstructed cubes with the shared stellar and emission-line workflow. Named-extension LVM cubes carry their own mask, inverse variance, and instrumental line-spread function (LSF).
 - The survey configuration uses the masked `nspline` continuum correction (`nsp_width: 51` Å), enables forced secondary measurements, and disables joint refinement.
@@ -17,6 +19,7 @@ LVM-DAP analyzes spectra from the SDSS-V Local Volume Mapper. It fits the integr
 - Gaia foreground matching on binned frames uses the size of each aperture: an equal-area radius of 17.65″ × √`nmember` instead of one native fiber at the bin centre. The same radius is used by the Gaia star cleaning.
 - BEST in degenerate blends (two blended lines with fluxes of opposite signs): the masked pixels within the line are filled with its Gaussian profile, scaled to the unmasked pixels. If less than 10% of the profile is not masked (`best_degenerate_min_visible: 0.1`), the group is not measured. The `degen_<line>_best` columns record these cases.
 - Local Volume refit: the spectrum of a Milky Way star is the first-pass stellar model of its fiber minus that of its star-free neighbours (at least 3). Only stars above 10% of the flux are subtracted (`lv_star_min_gaia_frac: 0.1`). The stellar template fit can be selected instead (`lv_star_cleaning_method: template`), or used only where the neighbours have a bad first-pass fit (`lv_star_guess_chi2_factor`, off by default). The Magellanic Cloud cleaning still fits a stellar template.
+- `lvm-dap-gen-out-mod` and `lvm-dap-sim` work with the products of version 2.1.3 or later.
 
 [Reconstruction and fitting details](docs/reconstruction-and-fitting.md)
 
@@ -38,7 +41,7 @@ lvm-dap-conf --help
 | Path | Contents |
 | --- | --- |
 | [`lvmdap/`](lvmdap/) | Python package, fitting routines, and command entry points |
-| [`_examples/`](_examples/) | Example scripts and analysis files. [`rosette/`](_examples/rosette/): binned frame, cube and products of the Rosette nebula (DR20) |
+| [`_examples/`](_examples/) | Example scripts and analysis files. [`rosette/`](_examples/rosette/): binned frame, cube and products of the Rosette nebula (DR20). [`paper_2.1.6/`](_examples/paper_2.1.6/): simulations of the article on version 2.1.6 and revisions of the code used in it |
 | [`_legacy/`](_legacy/) | YAML configurations, emission-line catalogues, wavelength masks, and Gaia velocity map |
 | [`_rsp/`](_rsp/) | Bundled small DESI resolved stellar population (RSP) libraries, version 57, for the examples ([details](_rsp/README.md)) |
 | [`_fitting-data/`](_fitting-data/) | Bundled MaStar templates for earlier examples |
@@ -384,7 +387,7 @@ The two notebooks with the suffix `_v1.1.0` reproduce the algorithm of that vers
 
 ## References
 
-Cite the pipeline paper when using LVM-DAP. The survey overview describes LVM's scientific motivation and design, and the Helix paper explains the public Helix data and DAP products.
+Cite the pipeline paper when using LVM-DAP. The survey overview describes LVM's scientific motivation and design, and the Helix paper explains the public Helix data and DAP products. The article on version 2.1.6 is in preparation; meanwhile, give the tag used in your analysis.
 
 - Sánchez et al. (2025), *The SDSS-V Local Volume Mapper: Data Analysis Pipeline*, AJ **169**, 52. [SciXplorer](https://scixplorer.org/abs/2025AJ....169...52S/abstract) · [Journal article](https://doi.org/10.3847/1538-3881/ad93bb)
 - Drory et al. (2024), *The SDSS-V Local Volume Mapper (LVM): Scientific Motivation and Project Overview*, AJ **168**, 198. [SciXplorer](https://scixplorer.org/abs/2024AJ....168..198D/abstract) · [Journal article](https://doi.org/10.3847/1538-3881/ad6de9)

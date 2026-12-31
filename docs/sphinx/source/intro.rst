@@ -29,8 +29,8 @@ Outline of the analysis (version 2.1.X)
 #. **Emission lines.** PM, NP and PEK measurements of every line in the
    catalogue, and the BEST selection of each group.
 #. **Two components** (optional). The residuals are scanned for a second
-   component, which is measured with the same estimators, refined jointly with
-   the first when the two are close, and stored separately.
+   component, which is measured with the same estimators and stored separately.
+   A joint refinement of the two components can be selected (off by default).
 #. **Gaia foreground** (optional). The light of the Gaia stars in each fiber is
    estimated and written to the products. It does not change the fit.
 #. **Products.** A DAP file with the measurements and a MODEL file with the
@@ -48,6 +48,8 @@ Please cite the following papers when using the LVM-DAP:
   (Paper I; `doi:10.3847/1538-3881/ad93bb <https://doi.org/10.3847/1538-3881/ad93bb>`_).
 * Sánchez, S. F., Méndez-Delgado, J. E., Mejía-Narváez, A., et al. 2026,
   RMxAA, 62, 87 (the Helix paper).
+
+The article on version 2.1.6 is in preparation. The version described here corresponds to the tag ``2.1.6.261231``.
 
 The LVM survey is described by Drory, N., Blanc, G. A., Kreckel, K., et al.
 2024, arXiv:2405.01637.

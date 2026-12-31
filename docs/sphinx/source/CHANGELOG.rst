@@ -4,6 +4,14 @@ Changelog
 The version is written in the ``DAP_VER`` keyword of the primary header of every
 product. Since 2.1.3 the product-format version ``PRODVER`` is the same.
 
+2.1.6, final documentation
+--------------------------
+
+* Version 2.1.6 is the final one of the 2.1.x series. The tag ``2.1.6.261231`` contains the final code. The changes of this
+  section are later than the tag, and they do not modify the pipeline.
+* **New directory** ``_examples/paper_2.1.6``, with the script that creates the simulated frames of the article on this
+  version, and the revision of the code used for each of its results (see :doc:`PaperSimulations`).
+
 2.1.6, commands lvm-dap-gen-out-mod and lvm-dap-sim
 ---------------------------------------------------
 
