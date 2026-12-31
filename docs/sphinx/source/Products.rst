@@ -163,9 +163,9 @@ Additional columns:
 * BEST: ``degen``, for blended lines whose fitted fluxes have opposite signs. The
   group is replaced by the flux in an aperture, assigned to its brightest line
   (1), and the other lines are NaN (2). With 3, masked pixels of the line were
-  filled with its Gaussian profile. With 4, the group was not replaced, because
-  less than ``best_degenerate_min_visible`` of the profile is unmasked: its fluxes
-  should not be used without inspecting the spectrum. It is 0 in the rest of the
+  filled with its Gaussian profile. With 4, the group could not be measured
+  (NaN), because less than ``best_degenerate_min_visible`` of the profile is
+  unmasked. It is 0 in the rest of the
   lines. The ``disp`` of 1 and 3 is the instrumental one, not a measurement.
 
 The compact profile omits the intermediate columns of the joint refinement

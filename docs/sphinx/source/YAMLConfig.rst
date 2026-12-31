@@ -156,10 +156,11 @@ Input and output
      - A blend is degenerate when Σ\|f\| − \|Σf\| is larger than this number of
        aperture errors. BEST adopts then the flux in the aperture.
    * - ``best_degenerate_min_visible``
-     - 0.3
-     - 0.3
-     - Minimum unmasked fraction of the profile of the line to replace a
-       degenerate blend. Smaller masks are filled with the Gaussian profile.
+     - 0.1
+     - 0.1
+     - Minimum unmasked fraction of the profile of the line to measure a
+       degenerate blend. The masked pixels are filled with the Gaussian
+       profile; below this limit the lines are NaN.
    * - ``do_plots``
      - —
      - 1

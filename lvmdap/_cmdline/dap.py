@@ -2284,7 +2284,7 @@ def _run_dap_yaml(cmd_args):
         n_resolution=float(getattr(args, 'line_group_n_resolution', 3.0)),
         n_width=float(getattr(args, 'line_group_window_n_sigma', 3.0)),
         n_sigma=float(getattr(args, 'best_degenerate_n_sigma', 2.0)),
-        min_visible=float(getattr(args, 'best_degenerate_min_visible', 0.3)))
+        min_visible=float(getattr(args, 'best_degenerate_min_visible', 0.1)))
     print(f'# BEST degenerate blend groups replaced by aperture flux: {n_degenerate}')
     gas_model_best = create_best_emission_model(wl__w, tab_best)
     add_best_global_quality(

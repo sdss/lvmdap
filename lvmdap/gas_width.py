@@ -10,10 +10,12 @@ C_KMS = 299792.458
 FWHM_PER_SIGMA = 2.354
 # Relative floor of the fit/aperture flux tolerance (fraction of |aperture flux|).
 FIT_VALIDITY_REL_TOL = 0.2
-# Relative error of the flux filled in the masked pixels of a line. Masking the centres of real
-# unmasked lines, the 16-84 per cent scatter is 10-15 per cent of the filled flux for one or two
-# pixels (visible fraction of 0.7 to 0.5) and 30 per cent for three (0.3).
-FILL_REL_ERROR = 0.2
+# Relative error of the flux filled in the masked pixels of a line: the first value, or the second
+# divided by the visible fraction of the profile if it is larger. Masking real unmasked lines, the
+# 16-84 per cent scatter of the total flux is 10 per cent for a visible fraction of 0.5-0.8, 20 per
+# cent for 0.3-0.5, 30 per cent for 0.2-0.3 and 50 per cent for 0.1-0.2. Below 0.1 it is a factor
+# of several, and the flux is not useful.
+FILL_REL_ERROR = (0.2, 0.1)
 
 
 def gas_sigma_max_observed(center, inst_sigma, sigma_max_kms, sigma_gas):
@@ -179,8 +181,8 @@ def fill_masked_aperture(wave, flux, error, bad, window, center, width, n_width=
 
     The Gaussian of the given centre and width is scaled by least squares to the unmasked pixels
     within ``n_width`` widths, and it replaces the masked pixels of ``window`` in that range. The
-    error is that of the resulting linear combination of pixels, plus ``FILL_REL_ERROR`` times the
-    filled flux in quadrature.
+    error is that of the resulting linear combination of pixels, plus the relative error of
+    ``FILL_REL_ERROR`` times the filled flux in quadrature.
 
     Parameters
     ----------
@@ -217,13 +219,14 @@ def fill_masked_aperture(wave, flux, error, bad, window, center, width, n_width=
     filled = lost * np.sum(profile[fitted] * flux[fitted]) / norm
     weight = np.where(window & good, dl, 0.0) + np.where(fitted, lost * profile / norm, 0.0)
     used = weight != 0
-    sigma = np.sqrt(np.sum((weight[used] * error[used])**2) + (FILL_REL_ERROR * filled)**2)
+    relative = max(FILL_REL_ERROR[0], FILL_REL_ERROR[1] / visible)
+    sigma = np.sqrt(np.sum((weight[used] * error[used])**2) + (relative * filled)**2)
     return float(total + filled), float(sigma), visible
 
 
 def correct_degenerate_best_groups(tab_best, keys, wave, gas, error, bad, lsf,
                                    anchor_velocity, sigma_limits, n_resolution=3.0,
-                                   n_width=3.0, n_sigma=2.0, min_visible=0.3):
+                                   n_width=3.0, n_sigma=2.0, min_visible=0.1):
     """Replace degenerate BEST blend groups by their aperture flux.
 
     For each fiber the fitted BEST lines are grouped when their centres, at the anchor
@@ -233,10 +236,10 @@ def correct_degenerate_best_groups(tab_best, keys, wave, gas, error, bad, lsf,
     largest |f_i| then receives the aperture flux of the gas spectrum in that window and
     the aperture error, the anchor velocity and the instrumental width; the other lines of
     the group become NaN.  The masked pixels of that line are filled with its Gaussian profile
-    (``fill_masked_aperture``).  When less than ``min_visible`` of the profile is unmasked, the
-    group keeps the fitted BEST values.  ``degen_<line>_best`` is 1 for the line carrying the
+    (``fill_masked_aperture``).  When less than ``min_visible`` of the profile is unmasked, there
+    is no measurement: all the lines of the group become NaN.  ``degen_<line>_best`` is 1 for the line carrying the
     group flux, 2 for the lines merged into it, 3 as 1 but with more than 1 per cent of the
-    profile filled, 4 for the lines of a degenerate group not replaced because of the mask, and
+    profile filled, 4 for the lines of a degenerate group not measured because of the mask, and
     0 otherwise.
 
     Parameters
@@ -262,7 +265,7 @@ def correct_degenerate_best_groups(tab_best, keys, wave, gas, error, bad, lsf,
         Grouping separation in FWHM, window half-width in dispersions and degeneracy
         threshold in aperture sigma.
     min_visible : float
-        Minimum unmasked fraction of the profile of the brightest line to replace the group.
+        Minimum unmasked fraction of the profile of the brightest line to measure the group.
 
     Returns
     -------
@@ -304,17 +307,16 @@ def correct_degenerate_best_groups(tab_best, keys, wave, gas, error, bad, lsf,
             carrier = group[int(np.argmax(np.abs(fluxes)))]
             flux, sigma, visible = fill_masked_aperture(
                 wave, gas[i], error[i], bad[i], window, centers[carrier], inst[carrier], n_width)
-            if visible < min_visible:
-                for k in group:
-                    tab_best[f'degen_{keys[fitted[k]]}_best'][i] = 4
-                continue
+            measured = visible >= min_visible
             for k in group:
                 key = keys[fitted[k]]
                 for field in fields:
                     column = f'{field}_{key}_best'
                     if column in tab_best.colnames:
                         tab_best[column][i] = np.nan
-                tab_best[f'degen_{key}_best'][i] = 2
+                tab_best[f'degen_{key}_best'][i] = 2 if measured else 4
+            if not measured:
+                continue
             key = keys[fitted[carrier]]
             tab_best[f'flux_{key}_best'][i] = flux
             tab_best[f'e_flux_{key}_best'][i] = sigma

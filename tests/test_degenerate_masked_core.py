@@ -70,13 +70,16 @@ class DegenerateMaskedCoreTest(unittest.TestCase):
 
     def test_best_table(self):
         """Flags and values without mask, with a small mask and with a large one."""
-        for n, count, flags, flux in ((0, 1, (2, 1), FLUX), (2, 1, (2, 3), FLUX), (4, 0, (4, 4), 290.0)):
+        for n, count, flags, flux in ((0, 1, (2, 1), FLUX), (2, 1, (2, 3), FLUX), (3, 1, (2, 3), FLUX), (6, 0, (4, 4), np.nan)):
             with self.subTest(masked=n):
                 done, best = replaced(n)
                 self.assertEqual(done, count)
                 self.assertEqual(tuple(best[f'degen_{key}_best'][0] for key in KEYS), flags)
-                self.assertAlmostEqual(best[f'flux_{KEYS[1]}_best'][0] / flux, 1, delta=0.01)
-                self.assertEqual(np.isnan(best[f'flux_{KEYS[0]}_best'][0]), n < 4)
+                self.assertTrue(np.isnan(best[f'flux_{KEYS[0]}_best'][0]))
+                if done:
+                    self.assertAlmostEqual(best[f'flux_{KEYS[1]}_best'][0] / flux, 1, delta=0.01)
+                else:
+                    self.assertTrue(np.isnan(best[f'flux_{KEYS[1]}_best'][0]))
 
     def test_flag_is_in_the_compact_products(self):
         """The compact profile keeps the ``degen`` columns."""

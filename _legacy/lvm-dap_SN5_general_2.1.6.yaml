@@ -193,4 +193,4 @@ lv_star_guess_chi2_factor: null
 best_degenerate_n_sigma: 2.0
 # The masked pixels of the line are filled with its Gaussian profile. With less than this fraction
 # of the profile unmasked, the group keeps the fitted BEST values.
-best_degenerate_min_visible: 0.3
+best_degenerate_min_visible: 0.1
