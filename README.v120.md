@@ -71,8 +71,7 @@ After a successful installation, the directory should be structured as follows:
 ├── poetry.lock
 ├── pyproject.toml
 ├── README.md
-├── README.rst
-└── setup.py
+└── README.rst
 ```
 
 ---
@@ -95,8 +94,8 @@ lvm-dap-conf _examples/data/lvmSFrame-example.fits.gz dap-4-example _legacy/lvm-
 
 ```
 
-### Test 2: Running the notebook lvm-dap-conf.ipynb located in the notebook
-director.
+### Test 2: Running the notebook lvm-dap-conf_v1.1.0.ipynb located in the notebooks
+directory (algorithm of version 1.1.0; the notebook of 2.1.6 is lvm-dap-conf.ipynb).
 
 
 1. Download the example FITS file:

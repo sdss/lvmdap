@@ -360,14 +360,6 @@ lvmdap.output_precision
    :undoc-members:
    :show-inheritance:
 
-lvmdap.pek_tools_PM_dependent
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-.. automodule:: lvmdap.pek_tools_PM_dependent
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
 lvmdap.random_seed
 ~~~~~~~~~~~~~~~~~~
 
@@ -439,14 +431,6 @@ lvmdap._cmdline.dap_clean_st_mw
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. automodule:: lvmdap._cmdline.dap_clean_st_mw
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
-lvmdap._cmdline.dap_joshua
-~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-.. automodule:: lvmdap._cmdline.dap_joshua
    :members:
    :undoc-members:
    :show-inheritance:
@@ -550,10 +534,6 @@ lvmdap._cmdline.sim_spec_rsp
 Archival scripts
 ----------------
 
-These tracked scripts have dotted filenames and are documented in their source.
+This script is a snapshot of version 1.2.0 (2025-12-18). Its name has dots, so it cannot be imported.
 
-* ``lvmdap/_cmdline/dap.231118.py``
-* ``lvmdap/_cmdline/dap.231124.py``
 * ``lvmdap/_cmdline/dap.251218.py``
-* ``lvmdap/_cmdline/dap.back.py``
-* ``lvmdap/_cmdline/mwm_dap.231025.py``

@@ -39,3 +39,8 @@ notebooks/lvm-dap-conf-tests2.ipynb
 
 docs/sphinx/html/
 docs/sphinx/doctrees/
+
+# Products of the notebooks
+notebooks/output/
+notebooks/marimo/output/
+__marimo__/

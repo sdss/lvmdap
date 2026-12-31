@@ -86,8 +86,7 @@ If the installation went successfully (and you downloaded the data) your tree di
     ├── poetry.lock
     ├── pyproject.toml
     ├── README.md
-    ├── README.rst
-    └── setup.py
+    └── README.rst
 
 and you should be able to run the following example:
 

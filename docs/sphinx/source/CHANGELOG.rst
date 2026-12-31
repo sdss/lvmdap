@@ -20,6 +20,24 @@ product. Since 2.1.3 the product-format version ``PRODVER`` is the same.
   relevant (more than 5 per cent of the profile masked) in 4 of the 2489 replaced lines with
   S/N > 10, without counting Hα and [N II].
 
+2.1.6, notebooks and cleaning of the repository
+------------------------------------------------
+
+* **New notebooks for 2.1.6**, in Jupyter and marimo versions, with their own example data (see :doc:`Notebooks`).
+  ``lvm-dap-conf`` follows the complete procedure with the code of the script. The old versions of ``lvm-dap-conf`` and
+  ``lvm-dap-gen-out-mod`` have now the suffix ``_v1.1.0``. The rest of the old notebooks are in ``notebooks/archive``,
+  without outputs.
+* **New small templates** in ``_rsp``: ``rsp-4.fits`` and ``rsp-36.fits`` are now the empirical DESI templates of
+  version 57 (`doi:10.5281/zenodo.25768488 <https://doi.org/10.5281/zenodo.25768488>`_). They were model templates of
+  version 41. The survey run of 2.1.6 used version 48, and version 57 is now the recommended one.
+* **New example data** in ``_examples/rosette``: binned frame, cube and products of the DR20 exposure 6109.
+* **Removed files, not used by any command, module, test or document:** editor backups, ``build/``, ``dist/``,
+  ``lvm_dap.egg-info/``, ``setup.py`` and ``setup.OLD.py`` (the package is built from ``pyproject.toml``),
+  ``README.231115.md``, the old scripts ``dap.231118.py``, ``dap.231124.py``, ``dap.back.py``, ``dap_joshua.py`` and
+  ``mwm_dap.231025.py``, and ``pek_tools_PM_dependent.py``. The commands of version 1.2.0 (``lvm-dap-outdate`` and
+  ``lvm-dap-conf-v120``) and the files they need are kept.
+* These changes do not modify the results.
+
 2.1.6, σ\* limit of the Magellanic Clouds
 -----------------------------------------
 

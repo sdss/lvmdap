@@ -111,10 +111,6 @@ lvm-dap-3dcube-gen = "lvmdap._cmdline.cube_gen:main"
 "make_binned_sframe.py" = {reference = "cmdline_tools/make_binned_sframe.py", type = "file"}
 
 
-[tool.dephell.main]
-from = {format = "poetry", path = "pyproject.toml"}
-to = {format = "setuppy", path = "setup.py"}
-
 [build-system]
 requires = ["poetry-core>=2.0"]
 build-backend = "poetry.core.masonry.api"

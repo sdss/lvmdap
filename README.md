@@ -37,12 +37,12 @@ lvm-dap-conf --help
 | Path | Contents |
 | --- | --- |
 | [`lvmdap/`](lvmdap/) | Python package, fitting routines, and command entry points |
-| [`_examples/`](_examples/) | Example scripts and analysis files |
+| [`_examples/`](_examples/) | Example scripts and analysis files. [`rosette/`](_examples/rosette/): binned frame, cube and products of the Rosette nebula (DR20) |
 | [`_legacy/`](_legacy/) | YAML configurations, emission-line catalogues, wavelength masks, and Gaia velocity map |
-| [`_rsp/`](_rsp/) | Bundled small DESI resolved stellar population (RSP) libraries |
+| [`_rsp/`](_rsp/) | Bundled small DESI resolved stellar population (RSP) libraries, version 57, for the examples ([details](_rsp/README.md)) |
 | [`_fitting-data/`](_fitting-data/) | Bundled MaStar templates for earlier examples |
 | [`cmdline_tools/`](cmdline_tools/) | Standalone viewers and comparison tools |
-| [`notebooks/`](notebooks/) | Worked examples for fitting, template building, and product inspection |
+| [`notebooks/`](notebooks/) | Notebooks (Jupyter and marimo): the complete procedure of the DAP step by step, products, maps, spectra, cubes and simulations. See [`notebooks/README.md`](notebooks/README.md) |
 | [`datamodel/`](datamodel/) | Repository data-model examples |
 | [`docs/`](docs/) and [`tests/`](tests/) | Documentation source and regression tests |
 

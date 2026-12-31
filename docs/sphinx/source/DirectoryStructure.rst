@@ -37,16 +37,20 @@ developer needs are listed.
     │                            line catalogues (emission_lines_*.LVM),
     │                            mask bands, example YAMLs, gaia_rv_map.fits,
     │                            gas_regions.yaml (gas windows for set-z)
-    ├── _rsp/                    small RSP libraries (rsp-4, rsp-36)
+    ├── _rsp/                    small DESI RSP libraries, version 57
+    │                            (rsp-4, rsp-36)
     ├── _fitting-data/           small MaStar bases (the production DESI RSP
     │                            library is downloaded separately)
     ├── _examples/               end-to-end example on exposure 6109
-    │                            (data/, lvm-dap_6109_end_to_end.yaml)
+    │                            (data/, lvm-dap_6109_end_to_end.yaml);
+    │                            rosette/: binned frame, cube and products of
+    │                            the Rosette nebula (DR20)
     ├── cmdline_tools/           viewers and comparison tool
     │                            (LVMview_DAP_model.py, LVMview_DAP_cube.py,
     │                            LVMcompare_two_DAP_files.py)
     ├── datamodel/               HTML data model of the DAP file
-    ├── notebooks/               example and development notebooks
+    ├── notebooks/               notebooks, Jupyter and marimo (see :doc:`Notebooks`)
+    ├── tools/                   notebooks, example data and Gaia map
     ├── tests/                   pytest suite
     ├── docs/sphinx/             this documentation
     └── pyproject.toml           package metadata and entry points

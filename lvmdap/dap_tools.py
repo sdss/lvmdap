@@ -853,7 +853,7 @@ def replace_nan_inf_with_adjacent_avg(arr):
     # Ensure the input is a numpy array of floats
     """Replace nonfinite cells with an average of finite surrounding cells.
 
-    Used only by archival ``_cmdline`` scripts (e.g. ``dap.back.py``) to fill non-finite RSS values
+    Used by version 1.2.0 (``dap_v120.py``) and by ``gen_output_model.py`` to fill non-finite RSS values
     with the mean of the finite values in a 5 × 7 neighbourhood (fiber × wavelength). The current
     DAP uses ``repair_masked_rss_spectra`` instead.
 
