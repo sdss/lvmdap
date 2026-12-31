@@ -8678,7 +8678,7 @@ def split_fits_emission_hdus(table, ext_name, max_columns=999):
         name = ext_name if idx == 1 else f'{ext_name}{idx}'
         chunk = table[identifiers + value_columns]
         for col in value_columns:
-            if col.startswith('fbound_') and chunk[col].dtype == np.dtype('int8'):
+            if col.startswith(('fbound_', 'degen_')) and chunk[col].dtype == np.dtype('int8'):
                 # Astropy interprets signed int8 as FITS logical by default.
                 chunk[col] = chunk[col].astype(np.int16)
         hdu = fits.BinTableHDU(chunk, name=name)

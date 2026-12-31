@@ -19,7 +19,7 @@ COMPONENT_PRODUCT_VERSIONS = frozenset(('2.0', '2.1.3', '2.1.5', PRODUCT_VERSION
 IDENTIFIERS = ('id', 'id_fib', 'fiberid', 'ID')
 EMISSION_EXTENSION = re.compile(r'(NP|PM|PEK|BEST)_ELINES_[BRI](_SEC)?(\d*)')
 MEASUREMENT = re.compile(
-    r'(?:e_)?(?:flux|vel|disp|EW|sigma_kms)_|(?:best_method|valid|blend|fbound|rbound|X_sq|RMS)_',
+    r'(?:e_)?(?:flux|vel|disp|EW|sigma_kms)_|(?:best_method|valid|blend|degen|fbound|rbound|X_sq|RMS)_',
     re.IGNORECASE,
 )
 COMPACT_MODEL_PLANES = ('org_spec', 'model_spec', 'gas_model_best', 'gas_model_second')

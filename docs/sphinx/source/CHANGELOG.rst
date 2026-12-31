@@ -4,6 +4,22 @@ Changelog
 The version is written in the ``DAP_VER`` keyword of the primary header of every
 product. Since 2.1.3 the product-format version ``PRODVER`` is the same.
 
+2.1.6, masked pixels in the degenerate blends of BEST
+-----------------------------------------------------
+
+* When the fluxes of two blended lines have opposite signs, BEST adopts the flux in an aperture.
+  The masked pixels were not included, so part of the flux was lost when a mask was within the
+  line. They are now filled with the Gaussian profile of the line, scaled to the unmasked pixels,
+  and the error includes 20 per cent of the filled flux.
+* **New YAML entry** ``best_degenerate_min_visible: 0.3``. With a lower unmasked fraction of the
+  profile, the group is not replaced.
+* The columns ``degen_<line>_best`` are now also in the compact products, with two new values: 3
+  (masked pixels filled) and 4 (not replaced because of the mask). They are written as integers.
+  Before, the full products contained them as logical values, so 1 and 2 could not be separated.
+* The fluxes without masked pixels within the line do not change. In exposure 6109 the effect was
+  relevant (more than 5 per cent of the profile masked) in 4 of the 2489 replaced lines with
+  S/N > 10, without counting Hα and [N II].
+
 2.1.6, σ\* limit of the Magellanic Clouds
 -----------------------------------------
 

@@ -159,7 +159,14 @@ Additional columns:
 * PEK and BEST, [O II] 3726,3729 and [S II] 6716,6731: ``rbound`` (0 free,
   1 lower bound, 2 upper bound, −1 not a bounded doublet). A ratio on a bound is
   a limit;
-* ``fbound``: flux-bound flag.
+* ``fbound``: flux-bound flag;
+* BEST: ``degen``, for blended lines whose fitted fluxes have opposite signs. The
+  group is replaced by the flux in an aperture, assigned to its brightest line
+  (1), and the other lines are NaN (2). With 3, masked pixels of the line were
+  filled with its Gaussian profile. With 4, the group was not replaced, because
+  less than ``best_degenerate_min_visible`` of the profile is unmasked: its fluxes
+  should not be used without inspecting the spectrum. It is 0 in the rest of the
+  lines. The ``disp`` of 1 and 3 is the instrumental one, not a measurement.
 
 The compact profile omits the intermediate columns of the joint refinement
 (``_seq``, ``_raw``, ``_analytic_seq``), the global quality columns of the

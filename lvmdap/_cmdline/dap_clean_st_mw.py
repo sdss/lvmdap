@@ -576,7 +576,8 @@ def measure_mw_foreground(wave, model, variance, bad, lsf, stellar, pt, info):
         (float(settings.sigma[3]), float(settings.sigma_gas)),
         n_resolution=float(info.get('line_group_n_resolution', 3.0)),
         n_width=float(info.get('line_group_window_n_sigma', 3.0)),
-        n_sigma=float(info.get('best_degenerate_n_sigma', 2.0)))
+        n_sigma=float(info.get('best_degenerate_n_sigma', 2.0)),
+        min_visible=float(info.get('best_degenerate_min_visible', 0.3)))
     add_best_global_quality(best, wave, gas, create_best_emission_model(wave, best), error, fit_bad)
     return {'NP': np_lines, 'PM': pm, 'PEK': pek, 'BEST': best}
 

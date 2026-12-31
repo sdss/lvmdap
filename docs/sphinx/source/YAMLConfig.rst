@@ -150,6 +150,16 @@ Input and output
      - true
      - true
      - Keep partial results of a fiber when a later step fails.
+   * - ``best_degenerate_n_sigma``
+     - 2.0
+     - 2.0
+     - A blend is degenerate when Σ\|f\| − \|Σf\| is larger than this number of
+       aperture errors. BEST adopts then the flux in the aperture.
+   * - ``best_degenerate_min_visible``
+     - 0.3
+     - 0.3
+     - Minimum unmasked fraction of the profile of the line to replace a
+       degenerate blend. Smaller masks are filled with the Gaussian profile.
    * - ``do_plots``
      - —
      - 1
