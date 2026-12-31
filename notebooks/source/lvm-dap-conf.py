@@ -390,13 +390,13 @@ plt.show()
 # %% stage full_fit
 
 # %% [markdown]
-# **Figure 7.** The spectrum with the brightest H$\alpha$ (top) and a faint one (bottom): data, stellar model, and gas spectrum used to
+# **Figure 7.** The spectrum with the brightest H$\alpha$ (top) and one with a faint H$\alpha$ (bottom): data, stellar model, and gas spectrum used to
 # measure the lines. The first planes of `output_model` are the data (0), the stellar model (1) and the joint model (2).
 
 # %%
 order = np.argsort(np.ma.filled(tab_fe['flux_Halpha_6562.85'], np.nan))
 fig, axes = plt.subplots(2, 1, figsize=(20, 12), sharex=True)
-for ax, row, text in zip(axes, (order[np.isfinite(np.ma.filled(tab_fe['flux_Halpha_6562.85'], np.nan)[order])][-1], order[1]), ('Brightest', 'Faint')):
+for ax, row, text in zip(axes, (order[np.isfinite(np.ma.filled(tab_fe['flux_Halpha_6562.85'], np.nan)[order])][-1], order[1]), ('Brightest in H$\\alpha$', 'Faint in H$\\alpha$')):
     data, stars = output_model[0, row], output_model[1, row]
     ax.plot(wl__w, data, color='black', lw=1, label='Data')
     ax.plot(wl__w, stars, color=nb.CORAL, lw=3, label='Stellar model')
@@ -502,7 +502,7 @@ print('forced_status:', dict(Counter(np.asarray(tab_PT['forced_status']).tolist(
 # ### 6.1 Final tables and averages
 #
 # When the lines of a blended group have fluxes of opposite sign that cancel each other, the group is replaced by the flux in an
-# aperture. The masked pixels are filled with the profile of the line, unless most of it is masked. The columns `degen` contain a flag for these
+# aperture. The masked pixels are filled with the profile of the line. If less than 10% of it is visible, the value is NaN. The columns `degen` contain a flag for these
 # cases. Then, the tables are divided in the B, R and I arms, and in chunks of up to 999 columns (the limit of a FITS table), and the averages of the
 # field are calculated.
 

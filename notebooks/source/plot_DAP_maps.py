@@ -151,7 +151,7 @@ for line in ('Halpha_6562.85', '[OIII]_5006.84', '[SIII]_9530.98'):
 # A large difference between the methods is also the signature of a line with masked samples. In some apertures of this frame
 # the peak of H$\beta$ is masked. Then, all the methods extrapolate the flux from the wings, and they differ by tens of per cent. The
 # columns `degen_<line>_best_C01` show the blended lines affected by the mask: 3 if part of the flux was filled with the profile of the line, and
-# 4 if a degenerate blend could not be replaced (`docs/sphinx/source/Products.rst`).
+# 4 if a degenerate blend could not be measured (`docs/sphinx/source/Products.rst`).
 
 # %%
 lines = ['[OII]_3728.82', 'Hbeta_4861.36', '[OIII]_5006.84', '[NII]_6548.05', 'Halpha_6562.85', '[NII]_6583.45',
