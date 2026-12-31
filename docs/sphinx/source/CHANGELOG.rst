@@ -16,6 +16,7 @@ product. Since 2.1.3 the product-format version ``PRODVER`` is the same.
 * Corrected an undefined variable (``full_verbose``) in ``model_rsp_elines_single_main``, used by the old procedure.
 * The new module ``lvmdap/table_models.py`` calculates the models from the tables.
 * These changes do not modify the results of ``lvm-dap-conf``.
+* Tag ``2.1.6.261231``. It also includes the changes of the next two sections.
 
 2.1.6, masked pixels in the degenerate blends of BEST
 -----------------------------------------------------
