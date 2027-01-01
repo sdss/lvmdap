@@ -106,6 +106,7 @@ heliocentric frame, using the velocity correction conventions of 3DCubeGen.
 - The fitting and selection algorithms are shared with the production
   lvmSFrame path. Binning, resampling, input masks, and instrumental profiles
   change which data reach those algorithms and can change measured results.
-- The 2.1.6 local runner and scheduler use
+- The local runner and scheduler of 2.1.7 use
   `_legacy/lvm-dap_SN5_general_2.1.7.yaml`. It carries the same fit settings as
-  the 2.1.5 template and has a separate default output directory.
+  that of 2.1.6, except for the stellar kinematics method (`fourier`), and has a
+  separate default output directory.

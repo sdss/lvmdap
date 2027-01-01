@@ -250,7 +250,7 @@ Stellar component
      - true
      - Use the Gaia velocity map for the prior.
 
-Stellar kinematics method (2.1.6)
+Stellar kinematics method (2.1.7)
 ---------------------------------
 
 .. list-table::
@@ -263,11 +263,23 @@ Stellar kinematics method (2.1.6)
      - Meaning
    * - ``stellar_kinematics_method``
      - ``grid_self``
-     - ``grid_self``
+     - ``fourier``
      - How v\* and σ\* of each directly fitted spectrum are measured: ``fit3d`` (FIT3D
-       search only), ``nnls``, ``grid`` (template of a previous fit, wide grid) or
+       search only), ``nnls``, ``grid`` (template of a previous fit, wide grid),
        ``grid_self`` (FIT3D search followed by a narrow grid with the RSP mixture of the
-       spectrum itself). The Local Volume refit uses ``grid`` when this is ``grid_self``.
+       spectrum itself), ``fourier`` (FIT3D search followed by a direct fit of the templates
+       of ``rsp-nl-file`` convolved with a Gaussian velocity distribution) or ``fourier_grid``
+       (v\* of ``fourier`` and σ\* of a narrow grid centred on it). The Local Volume refit
+       uses ``grid`` when this is ``grid_self``, and the same method in the other cases.
+   * - ``stellar_fourier_mdegree``
+     - None
+     - ``null``
+     - ``fourier``, ``fourier_grid``: degree of the multiplicative Legendre polynomial;
+       ``null`` = 4.
+   * - ``stellar_hybrid_vel_range``
+     - None
+     - ``null``
+     - ``fourier_grid``: half width of the v\* axis of the σ\* grid (km/s); ``null`` = 5.
    * - ``stellar_grid_self_vel_range``
      - None
      - ``null``
@@ -275,7 +287,7 @@ Stellar kinematics method (2.1.6)
    * - ``stellar_grid_self_sigma_range``
      - None
      - ``null``
-     - ``grid_self``: half width of the σ\* grid (km/s); ``null`` = ``velocity_tolerance`` / 5.
+     - ``grid_self``, ``fourier_grid``: half width of the σ\* grid (km/s); ``null`` = ``velocity_tolerance`` / 5.
    * - ``stellar_sigma``
      - None
      - ``null``

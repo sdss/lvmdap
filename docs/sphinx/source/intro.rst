@@ -49,7 +49,7 @@ Please cite the following papers when using the LVM-DAP:
 * Sánchez, S. F., Méndez-Delgado, J. E., Mejía-Narváez, A., et al. 2026,
   RMxAA, 62, 87 (the Helix paper).
 
-The article on version 2.1.6 is in preparation. The version described here corresponds to the tag ``2.1.6.261231``.
+The article on versions 2.1.6 and 2.1.7 is in preparation. The version described here corresponds to the tag ``2.1.7``.
 
 The LVM survey is described by Drory, N., Blanc, G. A., Kreckel, K., et al.
 2024, arXiv:2405.01637.

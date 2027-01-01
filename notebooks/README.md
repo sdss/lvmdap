@@ -1,4 +1,4 @@
-# Notebooks of LVM-DAP 2.1.6
+# Notebooks of LVM-DAP 2.1.7
 
 All the notebooks run with the data included in the repository (`_examples/rosette`, the Rosette nebula from the SDSS DR20).
 Each one has two versions: Jupyter (`NAME.ipynb`, with the results) and [marimo](https://marimo.io) (`marimo/NAME.py`).

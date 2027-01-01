@@ -4,6 +4,36 @@ Changelog
 The version is written in the ``DAP_VER`` keyword of the primary header of every
 product. Since 2.1.3 the product-format version ``PRODVER`` is the same.
 
+2.1.7, direct fit of the stellar velocity and dispersion
+---------------------------------------------------------
+
+* **New methods of the stellar kinematics**, selected with ``stellar_kinematics_method`` (module ``lvmdap/stellar_fourier.py``):
+
+  * ``fourier``: direct fit of the templates of ``rsp-nl-file``, convolved with a Gaussian velocity distribution through its
+    analytic Fourier transform, with non-negative weights and a multiplicative Legendre polynomial. The method was published by
+    Cappellari & Emsellem (2004) and Cappellari (2017). The implementation is independent, without code of pPXF.
+  * ``fourier_grid``: v\* of ``fourier``, and σ\* of the grid of ``grid_self`` centred on that velocity.
+
+* **The survey configuration uses** ``fourier`` (``_legacy/lvm-dap_SN5_general_2.1.7.yaml``, which replaces the file of 2.1.6).
+  To recover the results of 2.1.6, set ``stellar_kinematics_method: grid_self``, which is still the default when the entry is
+  not set. New optional entries: ``stellar_fourier_mdegree`` (4) and ``stellar_hybrid_vel_range`` (5 km/s).
+* **Only the spectra with a direct stellar fit change.** FIT3D derives the stellar population with v\* and σ\* fixed, as before.
+  If the fit fails, the first loop (FIT3D search) is kept. The Local Volume refit uses the same method.
+* **Recovery in simulations.** Complete analyses of 215 simulated spectra with 25 templates, a S/N of 20 and
+  σ\* between 10 and 200 km/s: the rms of the errors of v\* is 15 km/s with both new methods and 71 km/s with ``grid_self``, and
+  the fraction of errors above 100 km/s decreases from 19 per cent to zero. The correlation between the recovered and injected
+  σ\* is 0.87 (``fourier``), 0.84 (``fourier_grid``) and 0.78 (``grid_self``), with a scatter of 32 to 44 km/s. Therefore, σ\* of
+  individual fibers is still uncertain. The same fit applied to the 1499 bright spectra of the simulation of the article, with 5
+  templates, gives an rms of 18 km/s in v\*, instead of 73 km/s.
+* **Agreement with the Rust version.** In 211 simulated spectra with a direct fit, both implementations of ``fourier`` agree within
+  0.06 km/s in v\* and 0.5 km/s in σ\*. For ``fourier_grid`` v\* agrees in the same way, and the median difference in σ\* is
+  0.9 km/s, with a maximum of 41 km/s.
+* **Real data.** In binned frames of the Rosette, the LMC and IC 1613, the median change of the Hα flux is 0.00, 0.02 and 1 per
+  cent, respectively, with respect to 2.1.6. In the binned frames of M 83 and NGC 1365 it is 0.5 and 0.4 per cent. Hδ in M 83
+  decreases by 7 per cent (median of 4 apertures).
+* **Limitation.** A velocity or a dispersion at the limit of its range is not a measurement. In M 83, 7 of the 24 directly fitted
+  apertures stop at the lower limit of the velocity, and 6 of them also at the limit of σ\* (300 km/s).
+
 2.1.6, final documentation
 --------------------------
 

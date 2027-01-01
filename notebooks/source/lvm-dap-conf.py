@@ -1,7 +1,7 @@
 # %% [markdown]
-# # LVM-DAP 2.1.6 step by step: `lvm-dap-conf`
+# # LVM-DAP 2.1.7 step by step: `lvm-dap-conf`
 #
-# This notebook follows the standard procedure of the LVM Data Analysis Pipeline (LVM-DAP), version 2.1.6, for one
+# This notebook follows the standard procedure of the LVM Data Analysis Pipeline (LVM-DAP), version 2.1.7, for one
 # exposure. **It runs the same code as the command `lvm-dap-conf`.** The main function of the script
 # (`_run_dap_yaml`, in `lvmdap/_cmdline/dap.py`) is divided into 20 stages. Each stage is one cell, taken directly from
 # the source code, with an explanation before it and the most relevant plots after it. The last section compares the
@@ -325,8 +325,8 @@ print('Spectra cleaned:', 0 if cleaned is None else int(np.sum(cleaned)))
 # (5)** in the range of `w-range-nl` (3750-4200 Å). For each one:
 #
 # 1. FIT3D gives a first estimate of $v_\star$, $\sigma_\star$ and $A_V$.
-# 2. A narrow grid around these values (`stellar_kinematics_method: grid_self`, $\pm$`velocity_tolerance`/5) refines $v_\star$ and $\sigma_\star$ with
-#    the template of the same spectrum.
+# 2. A direct fit that starts at these values (`stellar_kinematics_method: fourier`) measures $v_\star$ and $\sigma_\star$ with
+#    the templates of `rsp-nl-file` convolved with a Gaussian velocity distribution.
 # 3. The coefficients of the templates are obtained with both values fixed.
 #
 # The parameters and coefficients are then interpolated in the sky, and assigned to the spectra without a fit. Therefore, the stellar parameters

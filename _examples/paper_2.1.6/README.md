@@ -29,7 +29,8 @@ The products of the article were obtained during the preparation of version 2.1.
 | Products | `DAP_SHA` |
 | --- | --- |
 | Main simulation and grid of simulations | `fdc7660-dirty` |
-| Simulation with dispersions up to 200 km/s | `c5c79ca` |
+| Simulation with dispersions up to 200 km/s, first loop and `grid_self` | `c5c79ca` |
+| The same simulation and the main one, with `fourier` (version 2.1.7) | `d188f34` |
 | Test of the limit of the dispersion | `bcdc8cc` |
 | 6109 and 61739, fibers | `ab624ab-dirty` (6109 with the correction of the PEK tables of `68e67f5`) |
 | 3489, fibers, first analysis and re-analysis | `ab624ab-dirty` |
@@ -39,4 +40,4 @@ The products of the article were obtained during the preparation of version 2.1.
 | 35145, binned frame | `673851d` |
 | All the cubes | `2c1ccd2` |
 
-The tag `2.1.6.261231` corresponds to `a005fab`. The differences between these revisions are described in the [changelog](../../docs/sphinx/source/CHANGELOG.rst).
+The tag `2.1.6.261231` corresponds to `a005fab`. The revision `d188f34` belongs to version 2.1.7, and its code is the same as that of the tag `2.1.7`. The differences between these revisions are described in the [changelog](../../docs/sphinx/source/CHANGELOG.rst).

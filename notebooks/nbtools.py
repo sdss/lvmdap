@@ -81,7 +81,7 @@ def run_command(entry, *arguments, quiet=True):
 
 
 def write_config(path, **changes):
-    """Write the survey configuration of version 2.1.6 with the local paths of the example.
+    """Write the survey configuration of version 2.1.7 with the local paths of the example.
 
     The input is ``_legacy/lvm-dap_SN5_general_2.1.7.yaml``. Only the paths, the templates (the two small DESI libraries
     of the repository, with 36 and 4 spectra, in place of those with 342 and 36), the Gaia catalogue (stored with the

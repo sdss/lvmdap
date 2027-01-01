@@ -2,19 +2,19 @@
 
 LVM-DAP analyzes spectra from the SDSS-V Local Volume Mapper. It fits the integrated spectrum, models the stellar continuum, measures emission lines, and writes spectral models and fit diagnostics. The YAML-driven pipeline accepts LVM exposures, generic row-stacked spectra (RSS), LVM simulations, and reconstructed FITS cubes in the original 3DCubeGen or named-extension LVM format.
 
-## Version 2.1.6
+## Version 2.1.7
 
-This is the final version of the 2.1.x series, described in the article *SDSS-V Local Volume Mapper (LVM): the Data Analysis Pipeline version 2.1.6* (in preparation). It corresponds to the tag [`2.1.6.261231`](https://github.com/sdss/lvmdap/tree/2.1.6.261231). The later commits change only the documentation and the examples. The complete list of changes is in the [changelog](docs/sphinx/source/CHANGELOG.rst). Main changes:
+This is the production version, described in the article *SDSS-V Local Volume Mapper (LVM): Data Analysis Pipeline version 2* (in preparation). It corresponds to the tag [`2.1.7`](https://github.com/sdss/lvmdap/tree/2.1.7). It differs from 2.1.6 (tag [`2.1.6.261231`](https://github.com/sdss/lvmdap/tree/2.1.6.261231)) only in the measurement of the stellar velocity and dispersion of the directly fitted spectra. The complete list of changes is in the [changelog](docs/sphinx/source/CHANGELOG.rst). Main changes:
 
 - Bin native LVM SFrames into hexagonal apertures with `lvm-dap-bin-frame` and reconstruct spatial cubes from one or more SFrames with `lvm-dap-3dcube-gen`.
 - Fit reconstructed cubes with the shared stellar and emission-line workflow. Named-extension LVM cubes carry their own mask, inverse variance, and instrumental line-spread function (LSF).
 - The survey configuration uses the masked `nspline` continuum correction (`nsp_width: 51` Å), enables forced secondary measurements, and disables joint refinement.
 - SIMBAD lookups can try alternate mirrors after a connection or service error. A TAP query error such as a busy-service response can still stop classification. Magellanic Cloud runs continue without star cleaning if the Gaia catalogue cannot be obtained.
 - In the Local Volume refit, an unusable BEST flux error for a Milky Way line triggers masking of that line's fitted ±3σ window in the affected spectrum.
-- DAP and MODEL products record version 2.1.6 and the source commit (`DAP_SHA`).
+- DAP and MODEL products record the version (2.1.7) and the source commit (`DAP_SHA`).
 - Stellar kinematics (see [Stellar velocity and dispersion](#stellar-velocity-and-dispersion)): a cross-correlation (CCF) guess precedes each direct stellar fit, which now uses the observed spectrum with only the detected emission lines masked. The `RSP` table gains `ccf_*` columns, and the integrated CCF is saved as `ccf_integrated.LABEL.png`.
 - The per-fiber `# Gaia star fit` log lines are printed only with `verbose: true`.
-- Stellar kinematics method (`stellar_kinematics_method`): `fit3d`, `nnls`, `grid` or `grid_self`. The survey configuration uses `grid_self`: after the FIT3D search, v\* and σ\* of each bright spectrum are measured on a narrow 2D grid with its own template; the Local Volume refit uses a wide grid with the brightest spectrum's template (see [Stellar kinematics method](#stellar-kinematics-method)).
+- Stellar kinematics method (`stellar_kinematics_method`): `fit3d`, `nnls`, `grid`, `grid_self`, `fourier` or `fourier_grid`. The survey configuration uses `fourier` since 2.1.7: after the FIT3D search, v\* and σ\* of each bright spectrum are measured by a direct fit of the templates convolved with a Gaussian velocity distribution (see [Stellar kinematics method](#stellar-kinematics-method)).
 - The RSP templates are not convolved with the instrumental LSF in the NNLS and grid methods: they already have the LVM resolution.
 - Gaia foreground matching on binned frames uses the size of each aperture: an equal-area radius of 17.65″ × √`nmember` instead of one native fiber at the bin centre. The same radius is used by the Gaia star cleaning.
 - BEST in degenerate blends (two blended lines with fluxes of opposite signs): the masked pixels within the line are filled with its Gaussian profile, scaled to the unmasked pixels. If less than 10% of the profile is not masked (`best_degenerate_min_visible: 0.1`), the group is not measured. The `degen_<line>_best` columns record these cases.
@@ -25,7 +25,7 @@ This is the final version of the 2.1.x series, described in the article *SDSS-V 
 
 ## Install from source
 
-Use an isolated Python environment with Python 3.11 or newer. Version 2.1.5 was tested on Python 3.11 and 3.12, and the 2.1.6 deployment uses Python 3.12. `pip` installs the declared dependencies, including NumPy, Astropy, astroquery and pyPipe3D.
+Use an isolated Python environment with Python 3.11 or newer. Version 2.1.5 was tested on Python 3.11 and 3.12, and the deployments of 2.1.6 and 2.1.7 use Python 3.12. `pip` installs the declared dependencies, including NumPy, Astropy, astroquery and pyPipe3D.
 
 ```sh
 conda create -n lvmdap -c conda-forge python=3.12
@@ -233,20 +233,24 @@ In the Local Volume refit, the brightest continuum spectrum among the galaxy fib
 
 ### Stellar kinematics method
 
-`stellar_kinematics_method` selects how the stellar velocity (v\*) and dispersion (σ\*) of each directly fitted spectrum are measured. With `nnls` and `grid`, FIT3D then fits the stellar population with v\* and σ\* fixed; if the method fails for a spectrum, the FIT3D search above is kept.
+`stellar_kinematics_method` selects how the stellar velocity (v\*) and dispersion (σ\*) of each directly fitted spectrum are measured. With all the methods except `fit3d`, FIT3D then fits the stellar population with v\* and σ\* fixed; if the method fails for a spectrum, the FIT3D search above is kept.
 
 - **`fit3d`:** the FIT3D search described above.
 - **`nnls`:** non-negative least squares of the `rsp-nl-file` templates on a velocity grid and then a dispersion grid (10 km/s steps), each minimum refined with a parabola.
 - **`grid`:** one fixed template, the RSP mixture of a previous fit (Local Volume refit: the brightest spectrum; otherwise the integrated spectrum), dust-attenuated with that fit's A_V. The template is broadened by σ\* only and shifted to v\* on a 2D grid with 5 km/s steps: v\* over ±`velocity_tolerance` around the starting value (within the `redshift` bounds) and σ\* over the `sigma` range. Only the shape is compared: the model is multiplied by a weighted least-squares cubic spline with knots every `stellar_ratio_smooth_dw` Å (5 Å when unset). The χ² minimum is refined with a 2D quadratic. A minimum at the edge of an axis is reported at the edge, flagged in the log, with half of that axis's range as its error.
-- **`grid_self`:** the Local Volume refit turns it into `grid`. In the other fits, each directly fitted (bright) spectrum first gets the FIT3D search (first loop). Its own RSP mixture and A_V then give the template of a narrow 2D grid (5 km/s steps) within ±`stellar_grid_self_vel_range` and ±`stellar_grid_self_sigma_range` of the first-loop v\* and σ\*, and FIT3D is repeated with both fixed. σ\* stays within the `sigma` limits. If v\* falls at the edge, the grid is moved there, at most three times and within the `redshift` bounds. The integrated spectrum keeps the FIT3D search. If the grid fails, the first loop is kept. This is the default when `stellar_kinematics_method` is not set.
+- **`grid_self`:** the Local Volume refit turns it into `grid`. In the other fits, each directly fitted (bright) spectrum first gets the FIT3D search (first loop). Its own RSP mixture and A_V then give the template of a narrow 2D grid (5 km/s steps) within ±`stellar_grid_self_vel_range` and ±`stellar_grid_self_sigma_range` of the first-loop v\* and σ\*, and FIT3D is repeated with both fixed. σ\* stays within the `sigma` limits. If v\* falls at the edge, the grid is moved there, at most three times and within the `redshift` bounds. The integrated spectrum keeps the FIT3D search. If the grid fails, the first loop is kept. This was the survey method of 2.1.6, and it is the default when `stellar_kinematics_method` is not set.
+- **`fourier`** (2.1.7, survey method): the FIT3D search is the first loop. The spectrum and the templates of `rsp-nl-file` are then rebinned to a uniform ln λ grid, and the templates are convolved with a Gaussian line-of-sight velocity distribution through its analytic Fourier transform, which is valid also for σ\* below one pixel. At each step the weights of the templates are non-negative, and a multiplicative Legendre polynomial absorbs the differences in the shape of the continuum. v\* and σ\* are free within the `redshift` bounds and the limits of σ\*, and FIT3D is repeated with both fixed. If the fit fails, the first loop is kept. The Local Volume refit uses this method too. The method follows [Cappellari & Emsellem (2004)](https://doi.org/10.1086/381875) and [Cappellari (2017)](https://doi.org/10.1093/mnras/stw3020); the implementation (`lvmdap/stellar_fourier.py`) is independent and does not use pPXF.
+- **`fourier_grid`** (2.1.7): v\* of `fourier`, and σ\* of the `grid_self` grid centred on that fit, with v\* limited to ±`stellar_hybrid_vel_range`.
 
-The RSP templates already have the LVM instrumental resolution, so the `nnls` and `grid` methods broaden them by σ\* only. The line mask is the one described above.
+The RSP templates already have the LVM instrumental resolution, so all these methods broaden them by σ\* only. The line mask is the one described above.
 
 | YAML key | Survey value | Role |
 | --- | --- | --- |
-| `stellar_kinematics_method` | `grid_self` | `fit3d`, `nnls`, `grid` or `grid_self` |
+| `stellar_kinematics_method` | `fourier` | `fit3d`, `nnls`, `grid`, `grid_self`, `fourier` or `fourier_grid` |
+| `stellar_fourier_mdegree` | `null` | `fourier` and `fourier_grid`: degree of the multiplicative Legendre polynomial; unset or `null` = 4 |
+| `stellar_hybrid_vel_range` | `null` | `fourier_grid`: half width (km/s) of the v\* axis of the σ\* grid; unset or `null` = 5 |
 | `stellar_grid_self_vel_range` | `null` | `grid_self` only: half width (km/s) of the v\* grid around the first-loop value; unset or `null` = `velocity_tolerance`/5 (30 km/s) |
-| `stellar_grid_self_sigma_range` | `null` | `grid_self` only: half width (km/s) of the σ\* grid; unset or `null` = `velocity_tolerance`/5 (30 km/s) |
+| `stellar_grid_self_sigma_range` | `null` | `grid_self` and `fourier_grid`: half width (km/s) of the σ\* grid; unset or `null` = `velocity_tolerance`/5 (30 km/s) |
 | `stellar_sigma` | `null` | σ\* search of the stars only, `[start, step, min, max]` in km/s; unset or `null` = `sigma`, whose maximum (30 km/s) also limits the width of the gas lines |
 | `stellar_sigma_cloud` | `[30, 10, 0.1, 90]` | `stellar_sigma` of the pointings in the LMC, SMC and Magellanic Bridge, set by `lvm-dap-yaml-set-z`, which also sets `stellar_grid_self_sigma_range` to its maximum; an explicit `stellar_sigma` is kept |
 | `stellar_ratio_smooth_dw` | 5 Å | Width of the spline that matches the data/model shape in the grid, the NNLS fit and the FIT3D nonlinear fit (direct fits only); `null` keeps the FIT3D median-ratio smoothing |
@@ -314,7 +318,7 @@ the selected estimator's measurements and its existing common-pixel scoring.
 - The scripts in `cmdline_tools/` are installed in the active environment's `bin/` with their original file names. They include `LVMview_DAP_model.py` for model spectra and `LVMcompare_two_DAP_files.py` for product comparisons. Run each script with `--help` for usage.
 - `lvm-dap-conf-v120` and `lvm-dap-outdate` are legacy entry points. Auxiliary commands include `lvm-dap-cube2map`, `lvm-dap-gas-cube-extractor`, `lvm-dap-preprocess-muse`, `lvm-dap-preprocess-manga`, and `lvm-dap-mwm-dap`. `lvm-dap-coadd-cubes` and `lvm-dap-clean-outputs` were removed in 2.1.5. See their command-specific help.
 
-## Bin an exposure and run the 2.1.6 survey configuration
+## Bin an exposure and run the 2.1.7 survey configuration
 
 From the root of your checkout, place the native DR20 frame
 `lvmSFrame-00004297.fits` in the working directory and bin it:
@@ -355,7 +359,7 @@ Other 2.1.5 changes: NumPy 2 support; NP Monte Carlo errors only for the deliver
 
 ## Notebooks
 
-The directory [`notebooks/`](notebooks/) contains nine notebooks for version 2.1.6, each one in two versions: Jupyter (`NAME.ipynb`, with the results) and [marimo](https://marimo.io) (`marimo/NAME.py`).
+The directory [`notebooks/`](notebooks/) contains nine notebooks, written and executed with version 2.1.6 and valid for 2.1.7, each one in two versions: Jupyter (`NAME.ipynb`, with the results) and [marimo](https://marimo.io) (`marimo/NAME.py`).
 
 | Notebook | Content |
 | --- | --- |
@@ -387,7 +391,7 @@ The two notebooks with the suffix `_v1.1.0` reproduce the algorithm of that vers
 
 ## References
 
-Cite the pipeline paper when using LVM-DAP. The survey overview describes LVM's scientific motivation and design, and the Helix paper explains the public Helix data and DAP products. The article on version 2.1.6 is in preparation; meanwhile, give the tag used in your analysis.
+Cite the pipeline paper when using LVM-DAP. The survey overview describes LVM's scientific motivation and design, and the Helix paper explains the public Helix data and DAP products. The article on versions 2.1.6 and 2.1.7 is in preparation; meanwhile, give the tag used in your analysis.
 
 - Sánchez et al. (2025), *The SDSS-V Local Volume Mapper: Data Analysis Pipeline*, AJ **169**, 52. [SciXplorer](https://scixplorer.org/abs/2025AJ....169...52S/abstract) · [Journal article](https://doi.org/10.3847/1538-3881/ad93bb)
 - Drory et al. (2024), *The SDSS-V Local Volume Mapper (LVM): Scientific Motivation and Project Overview*, AJ **168**, 198. [SciXplorer](https://scixplorer.org/abs/2024AJ....168..198D/abstract) · [Journal article](https://doi.org/10.3847/1538-3881/ad6de9)
