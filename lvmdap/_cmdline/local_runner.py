@@ -227,7 +227,7 @@ def main(argv=None):
     parser.add_argument('--rsp-nl-file', type=Path, required=True)
     parser.add_argument('--output-path', type=Path, required=True)
     parser.add_argument('--gaia-cache-dir', type=Path)
-    parser.add_argument('--yaml', type=Path, default=legacy / 'lvm-dap_SN5_general_2.1.6.yaml')
+    parser.add_argument('--yaml', type=Path, default=legacy / 'lvm-dap_SN5_general_2.1.7.yaml')
     parser.add_argument('--output-profile', choices=('compact', 'full'))
     parser.add_argument('--fiber-workers', type=int, default=1)
     parser.add_argument('--catalog-cache', type=Path, default=Path(DEFAULT_CATALOG))

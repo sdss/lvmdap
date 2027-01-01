@@ -1,4 +1,4 @@
-output_path: /storage/LVM/spectro/analysis/lvmdap/1.4.0-alpha/2.1.6/
+output_path: /storage/LVM/spectro/analysis/lvmdap/1.4.0-alpha/2.1.7/
 lvmdap_dir: /path/to/lvmdap  # lvm-dap-run writes the installed package location
 rsp-file: /storage/LVM/lvmdap/desi_templates/desi-d48ts-obs-cl-342.fits
 sigma-inst: 0.01
@@ -63,14 +63,24 @@ n_iter: 5
 peak_threshold: 2
 n_cut_peaks: 1
 velocity_tolerance: 150
-# Stellar v* and sigma*: fit3d (FIT3D search), nnls (NNLS of the rsp-nl-file templates), grid (2D v*/sigma*
-# grid at 5 km/s with the previous fit's template, LV: brightest spectrum) or grid_self (production:
-# the FIT3D search is the first loop, then a narrow grid around its v*, sigma* with that star's own
-# template; the LV refit turns grid_self into grid); nnls/grid/grid_self then run FIT3D with both fixed
-stellar_kinematics_method: grid_self
-# grid_self outside the LV refit, directly fitted (bright) spectra only: half widths (km/s) of the
-# grid around the first-loop v* and sigma* (sigma* stays within the 'sigma' limits).
-# null = velocity_tolerance / 5 (30 km/s). For only the FIT3D search: stellar_kinematics_method: fit3d
+# Stellar v* and sigma* of the directly fitted spectra:
+#   fourier      (production since 2.1.7) the FIT3D search is the first loop, then a direct fit of the rsp-nl-file
+#                templates convolved with a Gaussian velocity distribution, with a multiplicative polynomial
+#   fourier_grid v* of fourier, and sigma* of a narrow grid centred on it
+#   grid_self    (production of 2.1.6) first loop, then a narrow grid around it with that star's own template;
+#                the LV refit turns it into grid
+#   grid         2D v*/sigma* grid at 5 km/s with the previous fit's template (LV: brightest spectrum)
+#   nnls         NNLS of the rsp-nl-file templates
+#   fit3d        only the FIT3D search
+# All but fit3d then run FIT3D with both values fixed.
+stellar_kinematics_method: fourier
+# fourier and fourier_grid: degree of the multiplicative Legendre polynomial. null = 4
+stellar_fourier_mdegree: null
+# fourier_grid: half width (km/s) of the v* axis of the sigma* grid around the v* of fourier. null = 5
+stellar_hybrid_vel_range: null
+# grid_self outside the LV refit (directly fitted spectra only): half widths (km/s) of the
+# grid around the first-loop v* and sigma* (sigma* stays within the limits of its search).
+# The second one is also that of the sigma* grid of fourier_grid. null = velocity_tolerance / 5 (30 km/s)
 stellar_grid_self_vel_range: null
 stellar_grid_self_sigma_range: null
 # sigma* search of the stars only (km/s): [start, step, min, max]. null = the 'sigma' entry, whose

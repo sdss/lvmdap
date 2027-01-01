@@ -65,7 +65,7 @@ print('Input frame:', nb.FRAME.name)
 # ### 1.2 Configuration file
 #
 # The DAP reads its parameters from a YAML file. We start from the configuration of the survey,
-# `_legacy/lvm-dap_SN5_general_2.1.6.yaml`, and we change only:
+# `_legacy/lvm-dap_SN5_general_2.1.7.yaml`, and we change only:
 #
 # * the paths;
 # * the stellar templates: the repository includes the libraries of 36 (`rsp-file`, for the decomposition) and 4 spectra

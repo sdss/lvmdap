@@ -185,6 +185,25 @@ class FIT3DSetupTest(unittest.TestCase):
         grid.assert_not_called()
         self.assertEqual(len(fits), 1)
 
+    def test_fourier_methods_fix_their_values_in_the_second_fit(self):
+        target = 'lvmdap.stellar_fourier.fit_stellar_kinematics_fourier_grid'
+        kin = dict(z=Z + 2e-5, e_z=1e-6, sigma=21., e_sigma=3., z_at_edge=False, sigma_at_edge=False)
+        for method in ('fourier', 'fourier_grid'):
+            with patch(target, return_value=kin) as direct:
+                grid, fits, _ = self._grid_self_calls(150., stellar_kinematics_method=method,
+                                                      stellar_fourier_mdegree=0, stellar_hybrid_vel_range=8)
+            grid.assert_not_called()
+            call = direct.call_args.kwargs
+            self.assertEqual([call[k] for k in ('method', 'mdegree', 'vel_range', 'sigma_range', 'sigma_bounds')],
+                             [method, 0, 8., 30., (.1, 30.)])
+            self.assertEqual([fits[1].kwargs[k] for k in ('min_redshift', 'max_redshift', 'min_sigma', 'max_sigma')],
+                             [kin['z'], kin['z'], 21., 21.])
+            # unset keys: degree 4 and 5 km/s; a failure keeps the first loop
+            with patch(target, side_effect=ValueError('no fit')) as direct:
+                _, fits, _ = self._grid_self_calls(150., stellar_kinematics_method=method)
+            self.assertEqual([direct.call_args.kwargs[k] for k in ('mdegree', 'vel_range')], [4, 5.])
+            self.assertEqual(len(fits), 1)
+
     def test_stellar_sigma_is_for_the_stars_only(self):
         grid, fits, _ = self._grid_self_calls(150., stellar_sigma=[40, 10, .1, 250])
         self.assertEqual(grid.call_args.kwargs['sigma_bounds'], (.1, 250.))

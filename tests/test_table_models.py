@@ -37,7 +37,7 @@ class ProductCommands(unittest.TestCase):
     def setUpClass(cls):
         cls._folder = tempfile.TemporaryDirectory()
         cls.folder = Path(cls._folder.name)
-        config = yaml.safe_load((REPO / '_legacy/lvm-dap_SN5_general_2.1.6.yaml').read_text())
+        config = yaml.safe_load((REPO / '_legacy/lvm-dap_SN5_general_2.1.7.yaml').read_text())
         config.update({'output_path': str(cls.folder), 'lvmdap_dir': str(REPO), 'rsp-file': str(REPO / '_rsp/rsp-36.fits'),
                        'rsp-nl-file': str(REPO / '_rsp/rsp-4.fits'), 'do_plots': 0})
         cls.config = cls.folder / 'fit.yaml'

@@ -8106,11 +8106,13 @@ def fit_individual_rss_spectrum_or_adopt_result(
         # (v*, sigma*) grid around them follows, and FIT3D is repeated with both fixed. Half
         # widths: YAML stellar_grid_self_{vel,sigma}_range, by default velocity_tolerance / 5.
         # Any failure keeps the first loop.
+        # Version 2.1.7: fourier and fourier_grid measure v* and sigma* at the same point with the
+        # direct fit of stellar_fourier.py; fourier_grid takes sigma* from the narrow grid.
         grid_self_range, grid_self_sigma = (
             float(getattr(args, 'velocity_tolerance', 100.0)) / 5
             if getattr(args, key, None) is None else float(getattr(args, key))
             for key in ('stellar_grid_self_vel_range', 'stellar_grid_self_sigma_range'))
-        if (kinematics_method == 'grid_self'
+        if (kinematics_method in ('grid_self', 'fourier', 'fourier_grid')
                 and direct_kinematics and not fixed_stellar_redshift):
             try:
                 from lvmdap.fiber_parallel import copy_stellar_fit
@@ -8121,12 +8123,21 @@ def fit_individual_rss_spectrum_or_adopt_result(
                     if extra is not None:
                         grid_bad |= extra
                 first_v, first_s = float(SPS.best_redshift) * __c__, float(SPS.best_sigma)
-                grid_kin = fit_stellar_kinematics_grid_self(
-                    wl, flux, eflux, lsf, grid_bad, SPS=SPS, w_range_nl=args.w_range_nl,
-                    vel_range=grid_self_range,
-                    sigma_range=grid_self_sigma,
-                    z_bounds=tuple(map(float, args.redshift[2:4])), sigma_bounds=(s_low, s_high),
-                    dw=float(getattr(args, 'stellar_ratio_smooth_dw', None) or 5.))
+                limits = dict(z_bounds=tuple(map(float, args.redshift[2:4])), sigma_bounds=(s_low, s_high),
+                              dw=float(getattr(args, 'stellar_ratio_smooth_dw', None) or 5.))
+                if kinematics_method == 'grid_self':
+                    grid_kin = fit_stellar_kinematics_grid_self(
+                        wl, flux, eflux, lsf, grid_bad, SPS=SPS, w_range_nl=args.w_range_nl,
+                        vel_range=grid_self_range, sigma_range=grid_self_sigma, **limits)
+                else:
+                    from lvmdap.stellar_fourier import fit_stellar_kinematics_fourier_grid
+                    mdegree = getattr(args, 'stellar_fourier_mdegree', None)
+                    half_width = getattr(args, 'stellar_hybrid_vel_range', None)
+                    grid_kin = fit_stellar_kinematics_fourier_grid(
+                        wl, flux, eflux, lsf, grid_bad, SPS=SPS, w_range_nl=args.w_range_nl,
+                        vel_range=5. if half_width is None else float(half_width),
+                        sigma_range=grid_self_sigma, mdegree=4 if mdegree is None else int(mdegree),
+                        method=kinematics_method, **limits)
                 z_best, sigma_best = float(grid_kin['z']), float(grid_kin['sigma'])
                 fit3d_settings.update(
                     input_redshift=z_best, min_redshift=z_best, max_redshift=z_best,
@@ -8136,14 +8147,14 @@ def fit_individual_rss_spectrum_or_adopt_result(
                     SPS_master=copy_stellar_fit(SPS))
                 _, SPS = auto_rsp_elines_rnd(wl, fit_flux, eflux, **fit3d_settings)
                 nnls_kin, free_z_search = grid_kin, False
-                print(f"# Stellar GRID_SELF fiber {i_fib}: v={z_best*__c__:.1f}+-{grid_kin['e_z']*__c__:.1f} km/s"
+                print(f"# Stellar {kinematics_method.upper()} fiber {i_fib}: v={z_best*__c__:.1f}+-{grid_kin['e_z']*__c__:.1f} km/s"
                       f"{' (edge)' if grid_kin['z_at_edge'] else ''}, "
                       f"sigma={sigma_best:.1f}+-{grid_kin['e_sigma']:.1f} km/s"
                       f"{' (edge)' if grid_kin['sigma_at_edge'] else ''}; "
                       f"first loop v={first_v:.1f}, sigma={first_s:.1f}")
             except Exception as exc:
                 message = ' '.join(str(exc).splitlines())
-                print(f'# Stellar GRID_SELF fiber {i_fib}: failed ({type(exc).__name__}: {message}); '
+                print(f'# Stellar {kinematics_method.upper()} fiber {i_fib}: failed ({type(exc).__name__}: {message}); '
                       f'first loop kept')
         if nnls_kin is not None:
             # FIT3D ran with z and sigma* fixed at the NNLS values: report the NNLS errors.

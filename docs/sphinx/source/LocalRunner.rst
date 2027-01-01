@@ -23,7 +23,7 @@ Steps
 -----
 
 1. **Generic configuration.** The survey configuration
-   ``_legacy/lvm-dap_SN5_general_2.1.6.yaml`` (or ``--yaml``) is copied to
+   ``_legacy/lvm-dap_SN5_general_2.1.7.yaml`` (or ``--yaml``) is copied to
    ``DIR/LABEL.generic.yaml`` with the local ``lvmdap_dir``, ``rsp-file``,
    ``rsp-nl-file``, ``output_path`` and, if given, ``gaia_cache_dir``. No other key
    changes.

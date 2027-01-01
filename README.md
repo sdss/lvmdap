@@ -343,7 +343,7 @@ lvm-dap-run bin_v1.2.0/lvmSFrame-bin-00004297.fits bin216-00004297 \
 
 The compact DAP and MODEL files go into `knox/run_216_bin/00004297/`. The runner looks for a matching Gaia catalogue in `gaia_cache/` and queries the Gaia archive on a cache miss.
 
-`lvm-dap-run` copies the survey configuration `_legacy/lvm-dap_SN5_general_2.1.6.yaml` (or `--yaml FILE`) with the local paths, runs `lvm-dap-yaml-set-z`, classifies the pointing with `lvm-dap-pointing-type`, and runs `lvm-dap-conf`:
+`lvm-dap-run` copies the survey configuration `_legacy/lvm-dap_SN5_general_2.1.7.yaml` (or `--yaml FILE`) with the local paths, runs `lvm-dap-yaml-set-z`, classifies the pointing with `lvm-dap-pointing-type`, and runs `lvm-dap-conf`:
 
 - **Magellanic Clouds** (LMC, SMC, Magellanic Bridge footprints): Gaia star cleaning is switched on (`gaia_star_cleaning: true`); fibers with a Milky Way Gaia star are cleaned before the fiber fits when the Gaia catalogue is available.
 - **Local Volume galaxies:** a galaxy with |z| < 0.0129 within the field, from the look-up table `_legacy/lvm_LV_galaxies.csv` or from SIMBAD/NED (lowest |z|; new galaxies are added to the table). The exposure is analysed twice: the first pass is kept as `preliminar_*`, and the official `LABEL.dap.fits.gz` is the refit of the galaxy (`C01`) with the Milky Way of the first pass as `C02` (`MWRESULT = 2`). In the official MODEL file the original spectrum is the observed one.

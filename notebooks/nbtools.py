@@ -83,7 +83,7 @@ def run_command(entry, *arguments, quiet=True):
 def write_config(path, **changes):
     """Write the survey configuration of version 2.1.6 with the local paths of the example.
 
-    The input is ``_legacy/lvm-dap_SN5_general_2.1.6.yaml``. Only the paths, the templates (the two small DESI libraries
+    The input is ``_legacy/lvm-dap_SN5_general_2.1.7.yaml``. Only the paths, the templates (the two small DESI libraries
     of the repository, with 36 and 4 spectra, in place of those with 342 and 36), the Gaia catalogue (stored with the
     example, no internet needed) and the random seed are changed.
 
@@ -100,7 +100,7 @@ def write_config(path, **changes):
         The output file.
     """
     import yaml
-    config = yaml.safe_load((LEGACY / 'lvm-dap_SN5_general_2.1.6.yaml').read_text())
+    config = yaml.safe_load((LEGACY / 'lvm-dap_SN5_general_2.1.7.yaml').read_text())
     config.update({'output_path': str(OUTPUT), 'lvmdap_dir': str(REPO), 'rsp-file': str(RSP),
                    'rsp-nl-file': str(RSP_NL), 'gaia_cache_dir': str(EXAMPLE / 'gaia_cache'),
                    'gaia_offline': True, 'do_plots': 0, 'random_seed': 30873})

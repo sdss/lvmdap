@@ -4,4 +4,4 @@ The command-line tools and output writers read the package version for reporting
 FITS provenance.
 """
 
-__version__ = '2.1.6'
+__version__ = '2.1.7'
