@@ -40,4 +40,4 @@ The products of the article were obtained during the preparation of version 2.1.
 | 35145, binned frame | `673851d` |
 | All the cubes | `2c1ccd2` |
 
-The tag `2.1.6.261231` corresponds to `a005fab`. The revision `d188f34` belongs to version 2.1.7, and its code is the same as that of the tag `2.1.7`. The differences between these revisions are described in the [changelog](../../docs/sphinx/source/CHANGELOG.rst).
+The tag `2.1.6.261231` corresponds to `a005fab`. The revision `d188f34` belongs to version 2.1.7, and its code is the same as that of the tag `2.1.7`; the tag `2.1.7.270101` differs only in the default of `stellar_kinematics_method` when the entry is not set. The differences between these revisions are described in the [changelog](../../docs/sphinx/source/CHANGELOG.rst).

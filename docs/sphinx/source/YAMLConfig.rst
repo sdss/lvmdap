@@ -262,7 +262,7 @@ Stellar kinematics method (2.1.7)
      - Repository YAML
      - Meaning
    * - ``stellar_kinematics_method``
-     - ``grid_self``
+     - ``fourier``
      - ``fourier``
      - How v\* and σ\* of each directly fitted spectrum are measured: ``fit3d`` (FIT3D
        search only), ``nnls``, ``grid`` (template of a previous fit, wide grid),

@@ -7929,7 +7929,8 @@ def fit_individual_rss_spectrum_or_adopt_result(
     # with both fixed. z range: as set above (CCF or fallback); sigma* range: args.sigma,
     # with the LV cap. Any failure keeps the FIT3D search configured above.
     nnls_kin = None
-    kinematics_method = str(getattr(args, 'stellar_kinematics_method', 'grid_self')).lower()
+    # Owner 2027-01-01: fourier is the default, also when the entry is missing or null.
+    kinematics_method = str(getattr(args, 'stellar_kinematics_method', None) or 'fourier').lower()
     if (kinematics_method in ('nnls', 'grid')
             and direct_kinematics and not adopting_stellar_fit):
         try:

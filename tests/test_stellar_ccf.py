@@ -170,8 +170,16 @@ class FIT3DSetupTest(unittest.TestCase):
                     stellar_kinematics=(template, Z), fit_PM=False, fit_NP=False)
         return grid, fit.call_args_list, kin
 
-    def test_grid_self_is_the_default_with_a_fifth_of_the_tolerance(self):
-        grid, fits, kin = self._grid_self_calls(150.)
+    def test_fourier_is_the_default(self):
+        target = 'lvmdap.stellar_fourier.fit_stellar_kinematics_fourier_grid'
+        for settings in ({}, {'stellar_kinematics_method': None}):
+            with patch(target, side_effect=ValueError('no fit')) as direct:
+                grid, _, _ = self._grid_self_calls(150., **settings)
+            grid.assert_not_called()
+            self.assertEqual(direct.call_args.kwargs['method'], 'fourier')
+
+    def test_grid_self_uses_a_fifth_of_the_tolerance(self):
+        grid, fits, kin = self._grid_self_calls(150., stellar_kinematics_method='grid_self')
         self.assertEqual((grid.call_args.kwargs['vel_range'], grid.call_args.kwargs['sigma_range']), (30., 30.))
         self.assertEqual(len(fits), 2)
         second = fits[1].kwargs
@@ -179,7 +187,8 @@ class FIT3DSetupTest(unittest.TestCase):
                          [kin['z'], kin['z'], 9., 9.])
 
     def test_grid_self_yaml_ranges_and_fit3d(self):
-        grid, _, _ = self._grid_self_calls(150., stellar_grid_self_vel_range=45, stellar_grid_self_sigma_range=20)
+        grid, _, _ = self._grid_self_calls(150., stellar_kinematics_method='grid_self',
+                                           stellar_grid_self_vel_range=45, stellar_grid_self_sigma_range=20)
         self.assertEqual((grid.call_args.kwargs['vel_range'], grid.call_args.kwargs['sigma_range']), (45., 20.))
         grid, fits, _ = self._grid_self_calls(150., stellar_kinematics_method='fit3d')
         grid.assert_not_called()
@@ -205,9 +214,9 @@ class FIT3DSetupTest(unittest.TestCase):
             self.assertEqual(len(fits), 1)
 
     def test_stellar_sigma_is_for_the_stars_only(self):
-        grid, fits, _ = self._grid_self_calls(150., stellar_sigma=[40, 10, .1, 250])
+        grid, fits, _ = self._grid_self_calls(150., stellar_kinematics_method='grid_self', stellar_sigma=[40, 10, .1, 250])
         self.assertEqual(grid.call_args.kwargs['sigma_bounds'], (.1, 250.))
-        grid, fits, _ = self._grid_self_calls(150., stellar_sigma=None)
+        grid, fits, _ = self._grid_self_calls(150., stellar_kinematics_method='grid_self', stellar_sigma=None)
         self.assertEqual(grid.call_args.kwargs['sigma_bounds'], (.1, 30.))
         args = SimpleNamespace(sigma=(1, 5, .1, 30), stellar_sigma=[40, 10, .1, 250])
         self.assertEqual(dap_core._stellar_sigma_settings(args), [40., 10., .1, 250.])

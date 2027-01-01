@@ -713,7 +713,7 @@ def _run_dap_yaml(cmd_args):
     if str(getattr(args, 'gas_prior_source', '')) == 'LV':
         # Owner 2026-12-19: LV galaxies use one template (the brightest spectrum):
         # grid_self (per-spectrum template) becomes grid.
-        if str(getattr(args, 'stellar_kinematics_method', 'grid_self')).lower() == 'grid_self':
+        if str(getattr(args, 'stellar_kinematics_method', None) or 'fourier').lower() == 'grid_self':
             args.stellar_kinematics_method = 'grid'
             print('# Stellar kinematics: LV analysis, grid_self -> grid (brightest-spectrum template)')
         saved_redshift = list(args.redshift)

@@ -15,8 +15,8 @@ product. Since 2.1.3 the product-format version ``PRODVER`` is the same.
   * ``fourier_grid``: v\* of ``fourier``, and σ\* of the grid of ``grid_self`` centred on that velocity.
 
 * **The survey configuration uses** ``fourier`` (``_legacy/lvm-dap_SN5_general_2.1.7.yaml``, which replaces the file of 2.1.6).
-  To recover the results of 2.1.6, set ``stellar_kinematics_method: grid_self``, which is still the default when the entry is
-  not set. New optional entries: ``stellar_fourier_mdegree`` (4) and ``stellar_hybrid_vel_range`` (5 km/s).
+  To recover the results of 2.1.6, set ``stellar_kinematics_method: grid_self``. Since the tag ``2.1.7.270101``, ``fourier`` is
+  also the method when the entry is missing or ``null`` (``grid_self`` in the tag ``2.1.7``). New optional entries: ``stellar_fourier_mdegree`` (4) and ``stellar_hybrid_vel_range`` (5 km/s).
 * **Only the spectra with a direct stellar fit change.** FIT3D derives the stellar population with v\* and σ\* fixed, as before.
   If the fit fails, the first loop (FIT3D search) is kept. The Local Volume refit uses the same method.
 * **Recovery in simulations.** Complete analyses of 215 simulated spectra with 25 templates, a S/N of 20 and
