@@ -213,6 +213,27 @@ class FIT3DSetupTest(unittest.TestCase):
             self.assertEqual([direct.call_args.kwargs[k] for k in ('mdegree', 'vel_range')], [4, 5.])
             self.assertEqual(len(fits), 1)
 
+    def test_mask_lines_are_added_to_the_kinematics_only(self):
+        target = 'lvmdap.stellar_fourier.fit_stellar_kinematics_fourier_grid'
+        bad = {}
+        for name, lines in (('null', None), ('none', []), ('lines', [3868.75, 4026.19])):
+            with patch(target, side_effect=ValueError('no fit')) as direct:
+                _, fits, _ = self._grid_self_calls(150., stellar_kinematics_mask_lines=lines)
+            wave, _, _, lsf, bad[name] = direct.call_args.args
+            self.assertEqual(len(fits), 1)
+        np.testing.assert_array_equal(bad['null'], bad['none'])
+        expected = np.zeros(wave.size, dtype=bool)
+        for line in (3868.75, 4026.19):
+            expected |= np.abs(wave - line * (1 + Z)) <= 3 * np.interp(line * (1 + Z), wave, lsf)
+        self.assertTrue(expected.any())
+        np.testing.assert_array_equal(bad['lines'], bad['null'] | expected)
+
+    def test_stellar_velocity_tolerance(self):
+        value = dap_core.stellar_velocity_tolerance
+        self.assertEqual([value(SimpleNamespace(velocity_tolerance=150, stellar_velocity_tolerance=v))
+                          for v in (None, 500)], [150., 500.])
+        self.assertEqual(value(SimpleNamespace(velocity_tolerance=150)), 150.)
+
     def test_stellar_sigma_is_for_the_stars_only(self):
         grid, fits, _ = self._grid_self_calls(150., stellar_kinematics_method='grid_self', stellar_sigma=[40, 10, .1, 250])
         self.assertEqual(grid.call_args.kwargs['sigma_bounds'], (.1, 250.))

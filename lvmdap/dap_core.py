@@ -7292,6 +7292,16 @@ def _stellar_search_parameters(centre, step, low, high):
     return min(max(centre, low), high), step if low < high else 0., low, high
 
 
+def stellar_velocity_tolerance(args):
+    """Half width (km/s) of the stellar velocity window: YAML ``stellar_velocity_tolerance``.
+
+    When it is missing or null, it is ``velocity_tolerance``. The Local Volume refit sets 500 km/s.
+    It is not used in the fits of the gas.
+    """
+    value = getattr(args, 'stellar_velocity_tolerance', None)
+    return float(getattr(args, 'velocity_tolerance', 100.0) if value is None else value)
+
+
 def _stellar_sigma_settings(args):
     """Return the sigma* search (start, step, min, max) in km/s.
 
@@ -7956,7 +7966,7 @@ def fit_individual_rss_spectrum_or_adopt_result(
                 # v* over z_start +- velocity_tolerance (within the redshift bounds),
                 # sigma* over args.sigma (no 1.2 sigma*_brightest cap); A_V of that fit.
                 from lvmdap.stellar_grid import fit_stellar_kinematics_grid, DETECT_NSIGMA
-                half_width = float(getattr(args, 'velocity_tolerance', 100.0)) / __c__
+                half_width = stellar_velocity_tolerance(args) / __c__
                 g_lo, g_hi = map(float, args.redshift[2:4])
                 low = max(z_start - half_width, g_lo) if np.isfinite(g_lo) else z_start - half_width
                 high = min(z_start + half_width, g_hi) if np.isfinite(g_hi) else z_start + half_width
@@ -8123,6 +8133,13 @@ def fit_individual_rss_spectrum_or_adopt_result(
                 for extra in (continuum_mask, observed_line_mask):
                     if extra is not None:
                         grid_bad |= extra
+                # Gas lines outside the strong list bias v* and sigma* in bright nebulae (owner 2027-01-01).
+                mask_lines = getattr(args, 'stellar_kinematics_mask_lines', None)
+                if mask_lines:
+                    from lvmdap.multicomp_continuum import catalogue_prior_mask
+                    for z_mask in (z_line_mask, z_gas_input):
+                        if z_mask is not None and np.isfinite(z_mask):
+                            grid_bad |= catalogue_prior_mask(wl, lsf, np.asarray(mask_lines, dtype=float), z_mask)
                 first_v, first_s = float(SPS.best_redshift) * __c__, float(SPS.best_sigma)
                 limits = dict(z_bounds=tuple(map(float, args.redshift[2:4])), sigma_bounds=(s_low, s_high),
                               dw=float(getattr(args, 'stellar_ratio_smooth_dw', None) or 5.))

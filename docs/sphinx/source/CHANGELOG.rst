@@ -4,6 +4,28 @@ Changelog
 The version is written in the ``DAP_VER`` keyword of the primary header of every
 product. Since 2.1.3 the product-format version ``PRODVER`` is the same.
 
+2.1.7, mask of the stellar kinematics and velocity range of the Local Volume
+------------------------------------------------------------------------------
+
+Tag ``2.1.7.270101.2``.
+
+* **Additional gas lines masked in the measurement of v\* and σ\*** (``stellar_kinematics_mask_lines``; methods ``grid_self``,
+  ``fourier`` and ``fourier_grid``). The line mask contained only the strong lines and the detected peaks. In bright nebulae the
+  other lines of the fitted window biased v\* and σ\*. The survey configuration lists 17 lines of H I, He I, [Ne III] and [S II].
+  They are masked only in this step, and not in the stellar decomposition. Without the entry, the mask does not change.
+* **Recovery in simulations** (complete analyses). In 108 binned spectra with bright emission lines, the rms of the errors of v\*
+  decreases from 77 to 37 km/s, and the fraction of errors above 100 km/s from 18 per cent to zero. In 211 spectra with σ\* between 10
+  and 200 km/s, the rms of v\* decreases from 15 to 14 km/s, and the median offset of σ\* from +24 to +3 km/s, with a scatter of
+  26 km/s. Masking the complete list of lines, or wider windows, does not improve these results.
+* **Real data.** In a binned frame of the Rosette the median fluxes of the bright lines change by less than 0.1 per cent. In
+  NGC 1365, the scatter of the difference between the velocities of the stars and the gas decreases from 45 to 26 km/s (5 apertures).
+* **Local Volume refit:** new entry ``stellar_velocity_tolerance``, the half width of the window of the stellar velocity. When it is not
+  set, it is ``velocity_tolerance`` (150 km/s), and 500 km/s in the refit, as for the gas. In the previous tags the refit limited
+  v\* to ±150 km/s around the integrated velocities. The five directly fitted apertures of NGC 1365 do not change.
+* **Limitation.** If the systemic velocity of the galaxy is below about 500 km/s, or close to it, the new window includes that of the
+  Milky Way. In M 83 (513 km/s), the seven apertures (of 24) that stopped at the lower limit now have velocities between -15
+  and 184 km/s, five of them within 20 km/s of zero, most probably from foreground stars. These values do not correspond to the galaxy.
+
 2.1.7, direct fit of the stellar velocity and dispersion
 ---------------------------------------------------------
 

@@ -1154,6 +1154,9 @@ def main(argv=None):
     yaml_config.update(gas_prior_source='LV', gas_prior_redshift=z,
                        gas_map_velocity_half_range_kms=500.0,
                        auto_z_min=z - half_width, auto_z_max=z + half_width)
+    # Owner 2027-01-01: the stellar velocities use the same range; a value already in the YAML is kept.
+    if yaml_config.get('stellar_velocity_tolerance') is None:
+        yaml_config['stellar_velocity_tolerance'] = 500.0
     yaml_config['redshift'] = [z, yaml_config['redshift'][1], z - half_width, z + half_width]
     yaml_config['sigma'] = [yaml_config['sigma'][0], 10.0, yaml_config['sigma'][2], 300.0]
     yaml_config['SN_CUT_ST'] = 0.5 * float(yaml_config['SN_CUT'])

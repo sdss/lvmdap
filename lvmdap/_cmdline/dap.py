@@ -749,7 +749,7 @@ def _run_dap_yaml(cmd_args):
             if not np.isfinite(z_bright):
                 raise ValueError('non-finite redshift')
             lv_tracer['z'] = float(z_bright)
-            half = float(getattr(args, 'velocity_tolerance', 100.0)) / __c__
+            half = stellar_velocity_tolerance(args) / __c__
             low, high = max(args.redshift[2], z_bright - half), min(args.redshift[3], z_bright + half)
             if not low < high:
                 low, high = z_bright - half, z_bright + half
@@ -832,14 +832,17 @@ def _run_dap_yaml(cmd_args):
     )
     # Keep distinct stellar and gas estimates, in absolute redshift units.
     # Widen only the search bounds; preserve the configured step and all fits.
-    delta_z = float(getattr(args, 'velocity_tolerance', 100.0)) / __c__
+    # Owner 2027-01-01: stellar_velocity_tolerance, when set, replaces velocity_tolerance here.
+    delta_z = stellar_velocity_tolerance(args) / __c__
     if args.auto_redshift:
         args.redshift[0] = z_stars
     args.redshift[2] = min(z_stars, z_gas) - delta_z
     args.redshift[3] = max(z_stars, z_gas) + delta_z
     print(f'# Combined stellar/gas redshift range: '
           f'{args.redshift[2]:.8f} .. {args.redshift[3]:.8f} '
-          f'(tolerance={getattr(args, "velocity_tolerance", 100.0)} km/s)')
+          + (f'(tolerance={getattr(args, "velocity_tolerance", 100.0)} km/s)'
+             if getattr(args, 'stellar_velocity_tolerance', None) is None else
+             f'(tolerance={stellar_velocity_tolerance(args)} (stellar_velocity_tolerance) km/s)'))
     print(f'### END RSP fitting the integrated spectrum ###')
 
     label_strongest_line = 'Halpha_6562.85'
