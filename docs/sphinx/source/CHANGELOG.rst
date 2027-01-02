@@ -4,6 +4,21 @@ Changelog
 The version is written in the ``DAP_VER`` keyword of the primary header of every
 product. Since 2.1.3 the product-format version ``PRODVER`` is the same.
 
+2.1.7, additional line mask off in the survey configuration
+-------------------------------------------------------------
+
+Tag ``2.1.7.270101.3``. The code is that of ``2.1.7.270101.2``, and only the configuration file changes.
+
+* ``stellar_kinematics_mask_lines`` is now ``null``. The option and its definition do not change, and the 17 lines are kept in a
+  comment of the configuration file.
+* **Reason.** The fluxes injected in the simulations come from the analysis of a real exposure, and they include residuals of the
+  stellar subtraction, such as Ca II K in emission. In 211 spectra with σ\* between 10 and 200 km/s, the median offset of σ\* decreases
+  from +24 to +13 km/s when this line is not injected, and the additional mask then changes it to -5 km/s. The rms of v\* is 13
+  and 12 km/s without and with the mask. Thus, the values of the previous tag overestimate the gain.
+* **Observed binned frames.** The effect is not conclusive. The scatter of v\* decreases from 21 to 16 km/s in the Rosette, and that of
+  the difference between the stars and the gas from 45 to 26 km/s in NGC 1365 (5 apertures). In IC 1613 (5 apertures) v\* changes by
+  up to several hundred km/s, without a better agreement with the galaxy, where the high-order Balmer and He I lines can be in absorption.
+
 2.1.7, mask of the stellar kinematics and velocity range of the Local Volume
 ------------------------------------------------------------------------------
 

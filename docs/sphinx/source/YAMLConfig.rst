@@ -282,10 +282,11 @@ Stellar kinematics method (2.1.7)
      - ``fourier_grid``: half width of the v\* axis of the σ\* grid (km/s); ``null`` = 5.
    * - ``stellar_kinematics_mask_lines``
      - None
-     - 17 lines
+     - ``null``
      - ``grid_self``, ``fourier``, ``fourier_grid``: rest wavelengths (Å) of additional gas lines
        masked only in the measurement of v\* and σ\* (±3 instrumental σ, at the redshift of the
-       line mask and at that of the gas); ``null`` = none.
+       line mask and at that of the gas); ``null`` = none. The configuration file includes an
+       optional list of 17 lines in a comment.
    * - ``stellar_velocity_tolerance``
      - None
      - ``null``

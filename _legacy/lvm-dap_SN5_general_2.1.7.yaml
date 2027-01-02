@@ -83,9 +83,12 @@ stellar_fourier_mdegree: null
 stellar_hybrid_vel_range: null
 # grid_self, fourier, fourier_grid: rest wavelengths (A) of additional gas lines masked only in the measurement of
 # v* and sigma* (+-3 instrumental sigmas, at the redshift of the line mask and at that of the gas). null = none.
-# H I, He I, [Ne III] and [S II] lines of the 3750-4200 A window that are not in the list of strong lines
-stellar_kinematics_mask_lines: [3750.15, 3770.63, 3797.90, 3819.61, 3835.38, 3868.75, 3888.65, 3889.05, 3964.73, 3967.46,
-                                3970.07, 4009.26, 4026.19, 4068.60, 4076.35, 4120.81, 4143.76]
+# Off in the survey: the gain in the simulations comes in part from residuals of the stellar subtraction in the injected
+# lines, and the tests in observed frames are not conclusive. Optional list for bright nebulae, with the H I, He I,
+# [Ne III] and [S II] lines of the 3750-4200 A window that are not in the list of strong lines:
+# [3750.15, 3770.63, 3797.90, 3819.61, 3835.38, 3868.75, 3888.65, 3889.05, 3964.73, 3967.46, 3970.07, 4009.26,
+#  4026.19, 4068.60, 4076.35, 4120.81, 4143.76]
+stellar_kinematics_mask_lines: null
 # grid_self outside the LV refit (directly fitted spectra only): half widths (km/s) of the
 # grid around the first-loop v* and sigma* (sigma* stays within the limits of its search).
 # The second one is also that of the sigma* grid of fourier_grid. null = velocity_tolerance / 5 (30 km/s)
